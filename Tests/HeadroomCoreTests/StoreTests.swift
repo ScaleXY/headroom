@@ -18,6 +18,16 @@ struct StoreTests {
         #expect(LedgerCodec.decode(Data([1, 2, 3])).isEmpty)
     }
 
+    @Test func ledgerSkipsGeminiContributions() {
+        let c = Contribution(keyHash: 1, provider: .gemini, slot: 0, model: 0, project: 0, file: 0, timestamp: 0,
+                             tokens: .zero, speed: .standard, cost: .zero, priced: false)
+        #expect(LedgerCodec.decode(LedgerCodec.encode([c])).isEmpty)
+        var table = ContributionTable([c])
+        table[c.keyHash] = c
+        #expect(table.count == 0)
+        #expect(LedgerCodec.decode(LedgerCodec.encode(table)).isEmpty)
+    }
+
     @Test func restoredStateNeedsNoRescan() async throws {
         let home = try TempHome()
         try home.copyFixture("claude-main.jsonl", to: ".claude/projects/p-a/main.jsonl")

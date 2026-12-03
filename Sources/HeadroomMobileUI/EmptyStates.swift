@@ -47,7 +47,7 @@ struct EmptyStateView: View {
             case .waitingForMac:
                 Text("Waiting for your Mac").font(.title2.weight(.semibold)).foregroundStyle(p.ink)
                 VStack(alignment: .leading, spacing: 12) {
-                    step(1, "Install Headroom on your Mac", "It reads your Claude and Codex limits and sits in the menu bar.")
+                    step(1, "Install Headroom on your Mac", "It reads your Claude, Codex and Gemini limits and sits in the menu bar.")
                     step(2, "Turn on sync", "In Headroom's Settings → iPhone & Watch, choose Turn On.")
                     step(3, "Keep this open", "Your readings appear here within a minute or two.")
                 }
@@ -57,7 +57,7 @@ struct EmptyStateView: View {
                 explore
             case .noAccounts:
                 Text("No accounts yet").font(.title2.weight(.semibold)).foregroundStyle(p.ink)
-                Text("Your Mac is syncing, but hasn't read Claude or Codex yet. Check that one is signed in on that Mac.")
+                Text("Your Mac is syncing, but hasn't read Claude, Codex or Gemini yet. Check that one is signed in on that Mac.")
                     .font(.subheadline).foregroundStyle(p.muted).multilineTextAlignment(.center)
             }
         }

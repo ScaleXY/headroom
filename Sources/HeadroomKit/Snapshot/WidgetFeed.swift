@@ -83,7 +83,7 @@ public enum FeedFile {
 
 public struct WidgetProvider: Codable, Sendable, Hashable {
     public var id: Provider
-    /// Plan pill text ("MAX 20×").
+    /// Plan pill text ("ULTRA").
     public var plan: String?
     public var readingAt: Date?
     /// Why the last read failed, when it did.

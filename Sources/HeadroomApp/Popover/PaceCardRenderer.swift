@@ -133,7 +133,7 @@ enum PaceCardRenderer {
         drawFreshness(m.freshness, right: x + w, midY: mid, theme: theme, ctx: ctx, out: out)
     }
 
-    /// The plan pill ("MAX 5×", "PLUS"), spec §2 rule 2: text in the tone, a 10% tone fill and a
+    /// The plan pill ("MAX", "PLUS"), spec §2 rule 2: text in the tone, a 10% tone fill and a
     /// 0.5 pt inner stroke at 42%.
     static func drawPill(_ text: String, provider: Provider, x: CGFloat, midY: CGFloat, theme: Theme, ctx: CGContext) {
         let brand = Brand.of(provider)

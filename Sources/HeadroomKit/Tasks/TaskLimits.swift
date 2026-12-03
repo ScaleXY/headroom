@@ -49,7 +49,7 @@ public enum TaskLimits {
         return line
     }
 
-    /// `claude`, `claude-code`, `anthropic` and `codex`, `openai`; nil for anything else.
+    /// Resolves tracked run harnesses: `claude`, `claude-code`, `anthropic`, `codex` and `openai`.
     public static func provider(named name: String?) -> Provider? {
         guard let n = name?.lowercased(), !n.isEmpty else { return nil }
         if n.hasPrefix("claude") || n == "anthropic" { return .claude }

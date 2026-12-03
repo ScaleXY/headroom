@@ -616,7 +616,7 @@ public struct RunsPresenter: Sendable {
         switch TaskLimits.provider(named: h) {
         case .claude: return "Claude Code"
         case .codex: return "Codex"
-        case nil: return h
+        case .gemini, nil: return h
         }
     }
 

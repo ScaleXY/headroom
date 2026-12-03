@@ -120,14 +120,24 @@ public struct MenuBarProviderModel: Hashable {
 }
 
 public enum MenuBarMode: String, CaseIterable, Codable, Sendable {
-    case both, mostUrgent, claude, codex
+    case both, mostUrgent, claude, codex, gemini
 
     public var title: String {
         switch self {
-        case .both: "Both"
+        case .both: "All"
         case .mostUrgent: "Most urgent"
         case .claude: "Claude"
         case .codex: "Codex"
+        case .gemini: "Gemini"
+        }
+    }
+
+    public var provider: Provider? {
+        switch self {
+        case .both, .mostUrgent: nil
+        case .claude: .claude
+        case .codex: .codex
+        case .gemini: .gemini
         }
     }
 }

@@ -76,15 +76,25 @@ public enum Fault: Codable, Sendable, Hashable {
         case .offline:
             return "Offline." + showing
         case .signedOut:
-            return provider == .claude
-                ? "Signed out of Claude Code. Run `claude` and log in."
-                : "Signed out of Codex. Run `codex login` with your ChatGPT account."
+            switch provider {
+            case .claude: return "Signed out of Claude Code. Run `claude` and log in."
+            case .codex: return "Signed out of Codex. Run `codex login` with your ChatGPT account."
+            case .gemini: return "Signed out of Antigravity. Run `agy` and sign in with your Google account."
+            }
         case .cliMissing:
-            return "\(provider == .claude ? "Claude Code" : "Codex") CLI not found. Install it, or set its path in Settings."
+            let name: String = switch provider {
+            case .claude: "Claude Code"
+            case .codex: "Codex"
+            case .gemini: "Antigravity"
+            }
+            return "\(name) CLI not found. Install it, or set its path in Settings."
         case .enterprise:
             return "Enterprise plans don't expose usage limits. Activity and cost still tracked."
         case .apiKeyLogin:
-            return "Codex is signed in with an API key, which has no plan limits. Activity and cost still tracked."
+            switch provider {
+            case .claude, .codex: return "Codex is signed in with an API key, which has no plan limits. Activity and cost still tracked."
+            case .gemini: return "Antigravity is using a Gemini API key, which has no plan limits."
+            }
         case .outage(let description):
             return description + showing
         case .schemaDrift:

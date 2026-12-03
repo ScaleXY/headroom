@@ -53,7 +53,13 @@ enum ShareCardRenderer {
         return r.minX
     }
 
-    private static func accent(_ p: Provider) -> NSColor { p == .claude ? rgb(0xF2A385) : rgb(0x5FD9B4) }
+    private static func accent(_ p: Provider) -> NSColor {
+        switch p {
+        case .claude: rgb(0xF2A385)
+        case .codex: rgb(0x5FD9B4)
+        case .gemini: rgb(0xC4B7FA)
+        }
+    }
 
     // MARK: Copy Card
 
@@ -126,8 +132,11 @@ enum ShareCardRenderer {
         let w = (rect.width - gap * CGFloat(n - 1)) / CGFloat(n)
         let maxV = Double(max(s.bars.max() ?? 1, 1))
         let brand = Brand.of(s.provider)
-        let top = s.provider == .claude ? rgb(0xF4AE92) : rgb(0x7FE3C4)
-        let bottom = s.provider == .claude ? rgb(0xC3623F) : brand.deep
+        let (top, bottom): (NSColor, NSColor) = switch s.provider {
+        case .claude: (rgb(0xF4AE92), rgb(0xC3623F))
+        case .codex: (rgb(0x7FE3C4), brand.deep)
+        case .gemini: (rgb(0xC9BEFA), brand.deep)
+        }
         let labelEvery = max(1, Int(ceil(Double(n) / 6)))
         for (i, v) in s.bars.enumerated() {
             let h = max(v > 0 ? 6 : 0, rect.height * CGFloat(Double(v) / maxV))

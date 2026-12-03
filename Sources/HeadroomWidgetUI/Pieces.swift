@@ -11,7 +11,7 @@ public struct MarkShape: Shape {
     public func path(in rect: CGRect) -> Path {
         let s = min(rect.width, rect.height) / 24
         var t = CGAffineTransform(translationX: rect.midX - 12 * s, y: rect.midY - 12 * s).scaledBy(x: s, y: s)
-        let cg = BrandPaths.path(named: provider == .claude ? "claude" : "openai")
+        let cg = BrandPaths.path(named: provider.markName)
         return Path(cg.copy(using: &t) ?? cg)
     }
 
@@ -50,7 +50,7 @@ public struct BrandTile: View {
     }
 }
 
-/// "MAX 20×" in the provider's tone (rule 2): tone text, a 10% tone fill and a 0.5 pt stroke at 42%.
+/// "ULTRA" in the provider's tone (rule 2): tone text, a 10% tone fill and a 0.5 pt stroke at 42%.
 public struct PlanPill: View {
     public var provider: Provider
     public var text: String

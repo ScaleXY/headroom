@@ -85,7 +85,7 @@ public struct HeadroomWidgetView: View {
         Group {
             if kind == .accounts, let feed, feed.providers.contains(where: { $0.week != nil || $0.session != nil }) {
                 AccountsWidget(feed: feed, family: family, now: now, filter: filter, includeInactive: includeInactive)
-            } else if let feed, let focus = account.flatMap(feed.account) ?? feed.focus(for: kind), focus.week != nil || focus.session != nil {
+            } else if let feed, let focus = feed.focus(for: kind, account: account), focus.week != nil || focus.session != nil {
                 let ctx = WidgetContext(feed: feed, focus: focus, copy: Copy(now: now), family: family)
                 switch kind {
                 case .burn: BurnWidget(ctx: ctx)
@@ -105,7 +105,7 @@ public struct HeadroomWidgetView: View {
     /// The surface for this widget: the focus provider's top-edge light and, when the widget shows a
     /// pacing state, that state's glow from the top-right corner.
     public static func surface(kind: HeadroomWidgetKind, feed: WidgetFeed?, account: String? = nil) -> WidgetSurface {
-        let focus = account.flatMap { feed?.account($0) } ?? feed?.focus(for: kind)
+        let focus = feed?.focus(for: kind, account: account)
         var accent: PacingState?
         switch kind {
         case .burn:
@@ -123,7 +123,9 @@ public struct HeadroomWidgetView: View {
 extension WidgetFeed {
     /// The provider a one-provider widget shows: whichever needs watching most for what that widget draws.
     public func focus(for kind: HeadroomWidgetKind) -> WidgetProvider? {
-        let read = providers.filter { $0.week != nil || $0.session != nil }
+        // Activity charts token logs, which Gemini doesn't have.
+        let shown = kind == .activity ? providers.filter(\.id.hasActivity) : providers
+        let read = shown.filter { $0.week != nil || $0.session != nil }
         func burn(_ p: WidgetProvider) -> Double {
             let r = [p.session.flatMap { $0.isIdle ? nil : $0.burn.ratio }, p.week?.burn.ratio].compactMap { $0 }.max() ?? 0
             return r.isFinite ? r : 1000
@@ -143,7 +145,13 @@ extension WidgetFeed {
         case .pace, .accounts, .activity: pick = read.sorted { (p: WidgetProvider, q: WidgetProvider) in
             (p.blockedUntil != nil ? 100 : week(p)) > (q.blockedUntil != nil ? 100 : week(q)) }
         }
-        return pick.first ?? providers.first
+        return pick.first ?? shown.first
+    }
+
+    /// The configured account (`WidgetProvider.key`), unless this widget can't draw it; else `focus(for:)`.
+    public func focus(for kind: HeadroomWidgetKind, account key: String?) -> WidgetProvider? {
+        if let chosen = key.flatMap(account), kind != .activity || chosen.id.hasActivity { return chosen }
+        return focus(for: kind)
     }
 }
 

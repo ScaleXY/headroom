@@ -61,12 +61,14 @@ struct ActivityTabContent: View {
                 Spacer(minLength: 0)
                 RangeControl(rangeRaw: $rangeRaw)
             }
-            if !accounts.isEmpty {
-                SummaryCard(summary: summary(accounts, presenter: presenter), includeCached: Binding(
+            // Gemini has limits but no token logs: it keeps Past weeks, not Activity.
+            let priced = accounts.filter(\.provider.hasActivity)
+            if !priced.isEmpty {
+                SummaryCard(summary: summary(priced, presenter: presenter), includeCached: Binding(
                     get: { mode.includesCachedReads },
                     set: { modeRaw = ($0 ? ActivityMode.all : .newOnly).rawValue }))
             }
-            ForEach(accounts) { account in
+            ForEach(priced) { account in
                 ActivityCard(account: account, title: title(account, in: accounts), range: range, mode: mode, now: now, initialSelection: initialSelection)
             }
             let weeks = accounts.map { ($0, HistoryPanels.weeks($0, now: now)) }.filter { !$0.1.collecting }

@@ -40,7 +40,7 @@ struct MCPServer {
                 "protocolVersion": asked.flatMap { Self.protocolVersions.contains($0) ? $0 : nil } ?? Self.protocolVersions[1],
                 "capabilities": ["tools": ["listChanged": false]],
                 "serverInfo": ["name": "headroom", "version": HeadroomCLI.version],
-                "instructions": "Headroom shows the user how much Claude and Codex allowance is left and what long agent runs are doing. "
+                "instructions": "Headroom shows the user how much Claude, Codex, and Gemini allowance is left and what long agent runs are doing. "
                     + "For work with 3 or more steps, read task_guide once, declare a plan with plan_tasks, put each task's tag in the description of the agent you spawn for it, "
                     + "and report with update_task. task_status shows your run after a context compaction.",
             ])
@@ -73,7 +73,7 @@ struct MCPServer {
     ] }
 
     static var tools: [[String: Any]] { [
-        ["name": "get_headroom", "description": "Weekly Claude and Codex allowance left, time to renewal, the 5-hour session and blocks, from Headroom.app's snapshot.",
+        ["name": "get_headroom", "description": "Weekly Claude, Codex, and Gemini allowance left, time to renewal, the 5-hour session and blocks, from Headroom.app's snapshot.",
          "inputSchema": ["type": "object", "properties": [String: Any]()], "annotations": ["readOnlyHint": true]],
         ["name": "get_tasks", "description": "Task runs as a tree with states, progress (done, in flight, estimate), must-haves, ETA and tokens. For your own run, task_status is shorter.",
          "inputSchema": ["type": "object", "properties": ["run": ["type": "string", "description": "Only this run"], "all": ["type": "boolean", "description": "Every run from the last 7 days, not just active ones"]]],

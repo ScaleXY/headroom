@@ -50,6 +50,9 @@ final class AppModel {
     private let resolver = CLIResolver()
     private var claude: ClaudeUsageClient!
     private var codex: CodexAppServerClient!
+    private let gemini: GeminiUsageClient
+    private var geminiPlan: GeminiPlan?
+    private var readyToRead = false
     private var refresher: ClaudeRefresher!
     private let statusClient = StatusClient()
     private var scheduler: AdaptiveScheduler
@@ -78,6 +81,9 @@ final class AppModel {
 
     init(settings: AppSettings) {
         self.settings = settings
+        geminiPlan = settings.geminiPlan
+        let resolver = self.resolver
+        gemini = GeminiUsageClient { await resolver.path(for: .agy) }
         quietAfter = settings.runQuietAfter
         notifier = Notifier(settings: settings)
         let persisted = PlistStore<PersistedState>.standard(named: "state.plist").load() ?? PersistedState()
@@ -87,6 +93,7 @@ final class AppModel {
         for p in Provider.allCases {
             faults[p] = FaultMachine(provider: p, lastGood: persisted.lastGood[p.rawValue])
         }
+        faults[.gemini]?.updateLastGoodPlan(PlanCatalog.gemini(geminiPlan))
         pricing = PricingEngine.standard()
         pricingOverrideStamp = Self.overrideStamp()
         let engine = pricing
@@ -94,7 +101,6 @@ final class AppModel {
         ingestor = LogIngestor(pricer: Self.pricer(engine), state: nil)
         scheduler = AdaptiveScheduler(enabled: settings.enabledProviders, statusChecksEnabled: settings.statusChecks)
 
-        let resolver = self.resolver
         refresher = ClaudeRefresher(lastRun: persisted.claudeRefreshLastRun) { await resolver.path(for: .claude) }
         claude = ClaudeUsageClient(refresher: refresher)
         codex = CodexAppServerClient { await resolver.path(for: .codex) }
@@ -120,7 +126,6 @@ final class AppModel {
 
     func start() {
         saver = DebouncedSaver(delay: .seconds(300)) { [weak self] in await self?.save() }
-        Task { await applyCLIOverrides() }
         startObservers()
         reachability.start { [weak self] satisfied in
             Task { @MainActor in self?.pathChanged(satisfied) }
@@ -128,12 +133,17 @@ final class AppModel {
         refreshObserver = RefreshObserver { [weak self] in
             Task { @MainActor in self?.refreshNow() }
         }
-        Task { await firstScan() }
-        // Read limits right away on launch.
-        scheduler.refreshNow()
-        tick()
         publisher.onOtherMacsChange = { [weak self] in self?.onChange?() }
-        if settings.syncEnabled { Task { await publisher.start(model: self) } }
+        Task {
+            await applyCLIOverrides()
+            if settings.needsGeminiSeed { settings.seedGemini(agyAvailable: await resolver.path(for: .agy) != nil) }
+            scheduler.enabled = settings.enabledProviders
+            readyToRead = true
+            scheduler.refreshNow()
+            tick()
+            if settings.syncEnabled { Task { await publisher.start(model: self) } }
+            await firstScan()
+        }
     }
 
     /// The runs of the user's other Macs, most pressing first, for the Runs tab only (the menu
@@ -147,13 +157,21 @@ final class AppModel {
     func applyCLIOverrides() async {
         await resolver.setOverride(settings.cliPath("claude"), for: .claude)
         await resolver.setOverride(settings.cliPath("codex"), for: .codex)
+        await resolver.setOverride(settings.cliPath("agy"), for: .agy)
         await resolver.invalidate()
     }
 
     func settingsChanged() {
+        if geminiPlan != settings.geminiPlan {
+            geminiPlan = settings.geminiPlan
+            faults[.gemini]?.updateLastGoodPlan(PlanCatalog.gemini(geminiPlan))
+            // The plan is the user's word, not Google's: a correction applies to this week too.
+            history.forgetPlanThisWindow(for: .gemini)
+        }
         scheduler.enabled = settings.enabledProviders
         scheduler.statusChecksEnabled = settings.statusChecks
         if !settings.statusChecks { serviceStatus = [:]; for p in Provider.allCases { faults[p]?.applyStatus(nil) } }
+        guard readyToRead else { return }
         Task {
             await applyCLIOverrides()
             // CLI-missing faults retry on settings changes.
@@ -275,7 +293,7 @@ final class AppModel {
         scheduler.logActivity(at: Date())
         await absorbPassiveCodex()
         // Signed-out faults retry on log activity.
-        for p in Provider.allCases where faults[p]?.retryPolicy?.onLogActivity == true { scheduler.refreshNow([p]) }
+        for p in Provider.allCases where p != .gemini && faults[p]?.retryPolicy?.onLogActivity == true { scheduler.refreshNow([p]) }
         changed()
         await saver?.schedule()
         tick()
@@ -325,6 +343,7 @@ final class AppModel {
     // MARK: Scheduling
 
     private func tick() {
+        guard readyToRead else { return }
         let now = Date()
         for action in scheduler.due(at: now) {
             switch action {
@@ -345,6 +364,7 @@ final class AppModel {
     }
 
     func refreshNow() {
+        guard readyToRead else { return }
         scheduler.refreshNow()
         if settings.statusChecks { for p in settings.enabledProviders { checkStatus(p) } }
         // `headroom --refresh` waits for a new generated_at: write once the fresh reads land
@@ -390,7 +410,14 @@ final class AppModel {
         let popover = popoverOpen
         Task {
             let t0 = Date()
-            let outcome: ProviderReadOutcome = p == .claude ? await claude.read(popoverOpen: popover) : await codex.read()
+            var outcome: ProviderReadOutcome
+            switch p {
+            case .claude: outcome = await claude.read(popoverOpen: popover)
+            case .codex: outcome = await codex.read()
+            case .gemini:
+                outcome = await gemini.read()
+                outcome.reading?.plan = PlanCatalog.gemini(geminiPlan)
+            }
             let faultText: String = outcome.fault.map { f in if case .failed(let r) = f { return "error: " + r }; return f.code } ?? "ok"
             diag.notice("read \(p.rawValue, privacy: .public) \(faultText, privacy: .public) \(Date().timeIntervalSince(t0), format: .fixed(precision: 2))s")
             inFlight.remove(p)
@@ -437,7 +464,7 @@ final class AppModel {
     }
 
     private func checkStatus(_ p: Provider) {
-        guard settings.statusChecks else { return }
+        guard settings.statusChecks, StatusPage.url(for: p) != nil else { return }
         Task {
             let status = await statusClient.fetch(p)
             diag.notice("status \(p.rawValue, privacy: .public) \(status?.level.rawValue ?? -1)")
@@ -539,7 +566,7 @@ final class AppModel {
             }
             input.smoothedState = acct?.tracker?.shown
             if let early = acct?.earlyResetAt, let start = reading.headline?.windowStart, early >= start { input.earlyResetAt = early }
-            if let start = reading.headline?.windowStart {
+            if p != .gemini, let start = reading.headline?.windowStart {
                 let now = Date()
                 let local = buckets.totals(p, from: start, to: now).micros
                 let remote = includeSyncedWeekCost
@@ -607,7 +634,8 @@ final class AppModel {
         publisher.update()
         let snapshot = SnapshotBuilder(now: Date()).build(model: self)
         let old = limitInputs
-        limitInputs = TaskLimitInputs(providers: snapshot.providers, spend: providerSpend(snapshot.providers, now: snapshot.generatedAt))
+        let runProviders = snapshot.providers.filter { $0.id != .gemini }
+        limitInputs = TaskLimitInputs(providers: runProviders, spend: providerSpend(runProviders, now: snapshot.generatedAt))
         let moved = old.providers.map(LimitKey.init) != limitInputs.providers.map(LimitKey.init)
         var body = snapshot
         body.generatedAt = .distantPast

@@ -9,7 +9,12 @@ public enum AgentHarness: String, CaseIterable, Sendable, Hashable {
     case claudeCode = "claude-code"
     case codex
 
-    public var displayName: String { self == .claudeCode ? "Claude Code" : "Codex" }
+    public var displayName: String {
+        switch self {
+        case .claudeCode: "Claude Code"
+        case .codex: "Codex"
+        }
+    }
 }
 
 /// What `headroom hooks` has installed for one harness, and whether it is firing.

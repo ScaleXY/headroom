@@ -363,7 +363,7 @@ enum PopoverPage {
         // The welcome as a typical user sees it: both tools found, a timer always on, the warning at 75%.
         settings.alwaysShowSessionTimer = step >= 2
         configure?(settings)
-        let view = OnboardingView(settings: settings) { p in .signedIn(plan: p == .claude ? "MAX 20×" : "PRO") }
+        let view = OnboardingView(settings: settings) { p in .signedIn(plan: p == .claude ? "MAX" : "PRO") }
         view.appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
         let size = OnboardingView.size
         return renderImage(size: size, appearance: view.appearance) { ctx in

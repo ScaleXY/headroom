@@ -1,6 +1,6 @@
 import Foundation
 
-/// Provider tones: Claude's clay and Codex's jade, recut onto Headroom's palette (the same
+/// Provider tones: Claude's clay, Codex's jade and Gemini's violet, recut onto Headroom's palette (the same
 /// lightness and chroma as the state colors; only the hue is the provider's). One source for the
 /// Mac (`Brand.tone`) and SwiftUI (`BrandColors.tone`, `Palette.providerTone`).
 ///
@@ -15,6 +15,9 @@ public enum ProviderTone {
         case (.claude, false): 0xC06240
         case (.codex, true): 0x6ACAA7
         case (.codex, false): 0x268769
+        // Violet rather than Google blue: blue is Headroom's "room to spare" state color.
+        case (.gemini, true): 0xB4A1EE
+        case (.gemini, false): 0x806BB7
         }
     }
 

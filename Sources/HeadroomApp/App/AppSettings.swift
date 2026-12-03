@@ -34,13 +34,31 @@ final class AppSettings {
         }
         set {
             defaults.set(Provider.allCases.filter { !newValue.contains($0) }.map(\.rawValue), forKey: "disabledProviders")
+            if let p = menuBarMode.provider, !newValue.contains(p) { defaults.set(MenuBarMode.both.rawValue, forKey: "menuBarMode") }
             changed()
         }
+    }
+
+    var needsGeminiSeed: Bool { !defaults.bool(forKey: "providers.geminiSeeded") }
+
+    func seedGemini(agyAvailable: Bool) {
+        guard needsGeminiSeed else { return }
+        defaults.set(true, forKey: "providers.geminiSeeded")
+        if !agyAvailable, enabledProviders.contains(.gemini) { enabledProviders.remove(.gemini) }
     }
 
     var menuBarMode: MenuBarMode {
         get { defaults.string(forKey: "menuBarMode").flatMap(MenuBarMode.init(rawValue:)) ?? .both }
         set { defaults.set(newValue.rawValue, forKey: "menuBarMode"); changed() }
+    }
+
+    var geminiPlan: GeminiPlan? {
+        get { defaults.string(forKey: "plan.gemini").flatMap(GeminiPlan.init(rawValue:)) }
+        set {
+            if let newValue { defaults.set(newValue.rawValue, forKey: "plan.gemini") }
+            else { defaults.removeObject(forKey: "plan.gemini") }
+            changed()
+        }
     }
 
     /// Monthly plan price override in USD (nil = the plan's list price).

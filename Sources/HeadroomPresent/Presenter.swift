@@ -583,6 +583,7 @@ public struct Presenter {
         case .appServer: "Codex app-server"
         case .passiveLog: "Codex session log"
         case .cliText: "claude /usage"
+        case .cliUsage: "agy usage"
         }
     }
 

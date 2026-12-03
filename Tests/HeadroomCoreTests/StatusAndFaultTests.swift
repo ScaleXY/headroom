@@ -49,12 +49,18 @@ func statusJSON(components: [(String, String)], indicator: String = "none") -> D
         #expect(s?.level == .operational)
         #expect(transport.recorded.first?.url.absoluteString == "https://status.claude.com/api/v2/summary.json")
         #expect(transport.recorded.first?.headers.keys.sorted() == ["Accept"])
-        #expect(StatusPage.url(for: .codex).absoluteString == "https://status.openai.com/api/v2/summary.json")
+        #expect(StatusPage.url(for: .codex)?.absoluteString == "https://status.openai.com/api/v2/summary.json")
     }
 
     @Test func unreadablePageIsNil() async {
         let s = await StatusClient(transport: FakeTransport([.failure(.offline)]), clock: FakeClock(now)).fetch(.codex)
         #expect(s == nil)
+    }
+
+    @Test func geminiDoesNotFetchStatus() async {
+        let transport = FakeTransport([])
+        #expect(await StatusClient(transport: transport, clock: FakeClock(now)).fetch(.gemini) == nil)
+        #expect(transport.recorded.isEmpty)
     }
 }
 
@@ -63,6 +69,17 @@ func statusJSON(components: [(String, String)], indicator: String = "none") -> D
 
     func reading(_ at: Date) -> LimitReading {
         LimitReading(provider: .claude, fetchedAt: at, source: .api, windows: [LimitWindow(id: "weekly", kind: .weekly, used: 0.3, resetsAt: at)])
+    }
+
+    @Test func replacingTheLastGoodPlanPreservesTheReadingAndFault() {
+        let previous = LimitReading(provider: .gemini, fetchedAt: t0, source: .cliUsage, windows: [])
+        var m = FaultMachine(provider: .gemini, lastGood: previous)
+        m.recordFailure(.offline, at: t0.addingTimeInterval(60))
+        m.updateLastGoodPlan(PlanCatalog.gemini(.pro))
+        #expect(m.lastGood?.plan?.pill == "PRO")
+        #expect(m.fault == .offline)
+        m.updateLastGoodPlan(nil)
+        #expect(m.lastGood == previous)
     }
 
     @Test func keepsLastGoodReadingAcrossFaults() {
@@ -134,6 +151,12 @@ func statusJSON(components: [(String, String)], indicator: String = "none") -> D
         let runner = FakeRunner(["/bin/zsh": ProcessResult(status: 1, stdout: Data())])
         let loc = CLILocator(runner: runner, home: "/Users/u", isExecutable: { $0 == "/opt/homebrew/bin/codex" })
         #expect(await loc.locate(.codex) == "/opt/homebrew/bin/codex")
+    }
+
+    @Test func agyIsFoundInLocalBin() async {
+        let runner = FakeRunner(["/bin/zsh": ProcessResult(status: 1, stdout: Data())])
+        let locator = CLILocator(runner: runner, home: "/test", isExecutable: { $0 == "/test/.local/bin/agy" })
+        #expect(await locator.locate(.agy) == "/test/.local/bin/agy")
     }
 
     @Test func overrideWinsAndIsValidated() async {

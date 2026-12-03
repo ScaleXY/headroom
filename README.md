@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  Headroom sits in your menu bar and answers one question for your Claude and Codex plans:<br>
+  Headroom sits in your menu bar and answers one question for your Claude, Codex and Google AI plans:<br>
   <b>do you have room to spare this week, are you on track, or should you slow down?</b>
 </p>
 
@@ -37,7 +37,7 @@ brew install --cask scalexy/tap/ai-headroom
 
 Prefer a disk image? Every [release](https://github.com/ScaleXY/headroom/releases) has a DMG; open it and drag Headroom to Applications.
 
-You'll need a Mac with Apple silicon on macOS 15 or later, and Claude Code or Codex signed in to your subscription.
+You'll need a Mac with Apple silicon on macOS 15 or later, and Claude Code, Codex or Antigravity signed in to your subscription.
 
 <br>
 
@@ -86,6 +86,10 @@ A run of near-misses stands out, and Past weeks count the sessions that hit the 
 <img src="media/callouts.png" alt="Callouts for a model cap reached, a model cap running low, an early reset, and reset credits about to expire">
 
 If a single model like Fable has its own weekly cap, Headroom tells you when that cap is the one to watch. It also notices when your week resets early, and highlights reset credits that are about to expire so you don't lose them.
+
+## Google AI plans
+
+Headroom reads Google AI Plus, Pro and Ultra through the Antigravity CLI (`agy`), the same way it reads Claude Code and Codex: the week and the 5-hour session for Gemini models, and the Claude and GPT models' pool as its own cap once you use it. Antigravity doesn't say which plan you're on, so pick yours in **Settings → Advanced** for the plan pill. It keeps no token logs Headroom can price, so Gemini has limits and Past weeks but no Activity.
 
 ## A plain answer when something's off
 

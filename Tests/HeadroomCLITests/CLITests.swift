@@ -8,7 +8,7 @@ import HeadroomKit
 
     func snapshot(blocked: Bool = false, sessionUsed: Double = 0.84, pid: Int32 = getpid()) -> Snapshot {
         let claude = ProviderSnapshot(
-            id: .claude, plan: "MAX 20×", readingAt: now.addingTimeInterval(-120), source: "api",
+            id: .claude, plan: "ULTRA", readingAt: now.addingTimeInterval(-120), source: "api",
             weekly: WeeklySnapshot(label: nil, used: 0.18, left: 0.82, resetsAt: now.addingTimeInterval(20 * 3600), windowHours: 168,
                                    state: "plenty", multiple: 6.9, cells: 4, hourglass: true, runsOutAt: nil, unusedAtReset: 0.80,
                                    verdict: VerdictSnapshot(title: "Plenty available", primary: "Spend it before it renews tomorrow at 6 AM.", secondary: "At today's pace, 80% renews unused.")),
@@ -117,6 +117,20 @@ import HeadroomKit
         #expect(run(["--json"], url: url).0 == 3)
         #expect(run(["statusline"], url: url).0 == 3)
         #expect(run(["wait"], url: url).0 == 3)
+    }
+
+    @Test func statuslineAndWaitAcceptGemini() throws {
+        var s = snapshot()
+        s.providers.append(ProviderSnapshot(id: .gemini, plan: "PRO", source: "cliUsage", weekly: s.provider(.codex)?.weekly,
+                                            blocked: BlockedSnapshot(by: "weekly", detail: nil, until: nil)))
+        let url = try write(s)
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let (statusCode, status) = run(["statusline", "--format", "plain", "--provider", "gemini"], url: url)
+        #expect(statusCode == 0)
+        #expect(status == "Gemini 🟨🟨🟨⬛⬛ 59% ⏸")
+        let (waitCode, wait) = run(["wait", "--provider", "gemini", "--timeout", "0", "--json"], url: url)
+        #expect(waitCode == 2)
+        #expect(wait == #"{"provider":"gemini","blocked_by":"weekly","until":null}"#)
     }
 
     @Test func waitReturnsImmediatelyWhenNotBlocked() throws {

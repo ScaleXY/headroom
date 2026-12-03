@@ -125,6 +125,8 @@ public struct BrandColors {
                                   markInk: hex(0xFFF6EF), orbDark: hex(0xD97757, 0.24), orbLight: hex(0xD97757, 0.13))
         case .codex: BrandColors(base: hex(0x10A37F), light: hex(0x3FD0A3), tileTop: hex(0x22C496), tileBottom: hex(0x0A7D61),
                                  markInk: hex(0xFFFFFF), orbDark: hex(0x10A37F, 0.20), orbLight: hex(0x10A37F, 0.11))
+        case .gemini: BrandColors(base: hex(0x927DDD), light: hex(0xBBAFF6), tileTop: hex(0x9D98F2), tileBottom: hex(0x7758BB),
+                                  markInk: hex(0xFFFFFF), orbDark: hex(0x927DDD, 0.22), orbLight: hex(0x927DDD, 0.12))
         }
     }
 

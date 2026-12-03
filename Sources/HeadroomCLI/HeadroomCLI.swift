@@ -76,8 +76,8 @@ public enum HeadroomCLI {
 
     static let usage = """
     usage: headroom [--json] [--refresh]
-           headroom statusline [--format claude|tmux|sketchybar|plain] [--provider claude|codex] [--run ID]
-           headroom wait [--provider claude|codex|any] [--timeout 6h] [--json]
+           headroom statusline [--format claude|tmux|sketchybar|plain] [--provider claude|codex|gemini] [--run ID]
+           headroom wait [--provider claude|codex|gemini|any] [--timeout 6h] [--json]
            headroom wait --run ID [--until done|attention] [--timeout 6h] [--json]
            headroom tasks [--run ID] [--all] [--json] [--watch]
            headroom task plan [--run ID] [--title T] [--file PATH | -]
@@ -87,7 +87,7 @@ public enum HeadroomCLI {
            headroom hooks install|uninstall|status [--codex] [--enforce] [--instructions] [--settings PATH] [--project]
            headroom mcp
 
-    Shows how much of your weekly Claude and Codex allowance is left against the time
+    Shows how much of your weekly Claude, Codex and Gemini allowance is left against the time
     left until renewal, and what long agent runs are doing. Reads the files Headroom.app
     writes; never uses credentials or the network. See headroom(1).
     """

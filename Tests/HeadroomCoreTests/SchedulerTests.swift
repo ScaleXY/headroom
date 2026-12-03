@@ -10,6 +10,7 @@ import HeadroomKit
         var s = AdaptiveScheduler()
         s.recordLimitRead(.claude, at: t0, succeeded: true, retryAt: nil)
         s.recordLimitRead(.codex, at: t0, succeeded: true, retryAt: nil)
+        s.recordLimitRead(.gemini, at: t0, succeeded: true, retryAt: nil)
         s.recordStatusCheck(.claude, at: t0)
         s.recordStatusCheck(.codex, at: t0)
         return s
@@ -17,7 +18,7 @@ import HeadroomKit
 
     @Test func firstRunReadsEverything() {
         let s = AdaptiveScheduler()
-        #expect(Set(s.due(at: t0)) == [.readLimits(.claude), .readLimits(.codex), .checkStatus(.claude), .checkStatus(.codex)])
+        #expect(Set(s.due(at: t0)) == [.readLimits(.claude), .readLimits(.codex), .readLimits(.gemini), .checkStatus(.claude), .checkStatus(.codex)])
     }
 
     @Test func idleCadenceIsFifteenMinutes() {
@@ -79,6 +80,17 @@ import HeadroomKit
         // Even a popover open doesn't spawn while the passive reading is fresh.
         s.popoverOpened(at: t0.addingTimeInterval(1000))
         #expect(!s.due(at: t0.addingTimeInterval(1000)).contains(.readLimits(.codex)))
+    }
+
+    @Test func geminiUsesSpawnCadenceAndRetriesWithoutStatusChecks() {
+        var s = ready()
+        s.logActivity(at: t0)
+        s.passiveCodexReading(at: t0.addingTimeInterval(100))
+        #expect(s.nextLimitRead(for: .gemini, at: t0.addingTimeInterval(299)) == t0.addingTimeInterval(300))
+        let retry = t0.addingTimeInterval(360)
+        s.recordLimitRead(.gemini, at: t0.addingTimeInterval(300), succeeded: false, retryAt: retry)
+        #expect(s.nextLimitRead(for: .gemini, at: t0.addingTimeInterval(301)) == retry)
+        #expect(s.nextStatusCheck(for: .gemini, at: retry) == nil)
     }
 
     @Test func faultRetryOverridesCadenceAndTriggersStatus() {

@@ -83,7 +83,7 @@ public struct PlanInfo: Codable, Sendable, Hashable {
     public var raw: String
     /// Claude's `rateLimitTier` when present (`default_claude_max_5x`).
     public var tier: String?
-    /// Short uppercase label for the plan pill: `MAX 20×`, `PRO`, `TEAM`.
+    /// Short uppercase label for the plan pill: `ULTRA`, `MAX`, `PRO`, `TEAM`.
     public var pill: String
     public var isEnterprise: Bool
     /// Default monthly list price in USD, before any Settings override. Nil when unknown.
@@ -110,6 +110,8 @@ public enum ReadingSource: String, Codable, Sendable, Hashable {
     case passiveLog
     /// Parsed from `claude -p /usage` text output
     case cliText
+    /// `agy usage --json` output
+    case cliUsage
 }
 
 /// Everything one limit read returned for one provider.

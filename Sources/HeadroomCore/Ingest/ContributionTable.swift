@@ -17,7 +17,12 @@ struct ContributionTable: Sendable {
         var newInput: UInt32, cacheWrite5m: UInt32, cacheWrite1h: UInt32, cacheRead: UInt32, output: UInt32
         var costInput: Int32, costCacheWrite: Int32, costCacheRead: Int32, costOutput: Int32
 
-        init(_ c: Contribution) {
+        init?(_ c: Contribution) {
+            guard let providerBit = LedgerCodec.providerByte(c.provider) else { return nil }
+            self.init(c, providerBit: providerBit)
+        }
+
+        init(_ c: Contribution, providerBit: UInt8) {
             keyHash = c.keyHash
             timestamp = c.timestamp
             slot = c.slot
@@ -25,7 +30,7 @@ struct ContributionTable: Sendable {
             model = c.model
             project = c.project
             let speedBits: UInt8 = switch c.speed { case .standard: 0; case .fast: 1; case .ultrafast: 2 }
-            flags = (c.provider == .codex ? 1 : 0) | (c.priced ? 2 : 0) | (speedBits << 2)
+            flags = providerBit | (c.priced ? 2 : 0) | (speedBits << 2)
             newInput = UInt32(clamping: c.tokens.newInput)
             cacheWrite5m = UInt32(clamping: c.tokens.cacheWrite5m)
             cacheWrite1h = UInt32(clamping: c.tokens.cacheWrite1h)
@@ -113,7 +118,7 @@ struct ContributionTable: Sendable {
         }
         set {
             if let newValue {
-                let p = Packed(newValue)
+                guard let p = Packed(newValue) else { return }
                 if let m = mapped {
                     if overflow[h] == nil, !removed.contains(h), m.index(of: h) != nil { shadowing += 1 }
                     if removed.remove(h) != nil { shadowing += 1 }
@@ -172,7 +177,7 @@ struct ContributionTable: Sendable {
         for i in sorted.indices {
             var c = sorted[i].contribution
             body(&c)
-            sorted[i] = Packed(c)
+            if let p = Packed(c) { sorted[i] = p }
         }
     }
 
@@ -238,7 +243,7 @@ struct ContributionTable: Sendable {
     /// Builds from records in bulk, reserving exactly.
     init(_ contributions: [Contribution]) {
         sorted.reserveCapacity(contributions.count)
-        for c in contributions { sorted.append(Packed(c)) }
+        for c in contributions { if let p = Packed(c) { sorted.append(p) } }
         sorted.sort { $0.keyHash < $1.keyHash }
         // Collapse duplicates (last wins), matching dictionary insertion semantics.
         var deduped: [Packed] = []

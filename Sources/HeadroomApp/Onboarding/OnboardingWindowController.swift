@@ -150,8 +150,6 @@ final class OnboardingView: CanvasControlView {
             var set = settings.enabledProviders
             if set.contains(p) { set.remove(p) } else { set.insert(p) }
             settings.enabledProviders = set
-            if !set.contains(.claude), settings.menuBarMode == .claude { settings.menuBarMode = .both }
-            if !set.contains(.codex), settings.menuBarMode == .codex { settings.menuBarMode = .both }
         case .menuMode(let m): settings.menuBarMode = m
         case .focus(let f): settings.meterFocus = f
         case .percent: settings.showPercentInMenuBar.toggle()
@@ -229,7 +227,7 @@ final class OnboardingView: CanvasControlView {
 
     private func copy(_ step: Int) -> (String, String) {
         switch step {
-        case 0: ("Room to spare,\nat a glance.", "Headroom compares what's left of your Claude and Codex allowance with the time left until it renews, and tells you whether to use more, keep going, or ease off.")
+        case 0: ("Room to spare,\nat a glance.", "Headroom compares what's left of your Claude, Codex and Gemini allowance with the time left until it renews, and tells you whether to use more, keep going, or ease off.")
         case 1: ("What do you use?", "Pick the tools to keep an eye on. Headroom reads limits from the apps you're already signed in to. Nothing is sent anywhere.")
         case 2: ("Shape your menu bar.", "Five cells per tool: blue means room to spare, white means on track, amber and rose mean slow down. The preview on the left updates as you choose.")
         case 3: ("Never get cut off\nmid-session.", "The 5-hour session is the limit you hit first. Headroom forecasts it, warns you in time, and tells you when it's back.")

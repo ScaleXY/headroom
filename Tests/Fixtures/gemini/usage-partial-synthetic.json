@@ -1,0 +1,25 @@
+{
+  "_comment": "Synthetic Antigravity usage with both quota groups in use.",
+  "status": "SUCCESS",
+  "command": {
+    "name": "usage",
+    "data": {
+      "groups": [
+        {
+          "name": "Featured models",
+          "buckets": [
+            {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.38, "reset_time": "2026-12-10T09:26:34Z"},
+            {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.1, "reset_time": "2026-12-03T14:26:34Z"}
+          ]
+        },
+        {
+          "name": "Claude and GPT Models",
+          "buckets": [
+            {"id": "3p-weekly", "window": "weekly", "remaining_fraction": 0.4, "reset_time": "2026-12-10T11:26:34Z"},
+            {"id": "3p-5h", "window": "5h", "remaining_fraction": 0, "reset_time": "2026-12-03T14:26:34Z"}
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -18,7 +18,7 @@ enum WaitCommand {
         }
         let wanted: [Provider]? = which == "any" ? nil : Provider(rawValue: which).map { [$0] }
         if which != "any" && wanted == nil {
-            output("headroom wait: --provider must be claude, codex or any")
+            output("headroom wait: --provider must be claude, codex, gemini or any")
             return HeadroomCLI.Exit.usage.rawValue
         }
         let deadline = now().addingTimeInterval(timeout)

@@ -138,7 +138,7 @@ func keychainJSON(token: String = "tok-123", expiresMs: Double, sub: String = "m
         #expect(r.resetCredits.count == 2)
         #expect(r.resetCredits.first?.expiresAt == date("2026-10-23T00:00:00Z")) // soonest first
         #expect(r.totalResetCredits == 2)
-        #expect(r.plan?.pill == "MAX 20×")
+        #expect(r.plan?.pill == "ULTRA")
         #expect(r.accountKey == "claude-k")
     }
 
@@ -222,7 +222,7 @@ func keychainJSON(token: String = "tok-123", expiresMs: Double, sub: String = "m
         #expect(creds.subscriptionType == "max")
         #expect(creds.rateLimitTier == "default_claude_max_20x")
         #expect(creds.expiresAt == Date(timeIntervalSince1970: 1_800_000_000))
-        #expect(creds.plan?.pill == "MAX 20×")
+        #expect(creds.plan?.pill == "ULTRA")
         #expect(runner.recorded == [.init(executable: "/usr/bin/security", arguments: ["find-generic-password", "-s", "Claude Code-credentials", "-w"])])
     }
 
@@ -282,7 +282,7 @@ func keychainJSON(token: String = "tok-123", expiresMs: Double, sub: String = "m
         let outcome = await client.read()
         #expect(outcome.fault == nil)
         #expect(outcome.reading?.weekly?.used == 0.18)
-        #expect(outcome.reading?.plan?.pill == "MAX 20×")
+        #expect(outcome.reading?.plan?.pill == "ULTRA")
         #expect(outcome.reading?.accountKey == "claude-acct")
         let req = try #require(transport.recorded.first)
         #expect(req.url.absoluteString == "https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1")

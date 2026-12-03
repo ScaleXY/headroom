@@ -1,13 +1,13 @@
 import CoreGraphics
 import Foundation
 
-/// The real Claude and OpenAI marks, read from `assets/brand/*.svg` (copied into the app's and
+/// The real Claude, OpenAI and Gemini marks, read from `assets/brand/*.svg` (copied into the app's and
 /// the widget extension's Resources by `make app`). 24×24 viewBox.
 public enum BrandPaths {
     nonisolated(unsafe) private static var cache: [String: CGPath] = [:]
     private static let lock = NSLock()
 
-    /// `claude` or `openai`; an empty path when the file can't be found.
+    /// `claude`, `openai` or `gemini`; an empty path when the file can't be found.
     public static func path(named name: String) -> CGPath {
         lock.lock()
         defer { lock.unlock() }

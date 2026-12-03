@@ -16,8 +16,10 @@ struct SnapshotBuilder {
         presenter.locale = locale
         let providers = model.paceInputs().map { input -> ProviderSnapshot in
             var p = provider(input, presenter: presenter, outage: model.majorOutages[input.provider])
-            let day = model.buckets.totals(input.provider, from: now.addingTimeInterval(-86400), to: now)
-            p.activity24h = ActivitySnapshot(tokens: day.tokens.total, newTokens: day.tokens.fresh, costUSD: day.dollars)
+            if input.provider != .gemini {
+                let day = model.buckets.totals(input.provider, from: now.addingTimeInterval(-86400), to: now)
+                p.activity24h = ActivitySnapshot(tokens: day.tokens.total, newTokens: day.tokens.fresh, costUSD: day.dollars)
+            }
             return p
         }
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"

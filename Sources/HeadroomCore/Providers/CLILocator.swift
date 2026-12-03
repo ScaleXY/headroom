@@ -4,9 +4,10 @@ import HeadroomKit
 public enum CLITool: String, Sendable, Hashable, CaseIterable {
     case claude
     case codex
+    case agy
 }
 
-/// Finds the `claude` and `codex` executables (PLAN §5.5): a user override first, then the login
+/// Finds provider CLI executables (PLAN §5.5): a user override first, then the login
 /// shell's `command -v`, then the usual install locations.
 public struct CLILocator: Sendable {
     let runner: any ProcessRunning

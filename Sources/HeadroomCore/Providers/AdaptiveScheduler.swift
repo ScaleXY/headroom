@@ -79,7 +79,7 @@ public struct AdaptiveScheduler: Sendable, Hashable {
     }
 
     public func nextStatusCheck(for provider: Provider, at now: Date) -> Date? {
-        guard statusChecksEnabled, enabled.contains(provider), !isPaused else { return nil }
+        guard statusChecksEnabled, enabled.contains(provider), !isPaused, StatusPage.url(for: provider) != nil else { return nil }
         if forcedStatus.contains(provider) { return now }
         guard let last = lastStatus[provider] else { return now }
         return last.addingTimeInterval(policy.statusInterval)
@@ -117,7 +117,7 @@ public struct AdaptiveScheduler: Sendable, Hashable {
         lastRead[provider] = now
         forcedReads.remove(provider)
         self.retryAt[provider] = succeeded ? nil : retryAt
-        if !succeeded { forcedStatus.insert(provider) }
+        if !succeeded, StatusPage.url(for: provider) != nil { forcedStatus.insert(provider) }
     }
 
     public mutating func recordStatusCheck(_ provider: Provider, at now: Date) {

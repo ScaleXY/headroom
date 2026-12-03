@@ -53,11 +53,11 @@ struct SelectAccountIntent: WidgetConfigurationIntent {
 }
 
 enum ProviderFilterOption: String, AppEnum {
-    case all, claude, codex
+    case all, claude, codex, gemini
 
     static let typeDisplayRepresentation: TypeDisplayRepresentation = "Provider"
     static let caseDisplayRepresentations: [ProviderFilterOption: DisplayRepresentation] = [
-        .all: "Claude and Codex", .claude: "Claude", .codex: "Codex",
+        .all: "All", .claude: "Claude", .codex: "Codex", .gemini: "Gemini",
     ]
 }
 

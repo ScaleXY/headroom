@@ -65,5 +65,9 @@ import Testing
         let url = dir.appendingPathComponent(WidgetFeed.fileName)
         try SnapshotFile.encoder().encode(feed).write(to: url)
         #expect(WidgetFeed.read(from: url) == feed)
+        var withGemini = feed
+        withGemini.providers.append(WidgetProvider(id: .gemini, plan: "PRO"))
+        try SnapshotFile.encoder().encode(withGemini).write(to: url)
+        #expect(WidgetFeed.read(from: url) == withGemini)
     }
 }

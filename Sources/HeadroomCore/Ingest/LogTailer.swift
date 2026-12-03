@@ -101,7 +101,7 @@ enum LogFileReader {
 
     /// Reads whatever is new in `path` since `cursor`. Returns nil when there is nothing to do.
     static func read(path: String, provider: Provider, cursor: FileCursor?) -> FileResult? {
-        guard let st = fileStat(path) else { return nil }
+        guard provider != .gemini, let st = fileStat(path) else { return nil }
         let compressed = path.hasSuffix(".zst")
         let logical = logicalPath(path)
 
@@ -186,6 +186,7 @@ enum LogFileReader {
         switch provider {
         case .claude: scanClaude(base, from: from, to: to, logical: logical, into: &items)
         case .codex: scanCodex(base, from: from, to: to, logical: logical, state: &codex, into: &items)
+        case .gemini: break
         }
     }
 
@@ -473,7 +474,7 @@ public actor LogIngestor {
     }
 
     static func enumerate(_ root: URL, provider: Provider) -> [(path: String, provider: Provider)] {
-        guard let e = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil,
+        guard provider != .gemini, let e = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil,
                                                       options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return [] }
         var out: [(String, Provider)] = []
         for case let url as URL in e {

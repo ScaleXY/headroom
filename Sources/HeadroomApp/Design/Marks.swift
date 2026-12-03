@@ -2,12 +2,36 @@ import AppKit
 import HeadroomArt
 import HeadroomKit
 
-/// The real Claude and OpenAI marks, read from `assets/brand/*.svg` (copied into the app's
+/// The real Claude, OpenAI and Gemini marks, read from `assets/brand/*.svg` (copied into the app's
 /// Resources by `make app`). 24×24 viewBox.
+extension GeminiPlan {
+    /// The plan as the Settings segment names it.
+    var shortTitle: String {
+        switch self {
+        case .free: "Free"
+        case .plus: "Plus"
+        case .pro: "Pro"
+        case .ultra5x: "Ultra 5×"
+        case .ultra20x: "Ultra 20×"
+        }
+    }
+}
+
+extension Provider {
+    /// The tool a provider is read through, as the welcome and Settings name it.
+    var toolName: String {
+        switch self {
+        case .claude: "Claude Code"
+        case .codex: "Codex"
+        case .gemini: "Antigravity"
+        }
+    }
+}
+
 @MainActor
 enum BrandMark {
     static func path(_ provider: Provider) -> CGPath {
-        BrandPaths.path(named: provider == .claude ? "claude" : "openai")
+        BrandPaths.path(named: provider.markName)
     }
 
     /// Draws the mark filling `rect` (square) in `color`.

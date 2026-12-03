@@ -70,13 +70,12 @@ extension Presenter {
         return (model, urgency)
     }
 
-    /// Applies the Settings mode: Both · Most urgent · Claude · Codex.
+    /// Applies the Settings mode: All, Most urgent, or a single provider.
     public func menuBarItems(_ inputs: [PaceInput], mode: MenuBarMode, enabled: Set<Provider>, majorOutage: [Provider: String] = [:]) -> [MenuBarProviderModel] {
         let built = inputs.filter { enabled.contains($0.provider) }.compactMap { menuBar($0, majorOutage: majorOutage[$0.provider]) }
         switch mode {
         case .both: return built.map(\.model)
-        case .claude: return built.filter { $0.model.provider == .claude }.map(\.model)
-        case .codex: return built.filter { $0.model.provider == .codex }.map(\.model)
+        case .claude, .codex, .gemini: return built.filter { $0.model.provider == mode.provider }.map(\.model)
         case .mostUrgent:
             guard let p = UrgencyResolver.mostUrgent(built.map(\.urgency)) else { return built.prefix(1).map(\.model) }
             return built.filter { $0.model.provider == p }.map(\.model)

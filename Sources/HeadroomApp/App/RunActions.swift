@@ -44,7 +44,7 @@ enum RunActions {
         switch TaskLimits.provider(named: run.harness) {
         case .claude?: command = "claude --resume \(run.id)"
         case .codex?: command = "codex resume \(run.id)"
-        case nil: return nil
+        case .gemini?, nil: return nil
         }
         guard let cwd = run.cwd, !cwd.isEmpty else { return command }
         return "cd \(shellQuote(cwd)) && \(command)"
