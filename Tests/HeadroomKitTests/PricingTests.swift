@@ -216,12 +216,32 @@ struct UnpricedAndPlanTests {
     }
 
     @Test func weeklyMultipleMatchesMockup() throws {
-        let max20 = try #require(PlanCatalog.claude(subscriptionType: "max", rateLimitTier: "default_claude_max_20x"))
-        let claude = try #require(PlanComparison.multiple(weeklyCostMicros: 412_000_000, plan: max20))
+        let ultra = try #require(PlanCatalog.claude(subscriptionType: "max", rateLimitTier: "default_claude_max_20x"))
+        let claude = try #require(PlanComparison.multiple(weeklyCostMicros: 412_000_000, plan: ultra))
         #expect(NumberFormat.multiple(claude, suffix: "plan") == "8.9× plan")
         let pro = try #require(PlanCatalog.codex(planType: "pro"))
         let codex = try #require(PlanComparison.multiple(weeklyCostMicros: 186_000_000, plan: pro))
         #expect(NumberFormat.multiple(codex, suffix: "plan") == "4.0× plan")
+    }
+
+    @Test func claudePlansUseTodaysNames() throws {
+        // Claude Code still reports the $200 plan as `max` with a `max_20x` tier; Anthropic sells it as Ultra.
+        let ultra = try #require(PlanCatalog.claude(subscriptionType: "max", rateLimitTier: "default_claude_max_20x"))
+        #expect(ultra.pill == "ULTRA")
+        #expect(ultra.monthlyPriceUSD == 200)
+        let max = try #require(PlanCatalog.claude(subscriptionType: "max", rateLimitTier: "default_claude_max_5x"))
+        #expect(max.pill == "MAX")
+        #expect(max.monthlyPriceUSD == 100)
+        #expect(PlanCatalog.claude(subscriptionType: "max", rateLimitTier: nil)?.pill == "MAX")
+        #expect(PlanCatalog.claude(subscriptionType: "max_20x", rateLimitTier: nil)?.pill == "ULTRA")
+        #expect(PlanCatalog.claude(subscriptionType: "ultra", rateLimitTier: nil)?.monthlyPriceUSD == 200)
+        #expect(PlanCatalog.claude(subscriptionType: "pro", rateLimitTier: "default_claude_pro")?.pill == "PRO")
+        #expect(PlanCatalog.claude(subscriptionType: "team", rateLimitTier: "default_claude_team")?.monthlyPriceUSD == 25)
+        #expect(PlanCatalog.claude(subscriptionType: "team", rateLimitTier: "default_claude_max_5x")?.monthlyPriceUSD == 125)
+        // Weeks saved under the old names read as the same plan.
+        #expect(PlanCatalog.currentPill("MAX 20×") == "ULTRA")
+        #expect(PlanCatalog.currentPill("MAX 5×") == "MAX")
+        #expect(PlanCatalog.currentPill("PLUS") == "PLUS")
     }
 
     @Test func overrideReplacesListPrice() throws {

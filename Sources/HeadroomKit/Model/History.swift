@@ -75,6 +75,12 @@ public struct HistoryStore: Codable, Sendable, Hashable {
         accounts[key] = acct
     }
 
+    /// Drops the plan noted for each of a provider's current windows, so the week closes under
+    /// whatever plan the provider reports by then.
+    public mutating func forgetPlanThisWindow(for provider: Provider) {
+        for key in accounts.keys where key.hasPrefix(provider.rawValue + ":") { accounts[key]?.planThisWindow = nil }
+    }
+
     /// Follows the 5-hour session: samples while one runs, and a record once it resets.
     static func recordSession(_ w: LimitWindow, into acct: inout AccountHistory, now: Date) {
         if let current = acct.session {

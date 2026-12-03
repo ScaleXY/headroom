@@ -42,6 +42,20 @@ import HeadroomKit
         #expect(h.samples(.claude, account: "acct", window: "weekly").count == 1)
     }
 
+    @Test func aCorrectedPlanClosesTheWeekUnderTheNewPlan() {
+        var h = HistoryStore()
+        let reset = t0.addingTimeInterval(2 * 86400)
+        h.record(reading(used: 0.2, resetsAt: reset, at: t0, plan: "pro"), now: t0)
+        #expect(h.account(.claude, "acct")?.planThisWindow == "PRO")
+        h.forgetPlanThisWindow(for: .codex)
+        #expect(h.account(.claude, "acct")?.planThisWindow == "PRO")
+        h.forgetPlanThisWindow(for: .claude)
+        h.record(reading(used: 0.4, resetsAt: reset, at: t0.addingTimeInterval(600), plan: "max"), now: t0.addingTimeInterval(600))
+        let after = reset.addingTimeInterval(600)
+        h.record(reading(used: 0.01, resetsAt: reset.addingTimeInterval(7 * 86400), at: after, plan: "max"), now: after)
+        #expect(h.account(.claude, "acct")?.weeks.first?.plan == "MAX")
+    }
+
     @Test func detectsAnEarlyReset() {
         var h = HistoryStore()
         let reset = t0.addingTimeInterval(3 * 86400)

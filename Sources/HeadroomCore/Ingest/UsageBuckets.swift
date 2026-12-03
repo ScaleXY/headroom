@@ -315,6 +315,7 @@ struct UsageLedger: Sendable {
     /// Returns true when the ledger changed.
     @discardableResult
     mutating func add(_ event: UsageEvent, file path: String, price: EventPrice) -> Bool {
+        guard LedgerCodec.providerByte(event.provider) != nil else { return false }
         let fileID = file(path)
         let key = event.dedupeKey ?? "@\(path):\(event.timestamp.timeIntervalSince1970)"
         let h = Self.hash(key)

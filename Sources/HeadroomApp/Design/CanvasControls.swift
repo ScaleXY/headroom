@@ -271,7 +271,7 @@ class CanvasControlView: NSView {
         let side = min(40, r.height - 24)
         BrandMark.drawTile(p, in: CGRect(x: r.minX + 16, y: r.midY - side / 2, width: side, height: side), theme: t, ctx: ctx)
         let tx = r.minX + 16 + side + 14
-        Text(p == .claude ? "Claude Code" : "Codex", F.sf(14.5, 650), t.ink, kern: -0.1).draw(x: tx, capCenter: r.midY - 9, in: ctx)
+        Text(p.toolName, F.sf(14.5, 650), t.ink, kern: -0.1).draw(x: tx, capCenter: r.midY - 9, in: ctx)
         let sc: NSColor = status.good == true ? t.ok : (status.good == false ? t.amber : t.muted2)
         drawStatusDot(center: CGPoint(x: tx + 3, y: r.midY + 11), color: sc, ctx: ctx)
         Text(status.text, F.sf(12, 500), t.muted).draw(x: tx + 13, capCenter: r.midY + 11, in: ctx)
@@ -302,17 +302,24 @@ enum ProviderStatusLine {
     static func text(_ p: Provider, state: State?, enabled: Bool) -> (text: String, good: Bool?) {
         switch state {
         case .signedIn(let plan)?:
+            // Antigravity doesn't say which Google AI plan it's on: the plan comes from Settings.
+            if p == .gemini, plan == nil { return ("Signed in · choose your plan in Advanced", true) }
             return ("Signed in" + (plan.map { " · \($0)" } ?? ""), true)
         case .fault(let f)?:
             switch f {
             case .cliMissing: return ("Not found on this Mac", false)
             case .signedOut: return ("Found · signed out", false)
+            case .apiKeyLogin where p == .gemini: return ("Gemini API key · no plan limits", nil)
             case .enterprise, .apiKeyLogin: return ("No plan limits · cost only", nil)
             default: return ("Found · will retry", nil)
             }
         case nil: break
         }
-        let dir = p == .claude ? ".claude" : ".codex"
+        let dir = switch p {
+        case .claude: ".claude"
+        case .codex: ".codex"
+        case .gemini: ".gemini/antigravity-cli"
+        }
         let home = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(dir)
         if FileManager.default.fileExists(atPath: home.path) {
             return (enabled ? "Found · reading limits…" : "Found on this Mac", nil)

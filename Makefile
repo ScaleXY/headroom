@@ -177,7 +177,7 @@ app: build
 	cp Packaging/$(BUNDLE_ID).fan.plist $(APP)/Contents/Library/LaunchDaemons/
 	cp -R $(RELEASE)/Headroom_HeadroomKit.bundle $(APP)/Contents/Resources/
 	cp assets/AppIcon.icns $(APP)/Contents/Resources/AppIcon.icns
-	cp assets/brand/claude.svg assets/brand/openai.svg $(APP)/Contents/Resources/brand/
+	cp assets/brand/claude.svg assets/brand/openai.svg assets/brand/gemini.svg $(APP)/Contents/Resources/brand/
 	cp Packaging/headroom.1 $(APP)/Contents/Resources/headroom.1
 	@# The desktop widgets: a WidgetKit extension that reads widgets.json, versioned with the app.
 	mkdir -p $(WIDGETS)/Contents/MacOS $(WIDGETS)/Contents/Resources/brand
@@ -185,7 +185,7 @@ app: build
 	plutil -replace CFBundleShortVersionString -string "$$(plutil -extract CFBundleShortVersionString raw Packaging/Info.plist)" $(WIDGETS)/Contents/Info.plist
 	plutil -replace CFBundleVersion -string "$$(plutil -extract CFBundleVersion raw Packaging/Info.plist)" $(WIDGETS)/Contents/Info.plist
 	cp $(RELEASE)/HeadroomWidgets $(WIDGETS)/Contents/MacOS/HeadroomWidgets
-	cp assets/brand/claude.svg assets/brand/openai.svg $(WIDGETS)/Contents/Resources/brand/
+	cp assets/brand/claude.svg assets/brand/openai.svg assets/brand/gemini.svg $(WIDGETS)/Contents/Resources/brand/
 	strip -x $(APP)/Contents/MacOS/HeadroomApp $(APP)/Contents/MacOS/headroom $(APP)/Contents/MacOS/HeadroomFanHelper $(WIDGETS)/Contents/MacOS/HeadroomWidgets
 	@$(if $(SIGN_KEYCHAIN),Scripts/p12-signing.sh open $(SIGN_KEYCHAIN))
 	$(CODESIGN) --force $(TIMESTAMP) --options runtime --sign "$(IDENTITY)" $(APP)/Contents/MacOS/headroom

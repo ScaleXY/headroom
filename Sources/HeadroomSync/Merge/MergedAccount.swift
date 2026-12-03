@@ -32,7 +32,7 @@ public struct MergedAccount: Identifiable, Sendable {
     public var provider: Provider
     public var accountKey: String
     public var email: String?
-    /// The email, or "Claude · MAX 20×" (with " · 2" when two would read the same).
+    /// The email, or "Claude · ULTRA" (with " · 2" when two would read the same).
     public var label: String
     /// "Claude", or "Claude · athul" when there are two Claude accounts.
     public var shortLabel: String
@@ -70,7 +70,7 @@ public struct MergedAccount: Identifiable, Sendable {
         input.pastSessions = history.finishedSessions(since: since, now: now)
         input.smoothedState = projected ? nil : smoothedState
         if let early = history.earlyResetAt, let start = reading.headline?.windowStart, early >= start { input.earlyResetAt = early }
-        if let start = reading.headline?.windowStart { input.weekCostMicros = micros(from: start, to: now) }
+        if provider != .gemini, let start = reading.headline?.windowStart { input.weekCostMicros = micros(from: start, to: now) }
         input.planMonthlyOverride = planMonthlyOverride
         return input
     }
@@ -83,7 +83,7 @@ public struct MergedAccount: Identifiable, Sendable {
 
     /// Bins over consecutive `edges`, as `UsageBuckets.series` cuts them.
     public func bins(edges: [Date]) -> [HourTotal] {
-        guard edges.count >= 2 else { return [] }
+        guard provider != .gemini, edges.count >= 2 else { return [] }
         let bounds = edges.map(ActivitySlot.slot(for:))
         var out = [HourTotal](repeating: HourTotal(tokens: 0, dollars: 0), count: edges.count - 1)
         var micros = [Int64](repeating: 0, count: edges.count - 1)

@@ -49,11 +49,13 @@ enum OnboardingStage {
     }
 
     static func providers(_ rect: CGRect, settings: AppSettings, theme t: Theme, ctx: CGContext) {
-        let side: CGFloat = 84, gap: CGFloat = 34
+        let all = Provider.allCases
+        let side: CGFloat = 76, gap: CGFloat = 26
         let y = rect.midY - side / 2 - 16
-        for (i, p) in Provider.allCases.enumerated() {
+        let left = rect.midX - (CGFloat(all.count) * side + CGFloat(all.count - 1) * gap) / 2
+        for (i, p) in all.enumerated() {
             let on = settings.enabledProviders.contains(p)
-            let x = rect.midX - side - gap / 2 + CGFloat(i) * (side + gap)
+            let x = left + CGFloat(i) * (side + gap)
             let tile = CGRect(x: x, y: y, width: side, height: side)
             ctx.withState {
                 ctx.setAlpha(on ? 1 : 0.28)
@@ -61,10 +63,15 @@ enum OnboardingStage {
                 BrandMark.drawTile(p, in: tile, theme: t, ctx: ctx)
                 ctx.endTransparencyLayer()
             }
-            Text(p == .claude ? "Claude Code" : "Codex", F.sf(13, 650), t.ink.fade(on ? 1 : 0.4)).draw(x: tile.midX, capCenter: tile.maxY + 22, align: .center, in: ctx)
+            Text(p.toolName, F.sf(13, 650), t.ink.fade(on ? 1 : 0.4)).draw(x: tile.midX, capCenter: tile.maxY + 22, align: .center, in: ctx)
         }
         let n = settings.enabledProviders.count
-        let caption = n == 2 ? "Both, side by side" : n == 1 ? "Just one" : "None yet"
+        let caption = switch n {
+        case 0: "None yet"
+        case 1: "Just one"
+        case all.count: "All \(n == 3 ? "three" : "of them"), side by side"
+        default: "Two, side by side"
+        }
         Text(caption.uppercased(), F.sf(9.5, 700), t.muted, kern: 1).draw(x: rect.midX, capCenter: rect.maxY - 46, align: .center, in: ctx)
     }
 
@@ -201,11 +208,12 @@ enum OnboardingStage {
 }
 
 extension Demo {
-    /// The mockup's two providers in the menu bar, with the given Settings applied.
+    /// The mockup's providers in the menu bar (Claude and Codex unless `enabled` says otherwise),
+    /// with the given Settings applied.
     static func menuBarItems(options: PresentationOptions, mode: MenuBarMode = .both, enabled: Set<Provider> = [.claude, .codex],
                              policy: PacingPolicy = .standard) -> [MenuBarProviderModel] {
         var presenter = Presenter(now: now, policy: policy, options: options)
         presenter.locale = Display.locale
-        return presenter.menuBarItems([claudeMockup(now: now), codexMockup(now: now)], mode: mode, enabled: enabled)
+        return presenter.menuBarItems([claudeMockup(now: now), codexMockup(now: now), geminiMockup(now: now)], mode: mode, enabled: enabled)
     }
 }

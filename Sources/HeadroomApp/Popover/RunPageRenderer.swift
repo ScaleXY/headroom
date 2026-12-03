@@ -256,6 +256,7 @@ enum RunPageRenderer {
         switch p {
         case .claude: "Claude Code"
         case .codex: "Codex"
+        case .gemini: "Antigravity"
         case nil: "session"
         }
     }

@@ -170,7 +170,20 @@ struct Brand: Sendable {
         orbDark: rgb(0x10A37F, 0.22), orbLight: rgb(0x10A37F, 0.10)
     )
 
-    static func of(_ provider: Provider) -> Brand { provider == .claude ? .claude : .codex }
+    static let gemini = Brand(
+        provider: .gemini,
+        base: rgb(0x927DDD), light: rgb(0xBBAFF6), deep: rgb(0x55438E), newInput: rgb(0xA18EE8),
+        tileTop: rgb(0x9D98F2), tileBottom: rgb(0x7758BB), markInk: rgb(0xFFFFFF),
+        orbDark: rgb(0x927DDD, 0.24), orbLight: rgb(0x927DDD, 0.11)
+    )
+
+    static func of(_ provider: Provider) -> Brand {
+        switch provider {
+        case .claude: .claude
+        case .codex: .codex
+        case .gemini: .gemini
+        }
+    }
 
     /// The provider's tone for `theme` at `strength` alpha (spec §2): marks, plan pills, the card's
     /// top-edge light, and Activity data. Strengths in use are named on `ProviderTone`

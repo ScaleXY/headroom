@@ -9,6 +9,14 @@ enum LedgerCodec {
     static let recordSize = 8 + 8 + 4 + 4 + 2 + 2 + 1 + 1 + 1 + 1 + 40 + 32
     static let magic: UInt32 = 0x4C47_5231 // "LGR1"
 
+    static func providerByte(_ provider: Provider) -> UInt8? {
+        switch provider {
+        case .claude: 0
+        case .codex: 1
+        case .gemini: nil
+        }
+    }
+
     static func encode(_ entries: [Contribution]) -> Data {
         var data = Data(capacity: 4 + entries.count * recordSize)
         func put<T: FixedWidthInteger>(_ v: T) {
@@ -16,13 +24,14 @@ enum LedgerCodec {
         }
         put(magic)
         for c in entries.sorted(by: { $0.keyHash < $1.keyHash }) {
+            guard let provider = providerByte(c.provider) else { continue }
             put(c.keyHash)
             put(c.timestamp.bitPattern)
             put(c.slot)
             put(c.file)
             put(c.model)
             put(c.project)
-            put(UInt8(c.provider == .claude ? 0 : 1))
+            put(provider)
             put(UInt8(c.speed == .standard ? 0 : c.speed == .fast ? 1 : 2))
             put(UInt8(c.priced ? 1 : 0))
             put(UInt8(0))
@@ -86,7 +95,7 @@ enum LedgerCodec {
         return ContributionTable.Packed(Contribution(
             keyHash: keyHash, provider: provider == 0 ? .claude : .codex, slot: slot, model: model, project: project,
             file: file, timestamp: ts, tokens: tokens, speed: speed == 1 ? .fast : speed == 2 ? .ultrafast : .standard,
-            cost: cost, priced: priced == 1))
+            cost: cost, priced: priced == 1), providerBit: provider == 0 ? 0 : 1)
     }
 
     /// Decodes straight into the packed table.
@@ -122,7 +131,7 @@ enum LedgerCodec {
                     file: file, timestamp: ts, tokens: tokens,
                     speed: speed == 1 ? .fast : speed == 2 ? .ultrafast : .standard,
                     cost: cost, priced: priced == 1)
-                out.append(ContributionTable.Packed(contribution))
+                out.append(ContributionTable.Packed(contribution, providerBit: provider == 0 ? 0 : 1))
             }
             return ContributionTable(packed: out)
         }

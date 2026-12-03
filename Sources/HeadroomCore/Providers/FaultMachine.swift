@@ -46,6 +46,10 @@ public struct FaultMachine: Sendable, Hashable {
         lastFailureAt = nil
     }
 
+    public mutating func updateLastGoodPlan(_ plan: PlanInfo?) {
+        lastGood?.plan = plan
+    }
+
     /// Records a failed read. `fallback` (e.g. the `/usage` text) replaces the last good reading
     /// only when it is newer.
     public mutating func recordFailure(_ fault: Fault, at now: Date, fallback: LimitReading? = nil) {

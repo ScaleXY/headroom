@@ -13,7 +13,8 @@ extension WidgetFeedBuilder {
     func build(_ inputs: [PaceInput], presenter: Presenter, buckets: UsageBuckets, outages: [Provider: String] = [:]) -> WidgetFeed {
         let edges = hourEdges
         return build(inputs, presenter: presenter, hourly: { input in
-            buckets.series(input.provider, edges: edges).map { HourTotal(tokens: $0.tokens.total, dollars: $0.dollars) }
+            guard input.provider != .gemini else { return [] }
+            return buckets.series(input.provider, edges: edges).map { HourTotal(tokens: $0.tokens.total, dollars: $0.dollars) }
         }, outages: outages)
     }
 }

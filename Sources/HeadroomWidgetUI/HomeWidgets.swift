@@ -9,13 +9,14 @@ import WidgetKit
 
 /// Which accounts the Accounts widget lists.
 public enum AccountsFilter: String, CaseIterable, Sendable {
-    case all, claude, codex
+    case all, claude, codex, gemini
 
     func admits(_ p: WidgetProvider) -> Bool {
         switch self {
         case .all: true
         case .claude: p.id == .claude
         case .codex: p.id == .codex
+        case .gemini: p.id == .gemini
         }
     }
 }

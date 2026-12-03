@@ -1,6 +1,6 @@
 .TH HEADROOM 1 "2026-10-25" "Headroom 0.1.1-beta.5" "User Commands"
 .SH NAME
-headroom \- weekly Claude and Codex allowance left, against the time left until renewal
+headroom \- weekly Claude, Codex and Gemini allowance left, against the time left until renewal
 .SH SYNOPSIS
 .B headroom
 .RB [ \-\-json ]
@@ -10,13 +10,13 @@ headroom \- weekly Claude and Codex allowance left, against the time left until 
 .RB [ \-\-format
 .IR claude | tmux | sketchybar | plain ]
 .RB [ \-\-provider
-.IR claude | codex ]
+.IR claude | codex | gemini ]
 .RB [ \-\-run
 .IR id ]
 .br
 .B headroom wait
 .RB [ \-\-provider
-.IR claude | codex | any ]
+.IR claude | codex | gemini | any ]
 .RB [ \-\-timeout
 .IR duration ]
 .RB [ \-\-json ]
@@ -130,7 +130,7 @@ Blocks while the 5-hour session or the weekly limit is at 100%, or a major outag
 active, then returns. It wakes when the snapshot changes or at the reset time and uses
 no CPU while waiting. With
 .B \-\-provider any
-(the default) it returns as soon as either provider has capacity.
+(the default) it returns as soon as one provider has capacity.
 .B \-\-json
 prints
 .B {"blocked_by", "until"}

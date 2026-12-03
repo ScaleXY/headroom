@@ -926,6 +926,7 @@ public actor TaskObserver {
         switch provider {
         case "codex": harness == "codex"
         case "claude": harness == "claude-code"
+        case "gemini": false
         default: true
         }
     }
@@ -1067,7 +1068,8 @@ public actor TaskObserver {
 
         var journals: [String: Bool] = [:]
         for sid in touchedSessions.sorted() {
-            guard var s = state.sessions[sid], s.boundTo == nil, s.lastAt > 0, TaskRunID.sanitize(sid) == sid else { continue }
+            guard var s = state.sessions[sid], s.boundTo == nil, s.lastAt > 0, TaskRunID.sanitize(sid) == sid,
+                  let provider = TaskLimits.provider(named: s.harness)?.rawValue else { continue }
             // A question answered before anything was written for it is nothing to tell.
             if let q = s.question, q.answeredAt != nil, s.out.question == nil {
                 s.question = nil
@@ -1099,7 +1101,6 @@ public actor TaskObserver {
                 s.out.meta = metaKey
                 s.out.metaAt = at
             }
-            let provider = s.harness == "codex" ? "codex" : "claude"
             let specKey = [s.model ?? "", provider].joined(separator: "\u{1F}")
             if s.out.spec != specKey {
                 event(s.startedAt, sid, .attempt(.init(key: key, kind: .session, model: s.model, provider: provider)))

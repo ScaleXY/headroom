@@ -42,7 +42,7 @@ files=$(git diff --stat=200 "${previous:-$(git hash-object -t tree /dev/null)}" 
 about=$(git show "$tag:README.md" 2>/dev/null | sed -n '1,/^## /p' | sed -e 's/<[^>]*>//g' -e '/^## /d' -e '/^[[:space:]]*$/d' || true)
 
 read -r -d '' system <<'EOF' || true
-You write the release notes for Headroom, a macOS menu bar app that shows whether a person's Claude and Codex plan allowances will last the week. Readers are Mac users deciding whether to update, not developers of the app.
+You write the release notes for Headroom, a macOS menu bar app that shows whether a person's Claude, Codex and Google AI plan allowances will last the week. Readers are Mac users deciding whether to update, not developers of the app.
 
 Write from the commits you're given:
 - Open with one short sentence on what the release is about.

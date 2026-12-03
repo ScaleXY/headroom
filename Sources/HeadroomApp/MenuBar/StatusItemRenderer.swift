@@ -216,8 +216,12 @@ enum StatusItemRenderer {
         for (i, m) in items.enumerated() {
             if i > 0 { x += 12 }
             let dim: CGFloat = m.blockedCountdown != nil ? 0.4 : (m.fault ? 0.5 : 1)
-            // Brand mark: Claude clay, OpenAI in the label color.
-            let markColor: NSColor = m.provider == .claude ? (dark ? rgb(0xE8956F) : rgb(0xD97757)) : ink
+            // Brand mark: Claude clay, OpenAI in the label color, the Gemini sparkle violet.
+            let markColor: NSColor = switch m.provider {
+            case .claude: dark ? rgb(0xE8956F) : rgb(0xD97757)
+            case .codex: ink
+            case .gemini: dark ? rgb(0xAE9BF2) : rgb(0x7558C0)
+            }
             let mark = CGRect(x: x, y: mid - 7, width: 14, height: 14)
             badged(updateBadge && i == 0 ? mark : nil, dark: dark, ctx: ctx) {
                 BrandMark.draw(m.provider, in: mark, color: markColor, ctx: ctx)

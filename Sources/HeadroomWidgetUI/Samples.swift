@@ -89,7 +89,7 @@ public enum WidgetSamples {
             let busy = (9...23).contains(hour)
             hourly.append(busy ? Int64(900_000 + 1_400_000 * abs(sin(Double(h) * 1.7))) : Int64(h % 3 == 0 ? 40_000 : 0))
         }
-        return WidgetProvider(id: provider, plan: provider == .claude ? "MAX 20×" : "PRO", readingAt: now, week: week, session: session,
+        return WidgetProvider(id: provider, plan: provider == .claude ? "MAX" : "PRO", readingAt: now, week: week, session: session,
                               hourlyTokens: hourly, tokens24h: hourly.reduce(0, +), cost24hUSD: Double(hourly.reduce(0, +)) / 1_000_000 * 1.9,
                               weekCostUSD: 214.6)
     }

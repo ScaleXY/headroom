@@ -512,7 +512,8 @@ final class CardsView: NSView, NSViewToolTipOwner {
             let ap = ActivityPresenter(now: now, pricing: model.pricingEngine)
             let aggregates = model.aggregates()
             let range = model.settings.activityRange
-            activityCards = model.settings.enabledProviders.sorted().map { ap.card($0, aggregates: aggregates, range: range, selection: selection) }
+            activityCards = model.settings.enabledProviders.filter(\.hasActivity).sorted()
+                .map { ap.card($0, aggregates: aggregates, range: range, selection: selection) }
             summary = activityCards.isEmpty ? nil : ap.summary(activityCards, range: range, mode: model.settings.activityMode)
             rangeTitle = ap.rangeTitle(range)
             weeks = model.settings.enabledProviders.sorted().map { pastWeeks($0, presenter: presenter, now: now) }
@@ -593,7 +594,7 @@ final class CardsView: NSView, NSViewToolTipOwner {
                 let h: CGFloat = 80
                 if let ctx {
                     CardChrome.draw(CGRect(x: pad, y: y, width: cw, height: h), provider: nil, theme: t, ctx: ctx)
-                    Text("Both providers are turned off in Settings.", F.sf(13, 500), t.muted).draw(x: pad + cw / 2, capCenter: y + h / 2, align: .center, in: ctx)
+                    Text("Every provider is turned off in Settings.", F.sf(13, 500), t.muted).draw(x: pad + cw / 2, capCenter: y + h / 2, align: .center, in: ctx)
                 }
                 return h
             }

@@ -30,38 +30,47 @@ public struct ServiceStatus: Codable, Sendable, Hashable {
 }
 
 public enum StatusPage {
-    public static func url(for provider: Provider) -> URL {
+    private static let claudeURL = URL(string: "https://status.claude.com/api/v2/summary.json")
+    private static let codexURL = URL(string: "https://status.openai.com/api/v2/summary.json")
+
+    public static func url(for provider: Provider) -> URL? {
         switch provider {
-        case .claude: URL(string: "https://status.claude.com/api/v2/summary.json")!
-        case .codex: URL(string: "https://status.openai.com/api/v2/summary.json")!
+        case .claude: claudeURL
+        case .codex: codexURL
+        case .gemini: nil
         }
     }
-
-    static func host(for provider: Provider) -> String { url(for: provider).host ?? "" }
 
     /// Parses a Statuspage-compatible `summary.json`. Claude: the "Claude Code" component.
     /// Codex: components whose name contains "Codex". Falls back to the page indicator.
     public static func parse(_ data: Data, provider: Provider, checkedAt: Date) -> ServiceStatus? {
-        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        guard let host = url(for: provider)?.host,
+              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        let subjects: (component: String, page: String)
+        let matchesName: (String) -> Bool
+        switch provider {
+        case .claude:
+            subjects = ("Claude Code", "Claude")
+            matchesName = { $0 == "claude code" }
+        case .codex:
+            subjects = ("Codex", "OpenAI")
+            matchesName = { $0.contains("codex") }
+        case .gemini: return nil
+        }
         let components = root["components"] as? [[String: Any]] ?? []
         let matches = components.filter { c in
-            let name = (c["name"] as? String ?? "").lowercased()
-            switch provider {
-            case .claude: return name == "claude code"
-            case .codex: return name.contains("codex")
-            }
+            matchesName((c["name"] as? String ?? "").lowercased())
         }
         let level: ServiceStatus.Level
         let subject: String
         if !matches.isEmpty {
             level = matches.map { componentLevel($0["status"] as? String) }.max() ?? .operational
-            subject = provider == .claude ? "Claude Code" : "Codex"
+            subject = subjects.component
         } else {
             let indicator = (root["status"] as? [String: Any])?["indicator"] as? String
             level = indicatorLevel(indicator)
-            subject = provider == .claude ? "Claude" : "OpenAI"
+            subject = subjects.page
         }
-        let host = host(for: provider)
         let description: String? = switch level {
         case .operational: nil
         case .degraded: "\(subject) degraded performance (\(host))"
@@ -101,7 +110,8 @@ public actor StatusClient {
 
     /// Nil when the status page couldn't be read; the app then shows no status line.
     public func fetch(_ provider: Provider) async -> ServiceStatus? {
-        guard let response = try? await transport.get(StatusPage.url(for: provider), headers: ["Accept": "application/json"], timeout: 10),
+        guard let url = StatusPage.url(for: provider),
+              let response = try? await transport.get(url, headers: ["Accept": "application/json"], timeout: 10),
               response.status == 200
         else { return nil }
         return StatusPage.parse(response.body, provider: provider, checkedAt: clock.now)

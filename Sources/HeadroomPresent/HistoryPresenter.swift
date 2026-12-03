@@ -28,7 +28,7 @@ public enum HistoryPresenter {
         cols.append(WeekColumn(used: 1 - a.remaining, projected: max(projected, 1 - a.remaining), sessionHits: sessionHitsThisWindow,
                                earlyResets: earlyResetAt != nil ? 1 : 0, isCurrent: true, caption: "This week · \(Int(((1 - a.remaining) * 100).rounded()))% used so far"))
         var change: (after: Int, pill: String)? = nil
-        let plans = records.map(\.plan) + [reading.plan?.pill]
+        let plans = (records.map(\.plan) + [reading.plan?.pill]).map { $0.map(PlanCatalog.currentPill) }
         for i in 1..<plans.count where plans[i] != plans[i - 1] && plans[i] != nil && plans[i - 1] != nil { change = (i - 1, plans[i] ?? "") }
         let ranOut = records.filter(\.ranOut).count
         let ranOutChip: (color: PastWeeksModel.ChipDot, text: String) = (.rose, "ran out \(ranOut) of \(records.count)")

@@ -88,6 +88,22 @@ public enum Demo {
                             + pastSessions([(-17, 0.38, 3.1), (-9.5, 0.71, 0.9)], now: now), weekCostMicros: 186_000_000)
     }
 
+    /// Google AI Pro through Antigravity: a quiet week, a session a third used, and the Claude and GPT
+    /// pool lightly touched. No cost: Antigravity keeps no token logs Headroom can price.
+    public static func geminiMockup(now: Date) -> PaceInput {
+        let start = at(now, hours: -95)
+        let cum = series(total: 0.29, nowH: 95, startHour: 9, seed: 7)
+        let weekly = LimitWindow(id: "weekly", kind: .weekly, used: 0.29, resetsAt: at(start, hours: 168), duration: 168 * 3600)
+        let session = LimitWindow(id: "session", kind: .session, used: 0.34, resetsAt: at(now, hours: 3.1), duration: 5 * 3600)
+        let pool = LimitWindow(id: LimitWindow.modelID("Claude and GPT"), kind: .modelWeekly, label: "Claude and GPT", used: 0.22,
+                               resetsAt: at(now, hours: 104), duration: 168 * 3600)
+        let reading = LimitReading(provider: .gemini, fetchedAt: at(now, hours: -2.0 / 60), source: .cliUsage,
+                                   plan: PlanCatalog.gemini(.pro), windows: [session, weekly, pool])
+        return PaceInput(provider: .gemini, reading: reading, samples: ["weekly": samples(cum, start: start), "session": sessionSamples(used: 0.34, elapsedH: 1.9, now: now)],
+                         pastSessions: sessionsAcrossTheWeek(now: now, fromHoursAgo: 95, untilHoursAgo: 24, peaks: [0.31, 0.58, 0.22, 0.47])
+                            + pastSessions([(-15, 0.44, 2.2)], now: now))
+    }
+
     /// Ten-minute samples for a session `elapsedH` in, with a quiet patch and a busier stretch, ending at `used`.
     public static func sessionSamples(used: Double, elapsedH: Double, now: Date) -> [UsageSample] {
         guard used > 0 else { return [] }
@@ -141,11 +157,15 @@ public enum Demo {
             let used: Double = t <= elapsedH - 24 ? usedAtDayStart * t / max(elapsedH - 24, 1) : usedAtDayStart + (u - usedAtDayStart) * (t - (elapsedH - 24)) / 24
             s.append(UsageSample(time: at(start, hours: t), used: min(used, u)))
         }
-        let plan = p == .claude ? PlanCatalog.claude(subscriptionType: "max", rateLimitTier: "default_claude_max_5x") : PlanCatalog.codex(planType: "plus")
-        let reading = LimitReading(provider: p, fetchedAt: at(now, hours: fault == nil ? -1.0 / 60 : -1.6), source: p == .claude ? .api : .appServer,
+        let (plan, source, cost): (PlanInfo?, ReadingSource, Int64?) = switch p {
+        case .claude: (PlanCatalog.claude(subscriptionType: "max", rateLimitTier: "default_claude_max_5x"), .api, 96_400_000)
+        case .codex: (PlanCatalog.codex(planType: "plus"), .appServer, 31_200_000)
+        case .gemini: (PlanCatalog.gemini(.pro), .cliUsage, nil)
+        }
+        let reading = LimitReading(provider: p, fetchedAt: at(now, hours: fault == nil ? -1.0 / 60 : -1.6), source: source,
                                    plan: plan, windows: [sess, weekly] + caps, resetCredits: credits)
         return PaceInput(provider: p, reading: reading, samples: ["weekly": s, "session": sessionSamples(used: session, elapsedH: 2.8, now: now)],
-                         pastSessions: pastSessions([(-19, 0.55, 2.4), (-10.5, 1, 1.6)], now: now), fault: fault, weekCostMicros: p == .claude ? 96_400_000 : 31_200_000)
+                         pastSessions: pastSessions([(-19, 0.55, 2.4), (-10.5, 1, 1.6)], now: now), fault: fault, weekCostMicros: cost)
     }
 
     public static func paceScenarios(now: Date) -> [PaceScenario] {
@@ -170,6 +190,16 @@ public enum Demo {
             out.append(PaceScenario(name: name, inputs: [state(.claude, used: 0.46, elapsedH: 90, fault: f, now: now)], note: name))
         }
         out.append(PaceScenario(name: "fault-codex-signedout", inputs: [PaceInput(provider: .codex, reading: nil, fault: .signedOut)], note: "No reading yet"))
+        out.append(PaceScenario(name: "gemini", inputs: [geminiMockup(now: now)], note: "Google AI Pro through Antigravity, with the Claude and GPT pool"))
+        var pool = geminiMockup(now: now)
+        if let i = pool.reading?.windows.firstIndex(where: { $0.kind == .modelWeekly }) { pool.reading?.windows[i].used = 0.81 }
+        out.append(PaceScenario(name: "gemini-pool-tight", inputs: [pool], note: "The Claude and GPT pool is the one to watch"))
+        var noPlan = geminiMockup(now: now)
+        noPlan.reading?.plan = nil
+        out.append(PaceScenario(name: "gemini-noplan", inputs: [noPlan], note: "Gemini before a plan is chosen"))
+        out.append(PaceScenario(name: "gemini-verify", inputs: [PaceInput(provider: .gemini, reading: nil,
+                                fault: .failed(reason: "Google needs to verify your account. Run `agy` and follow its link."))], note: "Account needs verifying"))
+        out.append(PaceScenario(name: "trio", inputs: [claudeMockup(now: now), codexMockup(now: now), geminiMockup(now: now)], note: "All three tools"))
         let fable = LimitWindow(id: LimitWindow.modelID("Fable"), kind: .modelWeekly, label: "Fable", used: 1, resetsAt: at(now, hours: 72), duration: 168 * 3600)
         out.append(PaceScenario(name: "cap-empty", inputs: [state(.claude, used: 0.40, elapsedH: 96, caps: [fable], now: now)], note: "Model cap reached"))
         var fableTight = fable; fableTight.used = 0.62
@@ -240,7 +270,7 @@ extension Demo {
         return out
     }
 
-    /// A Max 5× week 90 hours in with a session `used` into its five hours and the week's sessions behind it.
+    /// A Max week 90 hours in with a session `used` into its five hours and the week's sessions behind it.
     public static func limitsSession(_ used: Double, now: Date) -> PaceInput {
         var input = state(.claude, used: 0.46, elapsedH: 90, session: used, now: now)
         input.pastSessions = sessionsAcrossTheWeek(now: now, fromHoursAgo: 90, untilHoursAgo: 20, peaks: [0.48, 0.81, 0.36, 1, 0.62, 0.28, 0.71])
@@ -270,7 +300,7 @@ extension Demo {
         return input
     }
 
-    /// A Max 20× week with no 5-hour window, 118 hours in: the lane shows each day's share of the week.
+    /// An Ultra week with no 5-hour window, 118 hours in: the lane shows each day's share of the week.
     public static func limitsDaily(now: Date) -> PaceInput {
         let elapsed = 118
         let start = at(now, hours: -Double(elapsed))
@@ -303,9 +333,14 @@ extension Demo {
         ]
         let cal = Display.calendar
         let today = cal.startOfDay(for: now)
-        return (p == .claude ? claude : codex).enumerated().map { i, s in
+        let sessions: [(dayAgo: Int, hour: Double, peak: Double, hitAfterH: Double?)] = switch p {
+        case .claude: claude
+        case .codex: codex
+        case .gemini: []
+        }
+        return sessions.enumerated().map { i, s in
             let start = cal.date(byAdding: .day, value: -s.dayAgo, to: today)!.addingTimeInterval(s.hour * 3600)
-            let last = i == (p == .claude ? claude : codex).count - 1
+            let last = i == sessions.count - 1
             return SessionRecord(start: start, resetsAt: start.addingTimeInterval(5 * 3600), peakUsed: s.peak,
                                  hitLimitAt: s.hitAfterH.map { start.addingTimeInterval($0 * 3600) }, inProgress: last)
         }

@@ -155,7 +155,7 @@ final class SettingsView: CanvasControlView, NSTextFieldDelegate {
             case .session: ("Never get cut off\nmid-session.", "Pick when the session starts warning. From there it turns amber, counts down in the menu bar and can let you know.")
             case .notifications: ("Only what's worth a ping.", "Each alert fires once per session or week. Headroom never repeats itself.")
             case .sync: ("Your headroom,\nin your pocket.", "These readings on iPhone, iPad and Apple Watch, with widgets, complications and a Live Activity.")
-            case .advanced: ("Fine-tuning.", "Plan prices for the cost comparison, the command-line tool, and where to find the CLIs.")
+            case .advanced: ("Fine-tuning.", "Plan prices and your Google AI plan, the command-line tool, and where to find the CLIs.")
             case .updates: ("Always the latest.", "Headroom updates in place and reopens where it was. Your settings and history stay put.")
             case .runs: ("Keep an eye on\nlong agent runs.", "What your agents are running, how far along, what needs you and what failed.")
             }
@@ -181,6 +181,7 @@ final class SettingsView: CanvasControlView, NSTextFieldDelegate {
         case openNotificationSettings
         case installCLI
         case choose(String)
+        case geminiPlan(GeminiPlan)
         case revealPricing
         case checkUpdates, installUpdate, cancelUpdate
         case syncToggle, syncRemove, syncTaskNames, syncQuestion, otherMacsRuns
@@ -209,6 +210,10 @@ final class SettingsView: CanvasControlView, NSTextFieldDelegate {
     private var cliStatus = ""
     private var cliMessage: String?
     private var priceFields: [Provider: NSTextField] = [:]
+    /// Providers with a cost to set a plan price against. Antigravity keeps no token logs Headroom
+    /// can price, so Gemini gets a plan choice instead.
+    static let pricedProviders: [Provider] = [.claude, .codex]
+    static let cliTools = ["claude", "codex", "agy"]
     private var pathFields: [String: NSTextField] = [:]
     /// Agent setup (Runs › Connect your agents), read when Settings comes forward and after each change.
     private let setupContext: AgentSetupContext
@@ -222,8 +227,8 @@ final class SettingsView: CanvasControlView, NSTextFieldDelegate {
         self.setupContext = setupContext
         setup = AgentSetupState.read(setupContext, bundledCLI: CLIInstaller.bundledCLI?.path)
         super.init(frame: NSRect(origin: .zero, size: Self.size))
-        for p in Provider.allCases { priceFields[p] = makeField() }
-        for tool in ["claude", "codex"] { pathFields[tool] = makeField() }
+        for p in Self.pricedProviders { priceFields[p] = makeField() }
+        for tool in Self.cliTools { pathFields[tool] = makeField() }
         syncFields()
         placeFields()
         refreshStatuses()
@@ -265,9 +270,8 @@ final class SettingsView: CanvasControlView, NSTextFieldDelegate {
             } else {
                 set.insert(p)
             }
+            // Turning a provider off also leaves its single-provider menu bar mode.
             s.enabledProviders = set
-            if !set.contains(.claude), s.menuBarMode == .claude { s.menuBarMode = .both }
-            if !set.contains(.codex), s.menuBarMode == .codex { s.menuBarMode = .both }
         case .appearance(let ap): s.appearance = ap
         case .login:
             do {
@@ -304,6 +308,7 @@ final class SettingsView: CanvasControlView, NSTextFieldDelegate {
             cliMessage = CLIInstaller.install()
             refreshStatuses()
         case .choose(let tool): choose(tool)
+        case .geminiPlan(let plan): s.geminiPlan = plan
         case .revealPricing: revealPricing()
         case .checkUpdates: updater?.checkNow()
         case .installUpdate: updater?.installAndRelaunch()
@@ -488,6 +493,8 @@ final class SettingsView: CanvasControlView, NSTextFieldDelegate {
     private struct AdvancedLayout {
         var price: [Provider: CGRect] = [:]
         var priceRows: [Provider: CGFloat] = [:]
+        var planLabel: CGFloat = 0
+        var planRow: CGFloat = 0
         var cliLabel: CGFloat = 0
         var cliRow: CGFloat = 0
         var pathLabel: CGFloat = 0
@@ -501,19 +508,23 @@ final class SettingsView: CanvasControlView, NSTextFieldDelegate {
         let x = contentX, w = contentWidth
         var y = controlsTop(.advanced)
         y += 14
-        for p in Provider.allCases {
+        for p in Self.pricedProviders {
             l.priceRows[p] = y
             l.price[p] = CGRect(x: x + w - 104, y: y + 4, width: 104, height: 30)
             y += 40
         }
         y += 14
+        l.planLabel = y
+        y += 14
+        l.planRow = y
+        y += 30 + 42
         l.cliLabel = y
         y += 14
         l.cliRow = y
         y += 52 + 12
         l.pathLabel = y
         y += 14
-        for tool in ["claude", "codex"] {
+        for tool in Self.cliTools {
             l.pathRows[tool] = y
             l.path[tool] = CGRect(x: x + 62, y: y + 4, width: w - 62 - 92, height: 30)
             y += 40
@@ -653,7 +664,7 @@ final class SettingsView: CanvasControlView, NSTextFieldDelegate {
         if enabled.count > 1 {
             sectionLabel("SHOW", x: x, y: cy, ctx: ctx)
             cy += 14
-            let modes = MenuBarMode.allCases
+            let modes = MenuBarMode.allCases.filter { $0.provider.map(enabled.contains) ?? true }
             segmented(modes.map(\.title), selected: modes.firstIndex(of: settings.menuBarMode) ?? 0, x: x, y: cy, w: w,
                       actions: modes.map { AnyHashable(Action.menuMode($0)) }, ctx: ctx)
             cy += 30 + 20
@@ -676,7 +687,7 @@ final class SettingsView: CanvasControlView, NSTextFieldDelegate {
                   on: settings.showRunsInMenuBar, action: Action.runsIndicator, x: x, y: cy, w: w, enabled: settings.taskTracking, ctx: ctx)
         cy += 48 + 14
         if enabled.count > 1 {
-            hint(symbol: "rectangle.split.3x1", "Both tools take about 150 pt. Next to the notch macOS hides items that don't fit; Most urgent shows only the tool that needs you.",
+            hint(symbol: "rectangle.split.3x1", "Each tool takes about 75 pt. Next to the notch macOS hides items that don't fit; Most urgent shows only the tool that needs you.",
                  x: x, y: cy, w: w, ctx: ctx)
         }
     }
@@ -897,13 +908,20 @@ final class SettingsView: CanvasControlView, NSTextFieldDelegate {
         let t = theme
         let l = advancedLayout()
         sectionLabel("PLAN PRICE · USD A MONTH", x: x, y: l.priceRows[.claude]! - 14, ctx: ctx)
-        for p in Provider.allCases {
+        for p in Self.pricedProviders {
             guard let row = l.priceRows[p], let field = l.price[p] else { continue }
             BrandMark.drawTile(p, in: CGRect(x: x, y: field.midY - 12, width: 24, height: 24), theme: t, ctx: ctx, shadow: false)
             Text(p.displayName, F.sf(13, 600), t.ink).draw(x: x + 34, capCenter: row + 12 + 2, in: ctx)
             Text("Sets “× plan” beside the cost", F.sf(11.5), t.muted).draw(x: x + 34, capCenter: row + 28 + 2, in: ctx)
             drawField(field, editing: priceFields[p].map(isEditing) ?? false, prefix: "$", ctx: ctx)
         }
+
+        sectionLabel("GEMINI · GOOGLE AI PLAN", x: x, y: l.planLabel, ctx: ctx)
+        let plans = GeminiPlan.allCases
+        segmented(plans.map(\.shortTitle), selected: settings.geminiPlan.flatMap { plans.firstIndex(of: $0) } ?? -1, x: x, y: l.planRow, w: w,
+                  actions: plans.map { AnyHashable(Action.geminiPlan($0)) }, ctx: ctx)
+        Text("Antigravity doesn't report it. Sets Gemini's plan pill.", F.sf(11.5), t.muted)
+            .draw(x: x, capCenter: l.planRow + 30 + 13, in: ctx)
 
         sectionLabel("COMMAND LINE", x: x, y: l.cliLabel, ctx: ctx)
         let row = CGRect(x: x, y: l.cliRow, width: w, height: 52)
@@ -922,7 +940,7 @@ final class SettingsView: CanvasControlView, NSTextFieldDelegate {
         _ = btn
 
         sectionLabel("CLI LOCATIONS", x: x, y: l.pathLabel, ctx: ctx)
-        for tool in ["claude", "codex"] {
+        for tool in Self.cliTools {
             guard let field = l.path[tool] else { continue }
             Text(tool, F.mono(12.5, 600), t.ink).draw(x: x, capCenter: field.midY, in: ctx)
             drawField(field, editing: pathFields[tool].map(isEditing) ?? false, prefix: nil, ctx: ctx)
