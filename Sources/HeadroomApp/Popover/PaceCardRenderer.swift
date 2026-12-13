@@ -65,7 +65,23 @@ enum PaceCardRenderer {
             y += rect.height
         }
 
-        // 4. Keys, then one chart: the week glide with the lane under it on the same time axis.
+        // 4. Every other limit, each a small reservoir of its own.
+        if !m.siblings.isEmpty {
+            y += 8
+            let h = SiblingRenderer.height(m.siblings.count)
+            if let ctx {
+                SiblingRenderer.draw(m.siblings, provider: m.provider, dim: m.fault == nil ? 1 : m.meter?.opacity ?? 1,
+                                     rect: CGRect(x: x0, y: y, width: w, height: h), theme: theme, ctx: ctx)
+            }
+            y += h
+        }
+        if let note = m.gapNote {
+            y += 7
+            if let ctx { Text(note, F.sf(11.5, 450), theme.muted).draw(x: x0 + 3, baseline: baseline(top: y, font: F.sf(11.5, 450), lineHeight: 14), in: ctx) }
+            y += 14
+        }
+
+        // 5. Keys, then one chart: the lead's glide with the lane under it on the same time axis.
         if let g = m.glide, m.showsGlide {
             if m.keys.isEmpty {
                 y += m.hero != nil ? 12 : 18
@@ -80,27 +96,14 @@ enum PaceCardRenderer {
             y += h
         }
 
-        // 6. Caption: only when the live session runs out before its reset, or is paused.
-        if let c = m.chartCaption {
-            y += 8
-            y += drawCaption(c, x: x0, y: y, w: w, theme: theme, ctx: ctx)
-        }
-
-        // 7. Stat strip.
-        if !m.stats.isEmpty {
-            y += 10
-            if let ctx { drawStats(m.stats, rect: CGRect(x: x0, y: y, width: w, height: statsHeight), theme: theme, ctx: ctx) }
-            y += statsHeight
-        }
-
-        // 8. Verdict.
+        // 6. Verdict.
         if let v = m.verdict {
             y += 12
             y += drawVerdict(v, x: x0, y: y, w: w, theme: theme, ctx: ctx)
         }
         if !spendOnTop { spending() }
 
-        // 9. Callout (at most one).
+        // 7. Callout (at most one).
         if let c = m.callout, m.fault == nil {
             y += 10
             let h = calloutHeight(c, width: w)
@@ -108,7 +111,7 @@ enum PaceCardRenderer {
             y += h
         }
 
-        // 10. Detail rows.
+        // 8. Detail rows.
         if !m.rows.isEmpty {
             y += 12
             let h = CGFloat(m.rows.count) * rowHeight
@@ -438,16 +441,15 @@ enum PaceCardRenderer {
         out?.add(rect, tooltip: "Share of what \(provider.displayName) is spending right now\n" + tooltip.joined(separator: "\n"))
     }
 
-    // MARK: Keys, caption and stat strip
+    // MARK: Keys
 
     private static let keyFont = F.sf(10.5, 600)
     private static let keyLine: CGFloat = 13, keyRowGap: CGFloat = 4, keyGap: CGFloat = 12, keyMarkGap: CGFloat = 6
 
     private static func keyMarkWidth(_ mark: LimitsKey.Mark) -> CGFloat {
         switch mark {
-        case .line: 14
+        case .line, .ghost: 14
         case .bar: 5
-        case .dash: 12
         case .cross: 6
         }
     }
@@ -470,38 +472,26 @@ enum PaceCardRenderer {
         return n * keyLine + max(0, n - 1) * keyRowGap
     }
 
-    static func keyColor(_ tone: LimitsKey.Tone, theme: Theme) -> NSColor {
-        switch tone {
-        case .state(let s): theme.pacing(s).text
-        case .neutral: GlideChartRenderer.laneBarStrong(theme)
-        case .faint: theme.chartLabel
-        case .amber: theme.amber
-        case .rose: theme.rose
-        }
-    }
-
-    /// "━ This week  ▮ 5-hour sessions  ┄ warns at 75%  × limit hit": the first at full strength, the rest dimmed.
+    /// "━ This week  ─ Fable  ▮ 5-hour sessions  × 1 limit hit": the first at full strength, the rest dimmed.
     static func drawKeys(_ keys: [LimitsKey], x: CGFloat, y: CGFloat, w: CGFloat, theme: Theme, ctx: CGContext) {
         for (row, line) in keyLines(keys, width: w).enumerated() {
             let mid = y + CGFloat(row) * (keyLine + keyRowGap) + keyLine / 2
             for (key, index, kx, _) in line {
                 ctx.withState {
                     if index > 0 { ctx.setAlpha(0.62) }
-                    let c = keyColor(key.tone, theme: theme)
                     let mx = x + kx
                     switch key.mark {
                     case .line:
-                        ctx.fill(rounded(CGRect(x: mx, y: mid - 1, width: 14, height: 2), 1), c)
+                        ctx.fill(rounded(CGRect(x: mx, y: mid - 1, width: 14, height: 2), 1), theme.ink)
+                    case .ghost:
+                        ctx.fill(CGPath(rect: CGRect(x: mx, y: mid - 0.5, width: 14, height: 1), transform: nil), theme.ink.fade(0.7))
                     case .bar:
-                        ctx.fill(GlideChartRenderer.topRounded(mx, mid - 4.5, 5, 9, 1.5), c)
-                    case .dash:
-                        let p = CGMutablePath(); p.move(to: CGPoint(x: mx, y: mid)); p.addLine(to: CGPoint(x: mx + 12, y: mid))
-                        ctx.stroke(p, c, width: 1, dash: [2.5, 1.8])
+                        ctx.fill(GlideChartRenderer.topRounded(mx, mid - 4.5, 5, 9, 1.5), GlideChartRenderer.laneBarStrong(theme))
                     case .cross:
                         let p = CGMutablePath()
                         p.move(to: CGPoint(x: mx + 0.6, y: mid - 2.4)); p.addLine(to: CGPoint(x: mx + 5.4, y: mid + 2.4))
                         p.move(to: CGPoint(x: mx + 5.4, y: mid - 2.4)); p.addLine(to: CGPoint(x: mx + 0.6, y: mid + 2.4))
-                        ctx.stroke(p, c, width: 1.6, cap: .round)
+                        ctx.stroke(p, theme.rose, width: 1.6, cap: .round)
                     }
                     Text(key.text, keyFont, theme.ink, kern: 0.21).draw(x: mx + keyMarkWidth(key.mark) + keyMarkGap, capCenter: mid, in: ctx)
                 }
@@ -509,78 +499,18 @@ enum PaceCardRenderer {
         }
     }
 
-    private static let captionFont = F.sf(12.5), captionLine: CGFloat = 17.25
-
-    /// A rose dot and one sentence; returns its height (measures when `ctx` is nil).
-    static func drawCaption(_ text: String, x: CGFloat, y: CGFloat, w: CGFloat, theme: Theme, ctx: CGContext?) -> CGFloat {
-        let block = TextBlock(text, captionFont, theme.ink.fade(0.9), width: w - 13, lineHeight: captionLine)
-        if let ctx {
-            let dot = CGMutablePath()
-            dot.addEllipse(in: CGRect(x: x, y: y + captionLine / 2 - 3, width: 6, height: 6))
-            ctx.fill(dot, theme.rose)
-            block.draw(x: x + 13, top: y, in: ctx)
-        }
-        return block.height
-    }
-
-    static let statsHeight: CGFloat = 9 + 10 + 4 + 19 + 1 + 12 + 8
-
-    static func statColor(_ tone: StatCell.Tone, theme: Theme) -> NSColor {
-        switch tone {
-        case .plain: theme.ink
-        case .state(let s): theme.pacing(s).text
-        case .amber: theme.amber
-        case .rose: theme.rose
-        }
-    }
-
-    /// Four cells on a recessed panel: a tiny label, a 17 pt value and a 10 pt sub-line.
-    static func drawStats(_ cells: [StatCell], rect: CGRect, theme: Theme, ctx: CGContext) {
-        let shape = rounded(rect, 12)
-        ctx.fill(shape, theme.isDark ? black(0.18) : black(0.03))
-        if theme.isDark { ctx.innerStroke(shape, white(0.06), width: 0.5) }
-        let n = CGFloat(max(cells.count, 1)), gap: CGFloat = 4
-        let cellW = (rect.width - 8 - gap * (n - 1)) / n
-        let labelFont = F.sf(8, 650), valueFont = F.sf(17, 700, tabular: true), subFont = F.sf(10, 500)
-        for (i, cell) in cells.enumerated() {
-            let cx = rect.minX + 4 + CGFloat(i) * (cellW + gap)
-            if i > 0 {
-                ctx.fill(CGPath(rect: CGRect(x: cx - gap / 2 - 0.25, y: rect.minY + 9, width: 0.5, height: rect.height - 17), transform: nil),
-                         rgb(0x808080, 0.22))
-            }
-            let tx = cx + 6, tw = cellW - 12
-            var top = rect.minY + 9
-            Text(fitted(cell.label.uppercased(), font: labelFont, kern: 0.88, width: tw), labelFont, theme.ink.fade(0.5), kern: 0.88)
-                .draw(x: tx, baseline: baseline(top: top, font: labelFont, lineHeight: 10), in: ctx)
-            top += 10 + 4
-            Text(fitted(cell.value, font: valueFont, kern: -0.34, width: tw), valueFont, statColor(cell.tone, theme: theme), kern: -0.34)
-                .draw(x: tx, baseline: baseline(top: top, font: valueFont, lineHeight: 19), in: ctx)
-            top += 19 + 1
-            Text(fitted(cell.sub, font: subFont, kern: 0, width: tw), subFont, theme.ink.fade(0.5))
-                .draw(x: tx, baseline: baseline(top: top, font: subFont, lineHeight: 12), in: ctx)
-        }
-    }
-
-    /// `s`, cut with an ellipsis to fit `width`.
-    private static func fitted(_ s: String, font: NSFont, kern: CGFloat, width: CGFloat) -> String {
-        guard Text(s, font, .black, kern: kern).width > width else { return s }
-        var t = s
-        while t.count > 1, Text(t + "…", font, .black, kern: kern).width > width { t.removeLast() }
-        return t.trimmingCharacters(in: .whitespaces) + "…"
-    }
-
     // MARK: Verdict
 
     static func drawVerdict(_ v: VerdictModel, x: CGFloat, y: CGFloat, w: CGFloat, theme: Theme, ctx: CGContext?) -> CGFloat {
         let primary = TextBlock(v.primary, F.sf(14), theme.ink, width: w, lineHeight: 19.3, kern: -0.07)
-        let secondary = TextBlock(v.secondary, F.sf(12.5), theme.muted, width: w, lineHeight: 17.25)
+        let secondary = v.secondary.isEmpty ? nil : TextBlock(v.secondary, F.sf(12.5), theme.muted, width: w, lineHeight: 17.25)
         if let ctx {
             BadgeRenderer.draw(v.title, state: v.state, origin: CGPoint(x: x, y: y), theme: theme, ctx: ctx)
             Text(v.multiple, F.mono(11, 600), theme.muted).draw(x: x + w, capCenter: y + 11.5, align: .right, in: ctx)
             primary.draw(x: x, top: y + 23 + 8, in: ctx)
-            secondary.draw(x: x, top: y + 23 + 8 + primary.height + 3, in: ctx)
+            secondary?.draw(x: x, top: y + 23 + 8 + primary.height + 3, in: ctx)
         }
-        return 23 + 8 + primary.height + 3 + secondary.height
+        return 23 + 8 + primary.height + (secondary.map { 3 + $0.height } ?? 0)
     }
 
     // MARK: Callout
@@ -592,8 +522,7 @@ enum PaceCardRenderer {
 
     static func drawCallout(_ c: CalloutModel, rect: CGRect, theme: Theme, ctx: CGContext) {
         let tint: NSColor = switch c.kind {
-        case .capEmpty: theme.rose
-        case .capTight: theme.amber
+        case .limitOut: theme.rose
         case .earlyReset: theme.azure
         }
         let shape = rounded(rect, 12)
@@ -602,9 +531,7 @@ enum PaceCardRenderer {
         let icon = CGRect(x: rect.minX + 10, y: rect.midY - 11, width: 22, height: 22)
         ctx.fill(rounded(icon, 6.5), tint.fade(0.18))
         switch c.kind {
-        case .capEmpty:
-            Glyph.pause(in: CGRect(x: icon.midX - 3.6, y: icon.midY - 4.25, width: 7.2, height: 8.5), color: tint, ctx: ctx)
-        case .capTight:
+        case .limitOut:
             Glyph.warning(in: icon.insetBy(dx: 4.5, dy: 4.5), fill: tint, ink: theme.cardSolid, ctx: ctx)
         case .earlyReset:
             Glyph.spark(in: icon.insetBy(dx: 6, dy: 6), color: tint, ctx: ctx)

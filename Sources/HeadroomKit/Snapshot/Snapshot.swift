@@ -37,6 +37,8 @@ public struct ProviderSnapshot: Codable, Sendable, Hashable {
     public var source: String?
     public var fault: FaultSnapshot?
     public var weekly: WeeklySnapshot?
+    /// The limit that stops you first, when it's a model's own (`label`) rather than the week above.
+    public var lead: WeeklySnapshot? = nil
     public var session: SessionSnapshot?
     public var caps: [CapSnapshot]
     public var credits: CreditsSnapshot?
@@ -54,7 +56,7 @@ public struct ProviderSnapshot: Codable, Sendable, Hashable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, plan, source, fault, weekly, session, caps, credits, blocked
+        case id, plan, source, fault, weekly, lead, session, caps, credits, blocked
         case readingAt = "reading_at"
         case activity24h = "activity_24h"
         case weekCostUSD = "week_cost_usd"
@@ -69,7 +71,7 @@ public struct FaultSnapshot: Codable, Sendable, Hashable {
 }
 
 public struct WeeklySnapshot: Codable, Sendable, Hashable {
-    /// Model name when the headline is a model-scoped cap (plans without an all-models weekly limit).
+    /// Model name when the window is a model's own limit (`lead`, and `weekly` on plans without an all-models weekly limit).
     public var label: String?
     public var used: Double
     public var left: Double

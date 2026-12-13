@@ -200,7 +200,26 @@ func renderScreens() async -> Int {
     let solo = await phoneModel(DemoRecords.records([Demo.claudeMockup(now: now)], now: now), at: now)
     render(page(MobileScreenPreview.activity(solo, range: .day, mode: .all), dark: true), to: "mobile-screen-activity-claude-only-dark.png")
     count += 1
-    for scenario in Demo.limitsScenarios(now: now) {
+    for scenario in Demo.everyLimitScenarios(now: now) {
+        let reader = AccountReader(now: now).read(DemoRecords.records(scenario.inputs, now: now))
+        let feed = ReaderFeed.build(reader, now: now)
+        guard let focus = feed.focus else { continue }
+        let sheet = HStack(alignment: .top, spacing: 24) {
+            ForEach([WidgetFamily.systemSmall, .systemMedium, .systemLarge], id: \.self) { f in Tile(kind: .pace, family: f, feed: feed, now: now) }
+            WatchAccountPreview(provider: focus, feed: feed, now: now).frame(width: 198).padding(.vertical, 16)
+                .background(RoundedRectangle(cornerRadius: 36).fill(.black))
+            VStack(spacing: 14) {
+                ComplicationView(kind: .week, shape: .circular, provider: focus, generatedAt: now, now: now).frame(width: 72, height: 72)
+                ComplicationView(kind: .pace, shape: .rectangular, provider: focus, generatedAt: now, now: now).frame(width: 172, height: 76)
+            }
+            .foregroundStyle(.white)
+        }
+        .padding(28).background(Backdrop(dark: true)).environment(\.colorScheme, .dark).environment(\.staticTimers, true)
+        .environment(\.drawnOffscreen, true)
+        render(sheet, to: "mobile-surfaces-\(scenario.name).png")
+        count += 1
+    }
+    for scenario in Demo.limitsScenarios(now: now) + Demo.everyLimitScenarios(now: now) {
         let m = await phoneModel(DemoRecords.records(scenario.inputs, now: now), at: now)
         for dark in [true, false] {
             render(page(MobileScreenPreview.limitsDetail(m), dark: dark), to: "mobile-screen-\(scenario.name)-\(dark ? "dark" : "light").png")

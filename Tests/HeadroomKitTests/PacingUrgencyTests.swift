@@ -22,7 +22,7 @@ struct PacingUrgencyTests {
         #expect(s.showsBanner)
         #expect(abs(s.remaining - 0.16) < 1e-9)
         #expect(abs((s.countdown ?? 0) - 48 * 60) < 0.001)
-        #expect(s.title == "5-hour session almost used")
+        #expect(s.title == "5-hour session getting tight")
         #expect(SessionStatus(window: PT.weekly(used: 0.1, resetsAt: now), now: now) == nil)
         // A session whose reset has passed reads as fresh.
         let stale = LimitWindow(id: "session", kind: .session, used: 1, resetsAt: now.addingTimeInterval(-60))

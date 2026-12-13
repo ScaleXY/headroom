@@ -51,6 +51,8 @@ public struct MergedAccount: Identifiable, Sendable {
     /// Device ID → that Mac's own fault, when it has one.
     public var deviceFaults: [String: Fault]
     public var smoothedState: PacingState?
+    /// Every long window's smoothed state, by window id.
+    public var smoothedStates: [String: PacingState] = [:]
     public var policy: PacingPolicy
     public var planMonthlyOverride: Double?
     public var outage: String?
@@ -69,6 +71,7 @@ public struct MergedAccount: Identifiable, Sendable {
         let since = min(now.addingTimeInterval(-(Presenter.sessionTrailHours + 5) * 3600), reading.headline?.windowStart ?? .distantFuture)
         input.pastSessions = history.finishedSessions(since: since, now: now)
         input.smoothedState = projected ? nil : smoothedState
+        input.smoothedStates = projected ? [:] : smoothedStates
         if let early = history.earlyResetAt, let start = reading.headline?.windowStart, early >= start { input.earlyResetAt = early }
         if provider != .gemini, let start = reading.headline?.windowStart { input.weekCostMicros = micros(from: start, to: now) }
         input.planMonthlyOverride = planMonthlyOverride

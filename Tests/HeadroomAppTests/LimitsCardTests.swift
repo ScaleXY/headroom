@@ -21,7 +21,7 @@ import HeadroomPresent
     }
 
     @Test func measureMatchesDrawForEveryLimitsFixture() {
-        for s in Demo.limitsScenarios(now: Demo.now) {
+        for s in Demo.limitsScenarios(now: Demo.now) + Demo.everyLimitScenarios(now: Demo.now) {
             for input in s.inputs {
                 let r = drawn(presenter.paceCard(input))
                 #expect(r.measured == r.drawn, "\(s.name)")
@@ -37,6 +37,29 @@ import HeadroomPresent
                 let r = drawn(m, theme: .light)
                 #expect(r.measured == r.drawn, "\(s.name)")
             }
+        }
+    }
+
+    /// A caption steps down to a shorter form rather than being cut with an ellipsis.
+    @Test func captionsAreNeverCutShort() throws {
+        let inner = (PopoverChrome.width - PopoverChrome.pad * 2) - PaceCardRenderer.padX * 2
+        let rect = CGRect(x: 0, y: 0, width: inner, height: CGFloat(Reservoir.height))
+        for s in Demo.everyLimitScenarios(now: Demo.now) {
+            for input in s.inputs {
+                var hero = try #require(presenter.paceCard(input).hero)
+                for percent in 0...100 {
+                    hero.percentLeft = percent
+                    let l = ReservoirRenderer.layout(hero, filled: true, rect: rect)
+                    #expect(!l.lines.contains { $0.hasSuffix("…") }, "\(s.name) \(percent)% \(l.lines)")
+                }
+            }
+        }
+    }
+
+    /// One provider's whole Limits card opens without scrolling.
+    @Test func theLimitsTabFitsTheWindow() {
+        for s in Demo.everyLimitScenarios(now: Demo.now) {
+            for input in s.inputs { #expect(drawn(presenter.paceCard(input)).measured + 90 <= WindowSizing.restingCap, "\(s.name)") }
         }
     }
 
@@ -59,9 +82,9 @@ import HeadroomPresent
                 hero.percentLeft = percent
                 let l = ReservoirRenderer.layout(hero, filled: true, rect: rect)
                 let tag = try #require(l.tag)
-                let label = Text(l.label, ReservoirRenderer.labelFont, .black).width + 1
+                let label = (l.lines.map { Text($0, ReservoirRenderer.labelFont, .black).width }.max() ?? 0) + 1
                 let x = CGFloat(l.placement.x)
-                let end = x + max(l.numberWidth * CGFloat(l.placement.scale), label)
+                let end = x + max(l.numberWidth * CGFloat(l.placement.scale * (l.lines.count > 1 ? Reservoir.twoLineScale : 1)), label)
                 if l.placement.inside {
                     #expect(end <= l.fill - CGFloat(Reservoir.insideMinGap) + 0.01, "\(percent)%")
                 } else {

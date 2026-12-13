@@ -392,7 +392,7 @@ enum NotificationKind: String, CaseIterable, Sendable {
 
     var title: String {
         switch self {
-        case .sessionWarning: "5-hour session almost used"
+        case .sessionWarning: "5-hour session nearly used"
         case .sessionLimit: "5-hour limit reached"
         case .sessionReset: "5-hour session reset"
         case .weeklyTight: "Week getting tight"

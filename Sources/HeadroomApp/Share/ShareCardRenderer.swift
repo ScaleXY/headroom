@@ -106,7 +106,7 @@ enum ShareCardRenderer {
         if let p = s.pace {
             shareMeter(p, rect: CGRect(x: rx, y: 560, width: colW, height: 40), ctx: ctx)
             let b = baseline(top: 560 + 40 + 12, font: F.sf(21, 600))
-            Text("\(p.percentLeft)% of \(p.period) left", F.sf(21, 600), theme.ink).draw(x: rx, baseline: b, in: ctx)
+            Text(p.whatsLeft, F.sf(21, 600), theme.ink).draw(x: rx, baseline: b, in: ctx)
             if let used = s.allowanceUsed {
                 Text("≈ \(ShareBuilder.wholePercent(used)) used in \(s.spanDuration)", F.sf(21, 500), rgb(0xF4F4F6, 0.5))
                     .draw(x: rx + colW, baseline: b, align: .right, in: ctx)
@@ -204,7 +204,7 @@ enum ShareCardRenderer {
                 let b = baseline(top: r.minY + 112, font: F.sf(120, 750), lineHeight: 103)
                 num.draw(x: x - 4, baseline: b, in: ctx)
                 Text("%", F.sf(46, 650), theme.ink.alpha(0.88)).draw(x: x - 4 + num.width + 10, baseline: b - 120 * 0.7 + 46 * 0.7 + 4, in: ctx)
-                Text("left this \(p.period) · \(p.renewCaption)", F.sf(21, 500), rgb(0xF4F4F6, 0.55)).draw(x: x, baseline: b + 40, in: ctx)
+                Text("\(p.scope.map { "\($0) " } ?? "")left this \(p.period) · \(p.renewCaption)", F.sf(21, 500), rgb(0xF4F4F6, 0.55)).draw(x: x, baseline: b + 40, in: ctx)
                 shareMeter(p, rect: CGRect(x: x, y: r.minY + 290, width: w - 72, height: 40), ctx: ctx)
                 ctx.withState {
                     ctx.translateBy(x: x, y: r.minY + 344)

@@ -365,7 +365,9 @@ final class CloudPublisher {
             let payload = PayloadBuilder.live(reading: reading, history: acct, fault: fault, faultAt: machine?.lastFailureAt,
                                               isCurrent: isCurrent, email: reading?.accountEmail)
             let level = SessionStatus(window: reading?.session, now: now, policy: policy)?.level.rawValue ?? -1
-            let look = [acct.tracker?.shown?.rawValue ?? -1, level, fault == nil ? 0 : 1]
+            // Which limit leads, and how tight it is: what the phone's first glance shows.
+            let stack = reading.flatMap { LimitStack(reading: $0, samples: acct.windows.mapValues(\.samples), states: acct.shownStates, now: now, policy: policy) }
+            let look = [acct.tracker?.shown?.rawValue ?? -1, level, fault == nil ? 0 : 1, stack.map { $0.lead.isScoped ? 1 : 0 } ?? -1, stack?.lead.rank ?? -1]
             return (p, key, payload, isCurrent, look)
         }
     }

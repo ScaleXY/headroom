@@ -83,7 +83,13 @@ public struct SessionModuleModel: Equatable {
 
 public struct HeroModel: Equatable {
     public var percentLeft: Int
+    /// "left this week", "left this week · all models", "Fable left this week".
     public var label: String
+    /// The label and its shorter forms, best first, each as one or two lines. The reservoir draws
+    /// the first that fits, so a name is never cut short with an ellipsis.
+    public var captions: [[String]]
+    /// The model whose own limit this is ("Fable"); nil for the week or month.
+    public var scope: String?
     public var renewValue: String
     public var renewCaption: String
     public var hourglass: Bool
@@ -95,9 +101,10 @@ public struct HeroModel: Equatable {
     public var tooltip: String?
 
     public init(percentLeft: Int, label: String, renewValue: String, renewCaption: String, hourglass: Bool,
-                renewIn: String? = nil, renewAt: String? = nil, tooltip: String? = nil) {
+                renewIn: String? = nil, renewAt: String? = nil, tooltip: String? = nil, captions: [[String]] = []) {
         self.percentLeft = percentLeft
         self.label = label
+        self.captions = captions.isEmpty ? [[label]] : captions
         self.renewValue = renewValue
         self.renewCaption = renewCaption
         self.hourglass = hourglass
@@ -153,12 +160,37 @@ public struct GlideModel: Equatable {
     public var brandLine: Provider? = nil
     /// Where the even-pace diagonal starts (it always ends at `hours`); nil hides it.
     public var evenPaceFrom: Double? = 0
+    /// Other limits that renew with this one, as thin lines up to now.
+    public var ghosts: [Ghost] = []
+    /// Limits that renew partway through this window, marked on the axis.
+    public var ticks: [Tick] = []
+    /// Drawn in the card's ink rather than its state's color (the Limits card, whose reservoir
+    /// already carries the color).
+    public var neutral = false
+
+    public struct Ghost: Equatable {
+        public var points: [Point]
+        /// "Fable 70%".
+        public var label: String
+
+        public init(points: [Point], label: String) { self.points = points; self.label = label }
+        /// Used share now.
+        public var used: Double { points.last?.used ?? 0 }
+    }
+
+    public struct Tick: Equatable {
+        public var t: Double
+        /// "FABLE RENEWS 5 PM".
+        public var label: String
+
+        public init(t: Double, label: String) { self.t = t; self.label = label }
+    }
 
     public static func == (a: GlideModel, b: GlideModel) -> Bool {
         a.hours == b.hours && a.windowStart == b.windowStart && a.nowT == b.nowT && a.points == b.points
             && a.projectionEnd.t == b.projectionEnd.t && a.projectionEnd.remaining == b.projectionEnd.remaining
             && a.runsOut == b.runsOut && a.endLabel == b.endLabel && a.state == b.state && a.brandLine == b.brandLine
-            && a.evenPaceFrom == b.evenPaceFrom
+            && a.evenPaceFrom == b.evenPaceFrom && a.ghosts == b.ghosts && a.ticks == b.ticks && a.neutral == b.neutral
     }
 
     public init(hours: Double, windowStart: Date, nowT: Double, points: [Point], projectionEnd: (t: Double, remaining: Double), runsOut: Bool, endLabel: String? = nil, state: PacingState, brandLine: Provider? = nil, evenPaceFrom: Double? = 0) {
@@ -192,7 +224,8 @@ public struct VerdictModel: Equatable {
 }
 
 public struct CalloutModel: Equatable {
-    public enum Kind: Equatable { case capEmpty, capTight, earlyReset }
+    /// `limitOut`: the model in use has used up its limit; other models still work.
+    public enum Kind: Equatable { case limitOut, earlyReset }
     public var kind: Kind
     public var text: String
 
@@ -264,6 +297,39 @@ public struct SpendSplitModel: Equatable {
     }
 }
 
+/// One limit that isn't in the lead: a small reservoir of its own, with its name and one line.
+public struct SiblingModel: Equatable, Sendable, Identifiable {
+    public enum Kind: Equatable, Sendable { case session, broad, scoped }
+    /// The window's id.
+    public var id: String
+    public var kind: Kind
+    /// "5-hour", "This week", "This month", "Fable".
+    public var name: String
+    /// "5h", "Week", "Month", "Fable".
+    public var shortName: String
+    public var percentLeft: Int
+    /// The line under the name, best first; the first that fits is drawn.
+    public var lines: [String]
+    /// One more fact, when the tile has the whole row to itself.
+    public var note: String?
+    /// The model is in use: a small dot by its name.
+    public var inUse: Bool
+    /// Set when the limit itself is getting tight, very tight or out (and matters now).
+    public var warning: PacingState?
+    /// For a model you're not using: the number, muted, and nothing more.
+    public var quiet: Bool
+    /// Waits for the week, which is used up.
+    public var moot: Bool
+
+    public init(id: String, kind: Kind, name: String, shortName: String, percentLeft: Int, lines: [String], note: String? = nil,
+                inUse: Bool = false, warning: PacingState? = nil, quiet: Bool = false, moot: Bool = false) {
+        self.id = id; self.kind = kind; self.name = name; self.shortName = shortName; self.percentLeft = percentLeft
+        self.lines = lines; self.note = note; self.inUse = inUse; self.warning = warning; self.quiet = quiet; self.moot = moot
+    }
+
+    public var line: String { lines.first ?? "" }
+}
+
 public struct FaultBannerModel: Equatable {
     public var message: String
     public var detail: String?
@@ -297,10 +363,10 @@ public struct PaceCardModel: Equatable {
     public var lane: LimitsLaneModel? = nil
     /// The keys row above the chart (empty without a glide).
     public var keys: [LimitsKey] = []
-    /// One sentence under the chart when the live session runs out before its reset, or is paused.
-    public var chartCaption: String? = nil
-    /// The four cells under the chart (empty without a headline window).
-    public var stats: [StatCell] = []
+    /// Every other limit on the plan, in a fixed order: the 5-hour session, the week, model limits.
+    public var siblings: [SiblingModel] = []
+    /// "No weekly limit on other models.", on a plan that has none.
+    public var gapNote: String? = nil
 
     public init(provider: Provider, plan: String? = nil, freshness: Freshness, session: SessionBannerModel? = nil, sessionModule: SessionModuleModel? = nil, hero: HeroModel? = nil, meter: MeterModel? = nil, glide: GlideModel? = nil, verdict: VerdictModel? = nil, callout: CalloutModel? = nil, rows: [DetailRowModel], fault: FaultBannerModel? = nil, showsMeter: Bool = true, showsGlide: Bool = true) {
         self.provider = provider
@@ -623,7 +689,7 @@ public struct SessionHistoryModel: Equatable {
     }
 }
 
-// MARK: - Limits chart: the lane under the week, its keys, caption and stat strip
+// MARK: - Limits chart: the lane under the week and its keys
 
 /// What runs under the week glide on the Limits card, on the same time axis (hours since the
 /// window start, like `GlideModel.Point.t`).
@@ -739,42 +805,13 @@ public struct LaneDay: Equatable, Sendable {
 
 /// One entry in the keys row above the Limits chart. The first is drawn at full strength, the rest dimmed.
 public struct LimitsKey: Equatable, Sendable {
-    public enum Mark: String, Equatable, Sendable { case line, bar, dash, cross }
-    public enum Tone: Equatable, Sendable {
-        /// The week's state color.
-        case state(PacingState)
-        /// Neutral ink (the lane's bars).
-        case neutral
-        /// The chart's label color (the even-day mark).
-        case faint
-        case amber, rose
-    }
+    /// `line`: the lead. `ghost`: another limit's thin line.
+    public enum Mark: String, Equatable, Sendable { case line, ghost, bar, cross }
     public var mark: Mark
     public var text: String
-    public var tone: Tone
 
-    public init(mark: Mark, text: String, tone: Tone) {
+    public init(mark: Mark, text: String) {
         self.mark = mark
         self.text = text
-        self.tone = tone
-    }
-}
-
-/// One cell of the stat strip under the Limits chart.
-public struct StatCell: Equatable, Sendable {
-    public enum Tone: Equatable, Sendable { case plain, state(PacingState), amber, rose }
-    /// Tiny uppercase label: "WEEK", "5-HOUR".
-    public var label: String
-    /// "54%", "Paused", "2h 12m".
-    public var value: String
-    /// "left", "12:12 PM", "this week".
-    public var sub: String
-    public var tone: Tone
-
-    public init(label: String, value: String, sub: String, tone: Tone = .plain) {
-        self.label = label
-        self.value = value
-        self.sub = sub
-        self.tone = tone
     }
 }

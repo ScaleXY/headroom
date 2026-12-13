@@ -5,8 +5,8 @@ import HeadroomWidgetUI
 import SwiftUI
 
 /// The Limits card, as the Mac's popover draws it, from the same `Presenter`: header, the 5-hour
-/// banner, the reservoir (what's left and when it renews), the keys, one chart (the week with its lane underneath), the
-/// caption, the stat strip, the verdict, callouts and details.
+/// banner, the reservoir (the limit in use: what's left and when it renews), a tile for every other limit,
+/// the keys, one chart (that limit's window with its lane underneath), the verdict, callouts and details.
 struct PaceCardView: View {
     var model: MobileModel
     var account: MergedAccount
@@ -25,6 +25,13 @@ struct PaceCardView: View {
             if let hero = card.hero {
                 ReservoirView(hero: hero, state: card.meter?.state ?? .onPace, filled: card.showsMeter, dim: card.meter?.opacity ?? 1)
             }
+            if !card.siblings.isEmpty || card.gapNote != nil {
+                VStack(alignment: .leading, spacing: 7) {
+                    if !card.siblings.isEmpty { SiblingTiles(tiles: card.siblings, provider: account.provider) }
+                    if let note = card.gapNote { Text(note).font(.caption).foregroundStyle(p.muted).padding(.leading, 3) }
+                }
+                .padding(.top, -4)
+            }
             if card.showsGlide, let glide = card.glide {
                 VStack(alignment: .leading, spacing: 8) {
                     if !card.keys.isEmpty { LimitsKeysRow(keys: card.keys) }
@@ -32,8 +39,6 @@ struct PaceCardView: View {
                 }
                 .padding(.top, 2)
             }
-            if let caption = card.chartCaption { ChartCaption(text: caption) }
-            if !card.stats.isEmpty { StatStrip(cells: card.stats) }
             if let verdict = card.verdict {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -74,7 +79,10 @@ struct PaceCardView: View {
                 }
             }
             Spacer(minLength: 0)
-            if let state = card.meter?.state, let title = card.verdict?.title { StateChip(state: state, title: title) }
+            if let state = card.verdict?.state ?? card.meter?.state, let title = card.verdict?.title { 
+                // A long model name is on the reservoir already.
+                StateChip(state: state, title: title.count > 20 ? state.title : title)
+            }
         }
     }
 
@@ -101,6 +109,7 @@ struct PaceCardView: View {
             if let date = hero.renewAt { words += ", \(date)" }
             parts.append(words)
         }
+        for s in card.siblings { parts.append("\(s.name), \(s.percentLeft) percent left, " + (s.lines.first ?? "")) }
         if let v = card.verdict { parts.append(v.title + ". " + v.primary) }
         if let m = card.sessionModule { parts.append("5-hour session: \(m.title). \(m.forecast)") }
         if let f = card.fault { parts.append(f.message) }
@@ -155,8 +164,7 @@ struct CalloutView: View {
     var body: some View {
         let p = Palette(scheme)
         let color: Color = switch callout.kind {
-        case .capEmpty: p.rose
-        case .capTight: p.amber
+        case .limitOut: p.rose
         case .earlyReset: p.azure
         }
         HStack(spacing: 8) {

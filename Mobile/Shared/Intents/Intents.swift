@@ -96,7 +96,7 @@ struct CheckHeadroomIntent: AppIntent {
         var parts: [String] = []
         let name = p.shortLabel ?? p.id.displayName
         if let w = p.week {
-            parts.append("\(name) has \(Int((w.left * 100).rounded())) percent left this week, \(w.state.word)")
+            parts.append("\(name) has \(Int((w.left * 100).rounded())) percent \(w.scope.map { "of \($0) " } ?? "")left this \(w.monthly == true ? "month" : "week"), \(w.state.word)")
         }
         if let s = p.session, let resetsAt = s.resetsAt, resetsAt > now, !s.isIdle {
             parts.append("the 5-hour session is \(Int((s.used * 100).rounded())) percent used and resets in \(TimeFormat.spokenSpan(resetsAt.timeIntervalSince(now)))")

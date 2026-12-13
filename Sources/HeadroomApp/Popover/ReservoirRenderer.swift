@@ -28,7 +28,7 @@ enum ReservoirRenderer {
         var tag: CGRect?
         var placement: Reservoir.Placement
         var numberWidth: CGFloat
-        var label: String
+        var lines: [String]
     }
 
     static func numberWidth(_ percentLeft: Int) -> CGFloat {
@@ -58,11 +58,11 @@ enum ReservoirRenderer {
             right = tx - CGFloat(Reservoir.tagGap)
         }
         let number = numberWidth(h.percentLeft)
-        let labelWidth = Text(h.label, labelFont, .black).width + 1
-        let placement = Reservoir.place(fill: Double(fill), number: Double(number), label: Double(labelWidth),
-                                        right: Double(right - rect.minX))
+        let (lines, placement) = Reservoir.fit(h.captions, fill: Double(fill), number: Double(number), right: Double(right - rect.minX)) {
+            Double(Text($0, labelFont, .black).width)
+        }
         let room = CGFloat(placement.labelRoom) - 1
-        return Layout(fill: fill, tag: tag, placement: placement, numberWidth: number, label: fitted(h.label, width: room))
+        return Layout(fill: fill, tag: tag, placement: placement, numberWidth: number, lines: lines.map { fitted($0, width: room) })
     }
 
     /// `s`, cut with an ellipsis to fit `width`.
@@ -122,9 +122,10 @@ enum ReservoirRenderer {
         let numberColor: NSColor = inside ? color(p.ink) : (p.plainOnTrack ? theme.ink : color(p.text))
         let labelColor: NSColor = inside ? color(p.ink).fade(0.8) : theme.muted.fade(0.8)
         let x = rect.minX + CGFloat(l.placement.x)
-        let base = rect.minY + rect.height / 2 + 8
-        // Drawn smaller only in a squeeze between a low level and a wide tag.
-        let scale = CGFloat(l.placement.scale)
+        let two = l.lines.count > 1
+        let base = rect.midY + CGFloat(two ? Reservoir.twoLineNumberBaseline : Reservoir.numberBaseline)
+        // Drawn smaller over a two-line caption, or in a squeeze between a low level and a wide tag.
+        let scale = CGFloat(l.placement.scale * (two ? Reservoir.twoLineScale : 1))
         let size = CGFloat(Reservoir.numberSize) * scale
         let numFont = scale < 1 ? F.sf(size, 750, tabular: true) : numberFont
         let pctFont = scale < 1 ? F.sf(size * CGFloat(Reservoir.percentScale), 700) : percentFont
@@ -132,7 +133,9 @@ enum ReservoirRenderer {
         digits.draw(x: x, baseline: base, in: ctx)
         let raise = size * 0.44
         Text("%", pctFont, numberColor.fade(0.85)).draw(x: x + digits.width + percentGap * scale, baseline: base - raise, in: ctx)
-        Text(l.label, labelFont, labelColor).draw(x: x + 1, baseline: rect.minY + rect.height / 2 + 27, in: ctx)
+        for (line, dy) in zip(l.lines, two ? Reservoir.twoLineLabelBaselines : [Reservoir.labelBaseline]) {
+            Text(line, labelFont, labelColor).draw(x: x + 1, baseline: rect.midY + CGFloat(dy), in: ctx)
+        }
     }
 
     /// The frosted renewal tag: "RENEWS IN", the countdown, and the day and time.

@@ -31,6 +31,18 @@ import HeadroomPresent
         #expect(month.barUnit == "2d")
     }
 
+    /// When a model's own limit leads, the share says so instead of calling it the week.
+    @Test func aModelsLimitIsNamed() throws {
+        let presenter = Presenter(now: Demo.now, locale: Locale(identifier: "en_US"))
+        func left(_ name: String) throws -> String? {
+            let input = try #require(Demo.everyLimitScenarios(now: Demo.now).first { $0.name.hasSuffix(name) }?.inputs.first)
+            return ShareBuilder.make(activity: card(24, seconds: [3600]), pace: presenter.paceCard(input), mode: .all, includeCost: false,
+                                     burnInSpan: nil, durationText: "").pace?.whatsLeft
+        }
+        #expect(try left("fable-leads") == "12% of Fable left")
+        #expect(try left("calm") == "61% of week left")
+    }
+
     @Test func aShortDayIsStillADay() {
         // The clocks go forward on the first day: 23 hours.
         let s = share(card(7, seconds: [23 * 3600, 86400, 86400, 86400, 86400, 86400, 86400]))

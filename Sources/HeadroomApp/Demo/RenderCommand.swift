@@ -43,6 +43,23 @@ enum RenderCommand {
                 }
             }
         }
+        // MARK: Every way a plan's limits can stand to each other, with the menu bar item each gives.
+        if name == "every" || name == "all" {
+            for s in Demo.everyLimitScenarios(now: now) {
+                for theme in themes {
+                    if let rep = PopoverPage.renderPace(s.inputs, theme: theme, now: now) {
+                        write(rep, to: outDir.appendingPathComponent("\(s.name)-\(theme.isDark ? "dark" : "light").png")); written += 1
+                    }
+                    var presenter = Presenter(now: now)
+                    presenter.options.showPercent = true
+                    let items = presenter.menuBarItems(s.inputs, mode: .both, enabled: Set(Provider.allCases))
+                    let size = NSSize(width: StatusItemRenderer.width(items), height: StatusItemRenderer.height)
+                    if let cg = StatusItemRenderer.renderBitmap(items, size: size, dark: theme.isDark, scale: 3) {
+                        write(NSBitmapImageRep(cgImage: cg), to: outDir.appendingPathComponent("statusitem-\(s.name)-\(theme.isDark ? "dark" : "light").png")); written += 1
+                    }
+                }
+            }
+        }
         if name == "all" || name == "activity" {
             written += PopoverPage.writeActivityFixtures(themes: themes, to: outDir)
         }

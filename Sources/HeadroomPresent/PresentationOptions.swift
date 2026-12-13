@@ -84,12 +84,15 @@ public struct MenuBarProviderModel: Hashable {
     public var hourglass: Bool
     /// Session warning ring + countdown ("48m") while the 5-hour session is ≥ 75%.
     public var session: SessionWarning?
-    /// Blocked (session/weekly/model cap at 100%, or major outage): ⏸ + countdown.
+    /// Blocked (the session or the week is used up, or a major outage): ⏸ + countdown. A model's
+    /// limit never blocks: other models still work, so the bar shows it at 0%.
     public var blockedCountdown: String?
     public var fault: Bool
     public var spoken: String
     /// "82%" after the meter (Settings).
     public var percent: String? = nil
+    /// The model whose limit leads ("Fable"), so its number is never taken for the week's.
+    public var scope: String? = nil
     /// The cells show the 5-hour session rather than the week.
     public var tracksSession = false
 
@@ -105,7 +108,7 @@ public struct MenuBarProviderModel: Hashable {
         }
     }
 
-    public init(provider: Provider, state: PacingState, cells: Int, hourglass: Bool, session: SessionWarning? = nil, blockedCountdown: String? = nil, fault: Bool, spoken: String, percent: String? = nil, tracksSession: Bool = false) {
+    public init(provider: Provider, state: PacingState, cells: Int, hourglass: Bool, session: SessionWarning? = nil, blockedCountdown: String? = nil, fault: Bool, spoken: String, percent: String? = nil, scope: String? = nil, tracksSession: Bool = false) {
         self.provider = provider
         self.state = state
         self.cells = cells
@@ -115,6 +118,7 @@ public struct MenuBarProviderModel: Hashable {
         self.fault = fault
         self.spoken = spoken
         self.percent = percent
+        self.scope = scope
         self.tracksSession = tracksSession
     }
 }

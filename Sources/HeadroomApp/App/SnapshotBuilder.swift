@@ -39,7 +39,7 @@ struct SnapshotBuilder {
                                           outlook: SessionSnapshot.outlookCode(f.outlook), runsOutAt: f.runsOutAt,
                                           leftAtReset: f.leftAtReset.map { ($0 * 1000).rounded() / 1000 })
         }
-        out.caps = r.modelCaps.filter { $0.id != r.headline?.id }
+        out.caps = r.modelCaps.filter { $0.id != (r.weekly == nil ? input.stack(now: now, policy: presenter.policy)?.lead.window.id ?? r.headline?.id : nil) }
             .map { CapSnapshot(label: $0.label ?? "Model", used: $0.used, resetsAt: $0.resetsAt, active: $0.isActive) }
         if r.totalResetCredits > 0 {
             let horizon = now.addingTimeInterval(PacingPolicy.standard.creditExpiryHighlight)
@@ -48,17 +48,25 @@ struct SnapshotBuilder {
             let atNext = r.resetCredits.filter { $0.expiresAt != nil && $0.expiresAt == dated.first }.reduce(0) { $0 + $1.count }
             out.credits = CreditsSnapshot(available: r.totalResetCredits, nextExpiry: dated.first, nextExpiryCount: atNext, expiringSoon: soon)
         }
-        if let headline = r.headline, headline.resetsAt != nil {
-            let a = PacingEngine.analyze(window: headline, samples: input.samples[headline.id] ?? [], now: now)
-            let state = input.smoothedState ?? a.state
-            let v = VerdictWriter.verdict(for: a, window: headline, now: now, calendar: calendar, locale: locale, state: state)
-            out.weekly = WeeklySnapshot(
-                label: headline.kind == .modelWeekly ? headline.label : nil,
-                used: 1 - a.remaining, left: a.remaining, resetsAt: a.resetsAt, windowHours: a.duration / 3600,
-                state: WeeklySnapshot.stateCode(state), multiple: a.multiple.isFinite ? (a.multiple * 100).rounded() / 100 : nil,
-                cells: a.cells, hourglass: a.hourglass, runsOutAt: a.projectedRunOut.flatMap { $0 < a.resetsAt ? $0 : nil },
-                unusedAtReset: a.projectedUnusedAtReset, verdict: VerdictSnapshot(title: v.title, primary: v.primary, secondary: v.secondary)
-            )
+        if let stack = input.stack(now: now, policy: presenter.policy) {
+            func window(_ e: LimitStack.Entry, _ v: Verdict) -> WeeklySnapshot {
+                let a = e.analysis
+                return WeeklySnapshot(
+                    label: e.isScoped ? e.window.label : nil,
+                    used: 1 - a.remaining, left: a.remaining, resetsAt: a.resetsAt, windowHours: a.duration / 3600,
+                    state: WeeklySnapshot.stateCode(e.state), multiple: a.multiple.isFinite ? (a.multiple * 100).rounded() / 100 : nil,
+                    cells: a.cells, hourglass: a.hourglass, runsOutAt: a.projectedRunOut.flatMap { $0 < a.resetsAt ? $0 : nil },
+                    unusedAtReset: a.projectedUnusedAtReset, verdict: VerdictSnapshot(title: v.title, primary: v.primary, secondary: v.secondary)
+                )
+            }
+            // `weekly` stays the all-models week when there is one; a model's limit that leads comes beside it.
+            let week = stack.broad ?? stack.lead
+            out.weekly = window(week, VerdictWriter.verdict(for: week.analysis, window: week.window, now: now, calendar: calendar, locale: locale, state: week.state))
+            if stack.broad != nil, stack.lead.isScoped {
+                var alone = stack
+                alone.session = nil
+                out.lead = window(stack.lead, VerdictWriter.verdict(for: alone, now: now, calendar: calendar, locale: locale))
+            }
             if let mb = presenter.menuBar(input, majorOutage: outage) {
                 if case .blocked(let reason, let until) = UrgencyResolver.headline(mb.urgency) {
                     let (by, detail): (String, String?) = switch reason {

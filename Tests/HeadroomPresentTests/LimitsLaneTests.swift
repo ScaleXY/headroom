@@ -3,7 +3,7 @@ import Testing
 import HeadroomKit
 @testable import HeadroomPresent
 
-/// The Limits card's one chart: the lane under the week, its keys, caption and stat strip.
+/// The Limits card's one chart: the lane under the week, and its keys.
 @MainActor @Suite struct LimitsLaneTests {
     static var calendar: Calendar {
         var c = Calendar(identifier: .gregorian)
@@ -77,9 +77,8 @@ import HeadroomKit
         let card = presenter.paceCard(Demo.limitsIdle(now: now))
         #expect(card.lane?.kind == .sessions)
         #expect(card.lane?.current == nil)
-        #expect(card.chartCaption == nil)
-        #expect(card.stats.map(\.value)[1...2] == ["Full", "5h"])
-        #expect(card.stats.map(\.sub)[1...2] == ["nothing used", "available"])
+        let session = card.siblings.first { $0.kind == .session }
+        #expect(session?.percentLeft == 100)
     }
 
     // MARK: Daily lane
@@ -120,52 +119,34 @@ import HeadroomKit
         let card = presenter.paceCard(Demo.limitsDaily(now: now))
         let lane = try #require(card.lane)
         #expect(lane.kind == .daily)
-        #expect(card.keys.map(\.text) == ["This week", "used each day", "an even day"])
-        #expect(card.stats.map(\.label) == ["WEEK", "TODAY", "PER DAY", "BUSIEST"])
-        let busiest = try #require(lane.days.compactMap(\.used).max())
-        #expect(card.stats[3].value == presenter.percent(busiest))
-        #expect(card.stats[1].value == presenter.percent(lane.days.first(where: \.isToday)?.used ?? 0))
-        #expect(card.chartCaption == nil)
+        #expect(card.keys.map(\.text) == ["This week", "Each day's share"])
+        #expect(card.siblings.isEmpty)
         // Days add up to what's been used.
         let total = lane.days.compactMap(\.used).reduce(0, +)
         #expect(abs(total - 0.53) < 0.005)
     }
 
-    // MARK: Keys, caption, stat strip
+    // MARK: Keys
 
     @Test func keysFollowTheLane() {
         let card = presenter.paceCard(Demo.limitsSession(0.42, now: now))
-        #expect(card.keys.map(\.text) == ["This week", "5-hour sessions", "warns at 75%", "limit hit"])
-        #expect(card.keys.map(\.mark) == [.line, .bar, .dash, .cross])
+        let hits = card.lane?.limitHits ?? 0
+        #expect(hits > 0)
+        #expect(card.keys.map(\.text) == ["This week", "5-hour sessions", "\(hits) limit\(hits == 1 ? "" : "s") hit"])
+        #expect(card.keys.map(\.mark) == [.line, .bar, .cross])
         var input = Demo.limitsSession(0.42, now: now)
         input.pastSessions = []
-        #expect(presenter.paceCard(input).keys.map(\.text) == ["This week", "5-hour sessions", "warns at 75%"])
+        #expect(presenter.paceCard(input).keys.map(\.text) == ["This week", "5-hour sessions"])
     }
 
-    @Test func captionOnlyWhenSomethingApplies() throws {
-        #expect(presenter.paceCard(Demo.limitsSession(0.42, now: now)).chartCaption == nil)
-        let runsOut = try #require(presenter.paceCard(Demo.limitsRunsOut(now: now)).chartCaption)
-        #expect(runsOut.hasPrefix("This 5-hour session runs out around "))
-        #expect(runsOut.hasSuffix(" before the reset."))
-        let input = Demo.limitsSession(1, now: now)
-        let reset = try #require(input.reading?.session?.resetsAt)
-        let blocked = try #require(presenter.paceCard(input).chartCaption)
-        #expect(blocked == "Paused until \(clock(reset)). 54% of the week is still left after it.")
-    }
-
-    @Test func statStripWithASessionLimit() throws {
-        let input = Demo.limitsSession(0.84, now: now)
-        let card = presenter.paceCard(input)
-        let reset = try #require(input.reading?.session?.resetsAt)
-        #expect(card.stats.map(\.label) == ["WEEK", "5-HOUR", "RESETS", "LIMITS HIT"])
-        #expect(card.stats.map(\.value) == ["54%", "16%", "2h 12m", "\(card.lane?.limitHits ?? -1)"])
-        #expect(card.stats.map(\.sub) == ["left", "left", clock(reset), "this week"])
-        #expect(card.stats[1].tone == .amber)
-        #expect(card.stats[3].tone == .rose)
-        if case .state = card.stats[0].tone {} else { Issue.record("WEEK is in the state color") }
+    @Test func theSessionIsATile() throws {
+        let card = presenter.paceCard(Demo.limitsSession(0.84, now: now))
+        let tile = try #require(card.siblings.first)
+        #expect(tile.kind == .session && tile.percentLeft == 16 && tile.warning == .tight)
+        #expect(tile.lines.first == "resets in 2h 12m")
         let blocked = presenter.paceCard(Demo.limitsSession(1, now: now))
-        #expect(blocked.stats[1] == StatCell(label: "5-HOUR", value: "Paused", sub: "limit reached", tone: .rose))
-        // The stat strip carries the session: no separate row.
+        #expect(blocked.siblings.first?.percentLeft == 0 && blocked.siblings.first?.warning == .veryTight)
+        // The tile carries the session: no separate row.
         #expect(!card.rows.contains { $0.label == "5-hour session" })
     }
 
@@ -190,7 +171,5 @@ import HeadroomKit
         let card = p.paceCard(Demo.limitsSession(0.42, now: now))
         #expect(card.lane == nil)
         #expect(card.keys.map(\.text) == ["This week"])
-        // The stat strip still counts the week's limit hits.
-        #expect(card.stats.count == 4 && card.stats[3].value != "0")
     }
 }

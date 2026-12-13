@@ -18,7 +18,7 @@ struct LimitsChartView: View {
         let chart = WidgetFeedBuilder(now: Date()).chart(glide, limit: 400)
         let height = GlideChartView.height(plot: plotHeight, lane: lane != nil)
         ZStack(alignment: .topLeading) {
-            GlideChartView(chart: chart, tone: tone, lane: lane != nil)
+            GlideChartView(chart: chart, tone: tone, lane: lane != nil, extras: extras)
             if let lane {
                 GeometryReader { g in
                     let bottom = GlideChartView.plotBottom(height: g.size.height, lane: true)
@@ -29,6 +29,13 @@ struct LimitsChartView: View {
             }
         }
         .frame(height: height)
+    }
+
+    private var extras: GlideChartView.Extras? {
+        guard glide.neutral else { return nil }
+        return GlideChartView.Extras(
+            ghosts: glide.ghosts.map { .init(points: $0.points.map { WidgetPoint(t: $0.t, u: $0.used) }, label: $0.label) },
+            ticks: glide.ticks.map { ($0.t, $0.label) }, endLabel: glide.endLabel)
     }
 }
 
@@ -176,9 +183,9 @@ struct LaneView: View {
     }
 }
 
-// MARK: - Keys, caption and stat strip
+// MARK: - Keys
 
-/// "━ This week  ▮ 5-hour sessions  ┄ warns at 75%  × limit hit": the first at full strength, the rest dimmed.
+/// "━ This week  ─ Fable  ▮ 5-hour sessions  × 1 limit hit": the first at full strength, the rest dimmed.
 struct LimitsKeysRow: View {
     var keys: [LimitsKey]
     @Environment(\.colorScheme) private var scheme
@@ -188,7 +195,7 @@ struct LimitsKeysRow: View {
         FlowLayout(spacing: 12, lineSpacing: 4) {
             ForEach(Array(keys.enumerated()), id: \.offset) { i, key in
                 HStack(spacing: 6) {
-                    mark(key, color: color(key.tone, p))
+                    mark(key, p)
                     Text(key.text).font(.system(size: 11, weight: .semibold)).tracking(0.2).foregroundStyle(p.ink).lineLimit(1)
                 }
                 .opacity(i == 0 ? 1 : 0.62)
@@ -197,85 +204,21 @@ struct LimitsKeysRow: View {
         .accessibilityElement(children: .combine)
     }
 
-    private func color(_ tone: LimitsKey.Tone, _ p: Palette) -> Color {
-        switch tone {
-        case .state(let s): p.tone(s).text
-        case .neutral: p.laneBarStrong
-        case .faint: p.chartLabel
-        case .amber: p.amber
-        case .rose: p.rose
-        }
-    }
-
     @ViewBuilder
-    private func mark(_ key: LimitsKey, color: Color) -> some View {
+    private func mark(_ key: LimitsKey, _ p: Palette) -> some View {
         switch key.mark {
         case .line:
-            RoundedRectangle(cornerRadius: 1).fill(color).frame(width: 14, height: 2)
+            RoundedRectangle(cornerRadius: 1).fill(p.ink).frame(width: 14, height: 2)
         case .bar:
-            UnevenRoundedRectangle(topLeadingRadius: 1.5, topTrailingRadius: 1.5).fill(color).frame(width: 5, height: 9)
-        case .dash:
-            Path { $0.move(to: CGPoint(x: 0, y: 1)); $0.addLine(to: CGPoint(x: 12, y: 1)) }
-                .stroke(color, style: StrokeStyle(lineWidth: 1, dash: [2.5, 1.8])).frame(width: 12, height: 2)
+            UnevenRoundedRectangle(topLeadingRadius: 1.5, topTrailingRadius: 1.5).fill(p.laneBarStrong).frame(width: 5, height: 9)
+        case .ghost:
+            Rectangle().fill(p.ink.opacity(0.7)).frame(width: 14, height: 1)
         case .cross:
             Path {
                 $0.move(to: CGPoint(x: 0.6, y: 0.6)); $0.addLine(to: CGPoint(x: 5.4, y: 5.4))
                 $0.move(to: CGPoint(x: 5.4, y: 0.6)); $0.addLine(to: CGPoint(x: 0.6, y: 5.4))
             }
-            .stroke(color, style: StrokeStyle(lineWidth: 1.6, lineCap: .round)).frame(width: 6, height: 6)
-        }
-    }
-}
-
-/// A rose dot and one sentence under the chart: the live session runs out before its reset, or is paused.
-struct ChartCaption: View {
-    var text: String
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        let p = Palette(scheme)
-        HStack(alignment: .firstTextBaseline, spacing: 7) {
-            Circle().fill(p.rose).frame(width: 6, height: 6).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 0.5 }
-            Text(text).font(.footnote).foregroundStyle(p.ink.opacity(0.9)).fixedSize(horizontal: false, vertical: true)
-        }
-    }
-}
-
-/// Four cells on a recessed panel: a tiny label, a 17 pt value and a 10 pt sub-line.
-struct StatStrip: View {
-    var cells: [StatCell]
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        let p = Palette(scheme)
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-        HStack(spacing: 0) {
-            ForEach(Array(cells.enumerated()), id: \.offset) { i, cell in
-                if i > 0 { Rectangle().fill(Color.gray.opacity(0.22)).frame(width: 0.5).padding(.vertical, 9) }
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(cell.label.uppercased()).font(.system(size: 8, weight: .semibold)).tracking(0.88).foregroundStyle(p.ink.opacity(0.5))
-                        .lineLimit(1).frame(height: 10)
-                    Text(cell.value).font(.system(size: 17, weight: .bold).monospacedDigit()).tracking(-0.34).foregroundStyle(color(cell.tone, p))
-                        .lineLimit(1).minimumScaleFactor(0.7).frame(height: 19).padding(.top, 4)
-                    Text(cell.sub).font(.system(size: 10, weight: .medium)).foregroundStyle(p.ink.opacity(0.5))
-                        .lineLimit(1).minimumScaleFactor(0.8).frame(height: 12).padding(.top, 1)
-                }
-                .padding(.horizontal, 8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityElement(children: .combine)
-            }
-        }
-        .padding(.vertical, 9).padding(.horizontal, 2)
-        .background(shape.fill(p.dark ? Color.black.opacity(0.18) : Color.black.opacity(0.03)))
-        .overlay(shape.strokeBorder(p.dark ? Color.white.opacity(0.06) : .clear, lineWidth: 0.5))
-    }
-
-    private func color(_ tone: StatCell.Tone, _ p: Palette) -> Color {
-        switch tone {
-        case .plain: p.ink
-        case .state(let s): p.tone(s).text
-        case .amber: p.amber
-        case .rose: p.rose
+            .stroke(p.rose, style: StrokeStyle(lineWidth: 1.6, lineCap: .round)).frame(width: 6, height: 6)
         }
     }
 }

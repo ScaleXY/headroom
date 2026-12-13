@@ -51,7 +51,8 @@ public struct SessionStatus: Codable, Sendable, Hashable {
     public var title: String {
         switch level {
         case .blocked: "5-hour limit reached"
-        case .rose, .amber: "5-hour session almost used"
+        case .rose: "5-hour session nearly used"
+        case .amber: "5-hour session getting tight"
         case .normal: "5-hour session"
         }
     }

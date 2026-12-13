@@ -4,8 +4,9 @@ import HeadroomSync
 import HeadroomWidgetUI
 import SwiftUI
 
-/// The Watch app: one page per account, most urgent first. Each page leads with the 5-hour
-/// session (a ring and its countdown), then the week, then the forecast and the graph. When a
+/// The Watch app: one page per account, most urgent first. Each page leads with rings, the limit
+/// in use outside and the next two within it, then the session's countdown, the verdict and the
+/// graph. When a
 /// Mac syncs agent runs they get a page of their own: first when one needs an answer, else last.
 public struct WatchRootView: View {
     var model: WatchModel
@@ -45,66 +46,112 @@ struct WatchAccountPage: View {
     private let dimmed = false
     #endif
 
-    var body: some View {
+    var body: some View { ScrollView { content } }
+
+    /// The page without its scroll view, for the PNG renderer.
+    var content: some View {
         let p = Palette(.dark), copy = Copy(now: now)
-        ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    MarkShape(provider: provider.id).fill(p.providerTone(provider.id)).frame(width: 14, height: 14)
-                    Text(provider.shortLabel ?? provider.id.displayName).font(.headline).lineLimit(1)
-                    Spacer()
-                    if let plan = provider.plan { Text(plan).font(.system(size: 10, weight: .bold)).foregroundStyle(.secondary) }
-                }
-                if let s = provider.session, let resetsAt = s.resetsAt, resetsAt > now, !s.isIdle {
-                    HStack(spacing: 10) {
-                        ZStack {
-                            Ring(fraction: s.left, tone: p.session(s), width: 7)
-                            VStack(spacing: 0) {
-                                if dimmed {
-                                    Text(TimeFormat.countdown(resetsAt.timeIntervalSince(now))).font(.system(size: 15, weight: .semibold).monospacedDigit())
-                                } else {
-                                    Countdown(now: now, to: resetsAt).font(.system(size: 15, weight: .semibold).monospacedDigit())
-                                }
-                                Text("5H").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary)
-                            }
-                            .minimumScaleFactor(0.6)
-                        }
-                        .frame(width: 76, height: 76)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("\(copy.percent(s.left)) left").font(.title3.weight(.semibold).monospacedDigit())
-                            Text(copy.session(s)).font(.caption2).foregroundStyle(s.outlook == .runsOut ? p.session(s).text : .secondary).lineLimit(2)
-                        }
-                    }
-                } else {
-                    Label("5-hour session ready", systemImage: "checkmark.circle").font(.footnote).foregroundStyle(.secondary)
-                }
-                if let w = provider.week {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(alignment: .firstTextBaseline) {
-                            Text(copy.percent(w.left)).font(.title2.weight(.semibold).monospacedDigit()).foregroundStyle(p.tone(w.state).text)
-                            Text(w.caption).font(.caption2).foregroundStyle(.secondary)
-                        }
-                        CellMeter(state: w.state, cells: w.cells, caret: w.caret, height: 9)
-                        Text("\(w.state.word) · \(copy.renews(w.resetsAt))").font(.caption2).foregroundStyle(.secondary)
-                        if !w.verdict.isEmpty { Text(w.verdict).font(.caption2).fixedSize(horizontal: false, vertical: true) }
-                        if let chart = w.chart, !dimmed {
-                            GlideChartView(chart: chart, tone: p.tone(w.state), nowChip: false, labels: false).frame(height: 54)
-                        }
-                    }
-                }
-                if let recent = provider.recentSessions, !recent.isEmpty {
-                    HStack(alignment: .bottom, spacing: 3) {
-                        ForEach(recent, id: \.resetsAt) { r in
-                            RoundedRectangle(cornerRadius: 1.5).fill(p.laneSession(peak: r.peak, hit: r.hitLimit)).frame(width: 7, height: max(2, 22 * r.peak))
-                        }
-                    }
-                    .frame(height: 24, alignment: .bottom)
-                }
-                Text((now.timeIntervalSince(feed.generatedAt) < 60 ? "Updated just now" : "Updated \(copy.ago(feed.generatedAt))") + (provider.sourceDevice.map { " · \($0)" } ?? ""))
-                    .font(.system(size: 10)).foregroundStyle(.tertiary)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                MarkShape(provider: provider.id).fill(p.providerTone(provider.id)).frame(width: 14, height: 14)
+                Text(provider.shortLabel ?? provider.id.displayName).font(.headline).lineLimit(1)
+                Spacer()
+                if let plan = provider.plan { Text(plan).font(.system(size: 10, weight: .bold)).foregroundStyle(.secondary) }
             }
-            .padding(.horizontal, 4)
+            if let w = provider.week { WatchRings(provider: provider, week: w, copy: copy) }
+            if let s = provider.session, let resetsAt = s.resetsAt, resetsAt > now, !s.isIdle {
+                HStack(spacing: 10) {
+                    ZStack {
+                        Ring(fraction: s.left, tone: p.session(s), width: 5)
+                        VStack(spacing: 0) {
+                            if dimmed {
+                                Text(TimeFormat.countdown(resetsAt.timeIntervalSince(now))).font(.system(size: 12, weight: .semibold).monospacedDigit())
+                            } else {
+                                Countdown(now: now, to: resetsAt).font(.system(size: 12, weight: .semibold).monospacedDigit())
+                            }
+                            Text("5H").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary)
+                        }
+                        .lineLimit(1).minimumScaleFactor(0.6).multilineTextAlignment(.center).frame(width: 44)
+                    }
+                    .frame(width: 62, height: 62)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(copy.percent(s.left)) left").font(.headline.weight(.semibold).monospacedDigit())
+                        Text(copy.session(s)).font(.caption2).foregroundStyle(s.outlook == .runsOut ? p.session(s).text : .secondary).lineLimit(2)
+                    }
+                }
+            } else if provider.session != nil {
+                Label("5-hour session ready", systemImage: "checkmark.circle").font(.footnote).foregroundStyle(.secondary)
+            }
+            if let w = provider.week {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("\(w.verdictTitle.isEmpty ? w.state.word : w.verdictTitle) · \(copy.renews(w.resetsAt))").font(.caption2).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if !w.verdict.isEmpty { Text(w.verdict).font(.caption2).fixedSize(horizontal: false, vertical: true) }
+                    if let chart = w.chart, !dimmed {
+                        GlideChartView(chart: chart, tone: p.tone(w.state), nowChip: false, labels: false).frame(height: 54)
+                    }
+                    ForEach(provider.otherLimits(copy).filter { !$0.isSession }) { LimitBar(line: $0).padding(.top, 3) }
+                }
+            }
+            if let recent = provider.recentSessions, !recent.isEmpty {
+                HStack(alignment: .bottom, spacing: 3) {
+                    ForEach(recent, id: \.resetsAt) { r in
+                        RoundedRectangle(cornerRadius: 1.5).fill(p.laneSession(peak: r.peak, hit: r.hitLimit)).frame(width: 7, height: max(2, 22 * r.peak))
+                    }
+                }
+                .frame(height: 24, alignment: .bottom)
+            }
+            Text((now.timeIntervalSince(feed.generatedAt) < 60 ? "Updated just now" : "Updated \(copy.ago(feed.generatedAt))") + (provider.sourceDevice.map { " · \($0)" } ?? ""))
+                .font(.system(size: 10)).foregroundStyle(.tertiary)
         }
+        .padding(.horizontal, 4)
+    }
+}
+
+/// An account page as the PNG renderer draws it.
+public struct WatchAccountPreview: View {
+    var provider: WidgetProvider
+    var feed: WidgetFeed
+    var now: Date
+
+    public init(provider: WidgetProvider, feed: WidgetFeed, now: Date) { self.provider = provider; self.feed = feed; self.now = now }
+
+    public var body: some View { WatchAccountPage(provider: provider, feed: feed, now: now).content }
+}
+
+/// What's left of the limit in use as the outer ring, with the next two inside it: the state's
+/// color for the one in use, gray for the rest until they're getting tight themselves.
+struct WatchRings: View {
+    var provider: WidgetProvider
+    var week: WidgetWeek
+    var copy: Copy
+
+    var body: some View {
+        let p = Palette(.dark)
+        let others = Array(provider.otherLimits(copy).prefix(2))
+        let rings: [(left: Double, color: Color)] = [(week.left, p.tone(week.state).text)]
+            + others.map { ($0.left, $0.warning.map { p.tone($0).text } ?? Color(white: 0.78)) }
+        VStack(spacing: 5) {
+            ZStack {
+                ForEach(rings.indices, id: \.self) { i in
+                    let r = rings[i]
+                    ZStack {
+                        Circle().stroke(r.color.opacity(0.2), lineWidth: 9)
+                        Circle().trim(from: 0, to: min(max(r.left, 0), 1)).stroke(r.color, style: StrokeStyle(lineWidth: 9, lineCap: .round))
+                            .rotationEffect(.degrees(-90)).opacity(r.left > 0 ? 1 : 0)
+                    }
+                    .padding(4.5 + CGFloat(i) * 11.5)
+                }
+                Text(copy.percent(week.left)).font(.system(size: 20, weight: .bold).monospacedDigit()).minimumScaleFactor(0.6).lineLimit(1)
+                    .frame(width: 52)
+            }
+            .frame(width: 124, height: 124)
+            Text(([week.shortName] + others.map { $0.isSession ? $0.short : $0.short.lowercased() == "week" ? "week" : $0.short }).joined(separator: " · "))
+                .font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(copy.percent(week.left)) \(week.shortCaption)" + others.map { ". \($0.name), \(copy.percent($0.left)) left" }.joined())
     }
 }
 

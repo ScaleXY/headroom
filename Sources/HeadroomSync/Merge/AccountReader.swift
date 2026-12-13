@@ -100,6 +100,7 @@ public struct AccountReader: Sendable {
             label: "", shortLabel: "", deviceIDs: deviceIDs, sourceDevice: chosen.map { name($0.deviceID) },
             reading: reading, projected: projected, history: history, activity: Self.mergeActivity(activity),
             fault: fault, deviceFaults: deviceFaults, smoothedState: chosen?.payload.shownState,
+            smoothedStates: chosen?.payload.shownStates ?? [:],
             policy: device?.payload.policy ?? .standard, planMonthlyOverride: device?.payload.planPriceOverrides[provider.rawValue],
             outage: device?.payload.outages[provider.rawValue], isActive: isActive, updatedAt: updatedAt)
     }

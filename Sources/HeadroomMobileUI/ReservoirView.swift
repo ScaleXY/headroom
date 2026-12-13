@@ -46,6 +46,15 @@ struct ReservoirView: View {
     }
 }
 
+extension Color {
+    init(_ c: Reservoir.Color) {
+        let r = Double((c.hex >> 16) & 0xFF) / 255
+        let g = Double((c.hex >> 8) & 0xFF) / 255
+        let b = Double(c.hex & 0xFF) / 255
+        self.init(.sRGB, red: r, green: g, blue: b, opacity: c.alpha)
+    }
+}
+
 /// The reservoir's drawing, kept apart from the view so the Canvas closure stays small.
 private struct ReservoirDrawing {
     var hero: HeroModel
@@ -54,12 +63,7 @@ private struct ReservoirDrawing {
     var dark: Bool
     var sizes: ReservoirView.Sizes
 
-    static func color(_ c: Reservoir.Color) -> Color {
-        let r = Double((c.hex >> 16) & 0xFF) / 255
-        let g = Double((c.hex >> 8) & 0xFF) / 255
-        let b = Double(c.hex & 0xFF) / 255
-        return Color(.sRGB, red: r, green: g, blue: b, opacity: c.alpha)
-    }
+    static func color(_ c: Reservoir.Color) -> Color { Color(c) }
 
     func digits(_ scale: CGFloat, color: Color) -> Text {
         let size = sizes.number * scale
@@ -98,8 +102,10 @@ private struct ReservoirDrawing {
         let fill = filled ? CGFloat(Reservoir.fillWidth(percentLeft: hero.percentLeft, width: Double(rect.width))) : 0
         let numberW = ctx.resolve(digits(1, color: .black)).measure(in: free).width + 1 + ctx.resolve(percent(1, color: .black)).measure(in: free).width
         let labelFont = Font.system(size: sizes.label, weight: .semibold)
-        let labelW = ctx.resolve(Text(hero.label).font(labelFont)).measure(in: free).width + 1
-        let place = Reservoir.place(fill: Double(fill), number: Double(numberW), label: Double(labelW), right: Double(right))
+        let (lines, place) = Reservoir.fit(hero.captions, fill: Double(fill), number: Double(numberW), right: Double(right)) { [ctx] in
+            Double(ctx.resolve(Text($0).font(labelFont)).measure(in: free).width)
+        }
+        let two = lines.count > 1
 
         var inner = ctx
         inner.clip(to: shape)
@@ -109,18 +115,19 @@ private struct ReservoirDrawing {
         let ink = Self.color(palette.ink)
         let numberColor = place.inside ? ink : (palette.plainOnTrack ? p.ink : Self.color(palette.text))
         let labelColor = place.inside ? ink.opacity(0.8) : p.muted.opacity(0.8)
-        let scale = CGFloat(place.scale)
+        let scale = CGFloat(place.scale * (two ? Reservoir.twoLineScale : 1))
         let x = CGFloat(place.x)
-        let base = rect.midY + 8 * sizes.number / CGFloat(Reservoir.numberSize)
+        let base = rect.midY + CGFloat(two ? Reservoir.twoLineNumberBaseline : Reservoir.numberBaseline) * sizes.number / CGFloat(Reservoir.numberSize)
         let d = inner.resolve(digits(scale, color: numberColor))
         inner.draw(d, at: CGPoint(x: x, y: base - d.firstBaseline(in: free)), anchor: .topLeading)
         let pct = inner.resolve(percent(scale, color: numberColor.opacity(0.85)))
         let raise = sizes.number * scale * 0.44
         inner.draw(pct, at: CGPoint(x: x + d.measure(in: free).width + scale, y: base - raise - pct.firstBaseline(in: free)), anchor: .topLeading)
-        let shown = fitted(hero.label, font: labelFont, width: CGFloat(place.labelRoom) - 1, ctx: inner)
-        let label = inner.resolve(Text(shown).font(labelFont).foregroundStyle(labelColor))
-        let labelBase = rect.midY + 27
-        inner.draw(label, at: CGPoint(x: x + 1, y: labelBase - label.firstBaseline(in: free)), anchor: .topLeading)
+        for (line, dy) in zip(lines, two ? Reservoir.twoLineLabelBaselines : [Reservoir.labelBaseline]) {
+            let shown = fitted(line, font: labelFont, width: CGFloat(place.labelRoom) - 1, ctx: inner)
+            let label = inner.resolve(Text(shown).font(labelFont).foregroundStyle(labelColor))
+            inner.draw(label, at: CGPoint(x: x + 1, y: rect.midY + CGFloat(dy) - label.firstBaseline(in: free)), anchor: .topLeading)
+        }
 
         if let tagRect, let count { drawTag(in: &inner, rect: tagRect, caps: caps, count: count, date: date) }
         let edge = Path(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), cornerRadius: CGFloat(Reservoir.radius) - 0.5)

@@ -216,7 +216,7 @@ public struct BurnWidget: View {
 
     private var week: Reading? {
         guard let w = ctx.focus.week else { return nil }
-        var r = Reading(label: w.caption.contains("month") ? "Month" : "Week", burn: w.burn, left: w.left, resetsAt: w.resetsAt, idle: false)
+        var r = Reading(label: w.shortName, burn: w.burn, left: w.left, resetsAt: w.resetsAt, idle: false)
         if let c = w.chart {
             if c.runsOut { r.runsOutAt = c.start.addingTimeInterval(c.endT * 3600) } else { r.leftAtReset = c.endRemaining }
         }
@@ -414,10 +414,15 @@ public struct PaceWidget: View {
             }
             Spacer(minLength: 4)
             if let w = ctx.focus.week {
-                Hero(left: w.left, size: 40)
-                Text(w.caption).font(Fonts.text(10, .medium)).foregroundStyle(p.muted).lineLimit(1).padding(.top, 1)
-                CellMeter(state: w.state, cells: w.cells, caret: w.caret, height: 11, dim: ctx.stale).padding(.top, 9)
-                RenewLine(week: w, copy: ctx.copy).padding(.top, 3)
+                let others = Array(ctx.focus.otherLimits(ctx.copy).prefix(2))
+                Hero(left: w.left, size: others.count > 1 ? 37 : 40, state: w.state)
+                ShortCaption(week: w).padding(.top, 1)
+                if others.isEmpty {
+                    CellMeter(state: w.state, cells: w.cells, caret: w.caret, height: 11, dim: ctx.stale).padding(.top, 9)
+                } else {
+                    VStack(spacing: 5) { ForEach(others) { LimitBar(line: $0, compact: true, dim: ctx.stale) } }.padding(.top, 7)
+                }
+                if others.count < 2 { RenewLine(week: w, copy: ctx.copy).padding(.top, others.isEmpty ? 3 : 6) }
             } else if let s = ctx.focus.session {
                 Hero(left: s.left, size: 40)
                 Text("left this session").font(Fonts.text(10, .medium)).foregroundStyle(p.muted)
@@ -437,13 +442,16 @@ public struct PaceWidget: View {
                 HStack(alignment: .bottom, spacing: 16) {
                     VStack(alignment: .leading, spacing: 0) {
                         Spacer(minLength: 0)
-                        Hero(left: w.left, size: 38)
-                        Text(w.caption).font(Fonts.text(10, .medium)).foregroundStyle(p.muted).lineLimit(1)
+                        Hero(left: w.left, size: 38, state: w.state)
+                        ShortCaption(week: w)
                         CellMeter(state: w.state, cells: w.cells, caret: w.caret, height: 10, dim: ctx.stale).padding(.top, 8)
                         RenewLine(week: w, copy: ctx.copy).padding(.top, 3)
                     }
                     .frame(width: 118)
-                    if let chart = w.chart {
+                    let others = ctx.focus.otherLimits(ctx.copy)
+                    if !others.isEmpty {
+                        VStack(spacing: 9) { ForEach(others.prefix(3)) { LimitBar(line: $0, dim: ctx.stale) } }
+                    } else if let chart = w.chart {
                         GlideChartView(chart: chart, tone: p.tone(w.state), nowChip: false)
                     }
                 }
@@ -472,7 +480,7 @@ public struct PaceWidget: View {
             if let w = ctx.focus.week {
                 HStack(alignment: .lastTextBaseline) {
                     VStack(alignment: .leading, spacing: 1) {
-                        Hero(left: w.left, size: 44)
+                        Hero(left: w.left, size: 44, state: w.state)
                         Text(w.caption).font(Fonts.text(10.5, .medium)).foregroundStyle(p.muted).lineLimit(1)
                     }
                     Spacer()
@@ -502,6 +510,10 @@ public struct PaceWidget: View {
             if let s = ctx.focus.session {
                 SessionRow(session: s, copy: ctx.copy).padding(.top, 10)
             }
+            let rest = ctx.focus.otherLimits(ctx.copy).filter { !$0.isSession }.prefix(2)
+            if !rest.isEmpty {
+                HStack(spacing: 14) { ForEach(rest) { LimitBar(line: $0, compact: rest.count > 1, dim: ctx.stale) } }.padding(.top, 9)
+            }
         }
     }
 
@@ -510,26 +522,46 @@ public struct PaceWidget: View {
     }
 }
 
+// MARK: - The other limits
+
+/// "Claude + GPT left this week", or "Claude + GPT left" where that's too long.
+struct ShortCaption: View {
+    var week: WidgetWeek
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            Text(week.shortCaption).fixedSize()
+            Text(week.scope.map { "\($0) left" } ?? week.shortCaption).minimumScaleFactor(0.85)
+        }
+        .font(Fonts.text(10, .medium)).foregroundStyle(Palette(scheme).muted).lineLimit(1)
+    }
+}
+
 /// "82%" with a smaller percent sign, as the Pace card sets it.
 public struct Hero: View {
     public var left: Double
     public var size: CGFloat
+    /// Colors the number once the limit is getting tight, as the reservoir's is.
+    public var state: PacingState?
     @Environment(\.colorScheme) private var scheme
 
     public var body: some View {
         let p = Palette(scheme)
+        let warm = state.flatMap { $0 >= .tight ? p.tone($0).text : nil }
         HStack(alignment: .firstTextBaseline, spacing: 1) {
             Text("\(Int((max(0, left) * 100).rounded()))")
                 .font(.system(size: size, weight: .semibold).monospacedDigit()).tracking(-size * 0.035)
-                .foregroundStyle(p.ink).widgetAccentable()
-            Text("%").font(.system(size: size * 0.42, weight: .semibold)).foregroundStyle(p.muted)
+                .foregroundStyle(warm ?? p.ink).widgetAccentable()
+            Text("%").font(.system(size: size * 0.42, weight: .semibold)).foregroundStyle(warm?.opacity(0.85) ?? p.muted)
                 .baselineOffset(size * 0.33)
         }
     }
 
-    public init(left: Double, size: CGFloat) {
+    public init(left: Double, size: CGFloat, state: PacingState? = nil) {
         self.left = left
         self.size = size
+        self.state = state
     }
 }
 
@@ -591,7 +623,7 @@ public struct OverviewRow: View {
                     if let plan = provider.plan { PlanPill(provider: provider.id, text: plan) }
                 }
                 if let w = provider.week {
-                    Text(copy.renews(w.resetsAt)).font(Fonts.text(9.5, .medium)).foregroundStyle(p.muted2).lineLimit(1)
+                    Text((w.scope.map { "\($0) · " } ?? "") + copy.renews(w.resetsAt)).font(Fonts.text(9.5, .medium)).foregroundStyle(p.muted2).lineLimit(1)
                 }
             }
             Spacer(minLength: 4)

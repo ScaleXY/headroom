@@ -119,6 +119,14 @@ public struct UsageBuckets: Sendable {
         return t
     }
 
+    /// Models with any usage in [from, to), on quarter-hour slots.
+    public func models(_ provider: Provider, from: Date, to: Date) -> Set<String> {
+        let a = Self.slot(for: from), b = Self.slot(for: to)
+        var seen = Set<UInt16>()
+        for (k, v) in slots where k.slot >= a && k.slot < b && k.provider == provider && v.tokens.total > 0 { seen.insert(k.model) }
+        return Set(seen.compactMap { Int($0) < models.count ? models[Int($0)] : nil })
+    }
+
     /// Usage per bin for consecutive `edges` (n edges → n−1 bins).
     public func series(_ provider: Provider? = nil, edges: [Date]) -> [UsageTotals] {
         guard edges.count >= 2 else { return [] }

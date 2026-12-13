@@ -144,7 +144,7 @@ public struct ComplicationView: View {
             AccessoryRing(fraction: w.left, tone: w.state, dim: stale) {
                 VStack(spacing: 0) {
                     Text(copy.percent(w.left)).font(.system(size: 14, weight: .semibold).monospacedDigit()).minimumScaleFactor(0.6)
-                    Text(w.short).font(.system(size: 7.5, weight: .bold)).opacity(0.7)
+                    Text(w.short).font(.system(size: 7.5, weight: .bold)).opacity(0.7).lineLimit(1).minimumScaleFactor(0.7).padding(.horizontal, 8)
                 }
             }
         case .burn:
@@ -181,15 +181,19 @@ public struct ComplicationView: View {
                 } else {
                     let w = AccessoryMath.week(p, now: now), s = AccessoryMath.session(p, now: now)
                     header(p, trailing: nil)
-                    paceLine("WK", w.left, tone: w.state, detail: w.state.word)
-                    paceLine("5H", s.left, tone: s.tone, detail: s.resetsAt.map { "resets " + copy.when($0) } ?? "ready")
+                    paceLine(w.short, w.left, tone: w.state, detail: w.state.word)
+                    if p.session != nil {
+                        paceLine("5H", s.left, tone: s.tone, detail: s.resetsAt.map { "resets " + copy.when($0) } ?? "ready")
+                    } else if let other = p.otherLimits(copy).first {
+                        paceLine(other.short.uppercased(), other.left, tone: other.warning ?? .onPace, detail: other.detail ?? "")
+                    }
                 }
             case .burn:
                 let b = AccessoryMath.burn(p)
                 header(p, trailing: "BURN")
                 HStack(spacing: 10) {
                     gaugeColumn("5H", ratio: b.session)
-                    gaugeColumn("WK", ratio: b.week)
+                    gaugeColumn(AccessoryMath.week(p, now: now).short, ratio: b.week)
                 }
                 Text(b.sentence).font(.system(size: 11, weight: .medium)).lineLimit(1).opacity(0.8)
             }
@@ -222,10 +226,13 @@ public struct ComplicationView: View {
 
     private func paceLine(_ label: String, _ left: Double, tone: PacingState, detail: String) -> some View {
         HStack(spacing: 5) {
-            Text(label).font(.system(size: 9, weight: .bold)).opacity(0.6).frame(width: 16, alignment: .leading)
+            Text(label).font(.system(size: 9, weight: .bold)).opacity(0.6).fixedSize().frame(minWidth: 16, alignment: .leading)
             AccessoryCells(fraction: left, tone: tone).frame(width: 40)
             Text(copy.percent(left)).font(.system(size: 12, weight: .semibold).monospacedDigit()).widgetAccentableIfMono(tint)
-            Text(detail).font(.system(size: 10, weight: .medium)).lineLimit(1).opacity(0.75)
+            ViewThatFits(in: .horizontal) {
+                Text(detail).font(.system(size: 10, weight: .medium)).lineLimit(1).fixedSize().opacity(0.75)
+                Color.clear.frame(width: 0, height: 0)
+            }
         }
     }
 
@@ -249,7 +256,7 @@ public struct ComplicationView: View {
             return s.resetsAt.map { "\(name) 5h \(copy.percent(s.left)) · \(TimeFormat.countdown($0.timeIntervalSince(now)))" } ?? "\(name) 5h ready"
         case .week:
             let w = AccessoryMath.week(p, now: now)
-            return "\(name) \(copy.percent(w.left)) · \(w.state.word)"
+            return "\(p.week?.scope ?? name) \(copy.percent(w.left)) · \(w.state.word)"
         case .pace:
             let w = AccessoryMath.week(p, now: now)
             if let second, second.key != p.key {
@@ -257,7 +264,8 @@ public struct ComplicationView: View {
                 return "\(p.id.displayName) \(copy.percent(w.left)) · \(second.id.displayName) \(copy.percent(w2.left))"
             }
             let s = AccessoryMath.session(p, now: now)
-            return "\(name) \(copy.percent(w.left)) · 5h \(copy.percent(s.left))"
+            guard p.session != nil else { return "\(p.week?.scope ?? name) \(copy.percent(w.left)) · \(w.state.word)" }
+            return "\(p.week?.scope ?? name) \(copy.percent(w.left)) · 5h \(copy.percent(s.left))"
         case .burn:
             let b = AccessoryMath.burn(p)
             return "\(name) burning \(AccessoryMath.ratioText(b.ratio))"
@@ -271,7 +279,7 @@ public struct ComplicationView: View {
         switch kind {
         case .week:
             let w = AccessoryMath.week(p, now: now)
-            Text(copy.percent(w.left)).font(.system(size: 14, weight: .semibold).monospacedDigit()).cornerLabel(fraction: w.left, text: "\(p.id.displayName) week")
+            Text(copy.percent(w.left)).font(.system(size: 14, weight: .semibold).monospacedDigit()).cornerLabel(fraction: w.left, text: p.week?.scope.map { "\($0) left" } ?? "\(p.id.displayName) \(p.week?.monthly == true ? "month" : "week")")
         case .burn:
             let b = AccessoryMath.burn(p)
             Text(AccessoryMath.ratioText(b.ratio)).font(.system(size: 14, weight: .semibold).monospacedDigit())
@@ -438,7 +446,8 @@ public enum AccessoryMath {
         var state: PacingState
         var resetsAt: Date?
 
-        var short: String { "WK" }
+        /// "WK", or the model whose limit leads ("FABLE").
+        var short = "WK"
 
         func renews(_ copy: Copy) -> String { resetsAt.map { copy.renews($0) } ?? "renews soon" }
     }
@@ -459,8 +468,9 @@ public enum AccessoryMath {
     /// The week as of `now`: past its reset it's renewed.
     static func week(_ p: WidgetProvider, now: Date) -> Week {
         guard let w = p.week else { return Week(left: 1, state: .plenty, resetsAt: nil) }
-        if w.resetsAt <= now { return Week(left: 1, state: .plenty, resetsAt: nil) }
-        return Week(left: w.left, state: w.state, resetsAt: w.resetsAt)
+        let short = w.scope?.uppercased() ?? (w.monthly == true ? "MO" : "WK")
+        if w.resetsAt <= now { return Week(left: 1, state: .plenty, resetsAt: nil, short: short) }
+        return Week(left: w.left, state: w.state, resetsAt: w.resetsAt, short: short)
     }
 
     struct Burn {

@@ -80,14 +80,10 @@ final class Notifier {
             }
             if let s = status { lastSession[p] = (s.level, s.resetsAt) }
 
-            // The week turning tight.
-            if let headline = reading.headline, let resetsAt = headline.resetsAt {
-                let a = PacingEngine.analyze(window: headline, samples: input.samples[headline.id] ?? [], now: now, policy: presenter.policy)
-                let state = input.smoothedState ?? a.state
-                if state >= .tight, a.rule != .exhausted {
-                    let v = VerdictWriter.verdict(for: a, window: headline, now: now, calendar: presenter.calendar, locale: presenter.locale, state: state)
-                    post(.weeklyTight, id: "week.\(p.rawValue).\(Self.stamp(resetsAt, every: 3600)).\(state.rawValue)",
-                         title: "\(name): \(state.title.lowercased()) this week", body: v.primary)
+            // The week turning tight, and the limit of the model in use when it leads the card.
+            if let stack = input.stack(now: now, policy: presenter.policy) {
+                for alert in Self.tightAlerts(stack, now: now, calendar: presenter.calendar, locale: presenter.locale) {
+                    post(.weeklyTight, id: alert.id, title: alert.title, body: alert.body)
                 }
             }
 
@@ -98,6 +94,28 @@ final class Notifier {
                      body: "It expires \(TimeFormat.shortDayTime(exp, now: now, calendar: presenter.calendar, locale: presenter.locale)). Headroom never redeems one for you.")
             }
         }
+    }
+
+    /// What a reading has to say about limits getting tight. A limit on a model you're not using
+    /// says nothing, and neither does anything that's already used up.
+    nonisolated static func tightAlerts(_ stack: LimitStack, now: Date, calendar: Calendar, locale: Locale) -> [(id: String, title: String, body: String)] {
+        let p = stack.provider
+        var out: [(id: String, title: String, body: String)] = []
+        if let week = stack.broad, week.state >= .tight, !week.isOut {
+            let v = VerdictWriter.verdict(for: week.analysis, window: week.window, now: now, calendar: calendar, locale: locale, state: week.state)
+            out.append(("week.\(p.rawValue).\(stamp(week.analysis.resetsAt, every: 3600)).\(week.state.rawValue)",
+                        "\(p.displayName): \(week.state.title.lowercased()) this \(week.window.isMonthly ? "month" : "week")", v.primary))
+        }
+        let lead = stack.lead
+        if lead.isScoped, lead.window.isActive, lead.state >= .tight, !lead.isOut {
+            let v = VerdictWriter.verdict(for: stack, now: now, calendar: calendar, locale: locale)
+            // A paused session has its own alert; the verdict would only repeat it.
+            if !stack.isSessionBlocked {
+                out.append(("week.\(p.rawValue).\(lead.window.id).\(stamp(lead.analysis.resetsAt, every: 3600)).\(lead.state.rawValue)",
+                            "\(p.displayName): \(lead.window.shortLabel) is \(lead.state.title.lowercased())", v.primary))
+            }
+        }
+        return out
     }
 
     private func post(_ kind: NotificationKind, id: String, title: String, body: String) {

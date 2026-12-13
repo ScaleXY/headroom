@@ -133,6 +133,8 @@ public struct AccountLivePayload: Codable, Sendable, Hashable {
     public var faultAt: Date?
     /// The state the Mac's tracker shows (smoothed against flicker).
     public var shownState: PacingState?
+    /// Every long window's smoothed state, by window id (absent from older Macs).
+    public var shownStates: [String: PacingState]?
     public var headlineID: String?
     public var earlyResetAt: Date?
     public var sessionHitsThisWindow: Int
@@ -148,8 +150,8 @@ public struct AccountLivePayload: Codable, Sendable, Hashable {
 
     public init(reading: LimitReading?, fault: Fault?, faultAt: Date?, shownState: PacingState?, headlineID: String?, earlyResetAt: Date?,
                 sessionHitsThisWindow: Int, planThisWindow: String?, windows: [WindowPayload], session: WindowPayload?, isCurrent: Bool,
-                email: String?) {
-        self.reading = reading; self.fault = fault; self.faultAt = faultAt; self.shownState = shownState; self.headlineID = headlineID
+                email: String?, shownStates: [String: PacingState]? = nil) {
+        self.reading = reading; self.fault = fault; self.faultAt = faultAt; self.shownState = shownState; self.shownStates = shownStates; self.headlineID = headlineID
         self.earlyResetAt = earlyResetAt; self.sessionHitsThisWindow = sessionHitsThisWindow; self.planThisWindow = planThisWindow
         self.windows = windows; self.session = session; self.isCurrent = isCurrent; self.email = email
     }
@@ -161,6 +163,7 @@ public struct AccountLivePayload: Codable, Sendable, Hashable {
         fault = c.lenient(.fault, nil)
         faultAt = c.lenient(.faultAt, nil)
         shownState = c.lenient(.shownState, nil)
+        shownStates = c.lenient(.shownStates, nil)
         headlineID = c.lenient(.headlineID, nil)
         earlyResetAt = c.lenient(.earlyResetAt, nil)
         sessionHitsThisWindow = c.lenient(.sessionHitsThisWindow, 0)

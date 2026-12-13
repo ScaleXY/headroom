@@ -45,18 +45,26 @@ public struct WidgetFeedBuilder {
         out.readingAt = r.fetchedAt
         let card = presenter.paceCard(input)
 
-        if let headline = r.headline, headline.resetsAt != nil {
-            let a = PacingEngine.analyze(window: headline, samples: input.samples[headline.id] ?? [], now: now, policy: presenter.policy)
+        if let stack = input.stack(now: now, policy: presenter.policy) {
+            let a = stack.lead.analysis
             let hoursLeft = a.timeLeft / 3600
             out.week = WidgetWeek(
-                caption: card.hero?.label ?? "left this week", left: a.remaining, state: input.smoothedState ?? a.state,
+                caption: card.hero?.label ?? "left this week", left: a.remaining, state: stack.lead.isOut ? .veryTight : stack.lead.state,
                 multiple: a.multiple.isFinite ? (a.multiple * 100).rounded() / 100 : nil, cells: a.cells,
                 caret: card.meter?.caret, resetsAt: a.resetsAt, hourglass: a.hourglass,
                 verdictTitle: card.verdict?.title ?? "", verdict: card.verdict?.primary ?? "",
                 burn: WidgetBurn(perHour: a.recentBurnPerHour ?? a.burnPerHour, averagePerHour: a.burnPerHour,
                                  lastingPerHour: hoursLeft > 0 ? a.remaining / hoursLeft : 0),
-                chart: card.glide.map { chart($0, limit: 160) }
+                chart: card.glide.map { chart($0, limit: 160) },
+                scope: stack.lead.isScoped ? stack.lead.window.shortLabel : nil, monthly: a.isMonthly ? true : nil
             )
+            let entries = Dictionary(stack.siblings.map { ($0.window.id, $0) }, uniquingKeysWith: { a, _ in a })
+            out.limits = card.siblings.compactMap { s in
+                entries[s.id].map { e in
+                    WidgetLimit(name: s.name, short: s.shortName, left: e.left, resetsAt: e.window.resetsAt, warning: s.moot ? nil : s.warning,
+                                inUse: e.isScoped ? e.window.isActive : nil)
+                }
+            }
         }
 
         if r.session != nil {
@@ -75,8 +83,9 @@ public struct WidgetFeedBuilder {
         }
 
         if let mb = presenter.menuBar(input, majorOutage: outage),
-           case .blocked(_, let until) = UrgencyResolver.headline(mb.urgency) {
-            out.blockedUntil = until
+           case .blocked(let reason, let until) = UrgencyResolver.headline(mb.urgency) {
+            // A model's own limit blocks only that model.
+            if case .modelCap = reason {} else { out.blockedUntil = until }
         }
         if let micros = input.weekCostMicros { out.weekCostUSD = (Double(micros) / 10_000).rounded() / 100 }
         return out

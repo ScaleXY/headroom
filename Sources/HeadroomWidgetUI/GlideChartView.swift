@@ -14,7 +14,28 @@ public struct GlideChartView: View {
     public var labels = true
     /// Reserves the lane band (`laneGap` + `laneHeight`) between the plot and the labels.
     public var lane = false
+    /// The Limits card's extras: other limits' lines, renewals partway through, and the ink line.
+    public var extras: Extras?
     @Environment(\.colorScheme) private var scheme
+
+    public struct Extras {
+        public struct Ghost {
+            public var points: [WidgetPoint]
+            public var label: String
+            public init(points: [WidgetPoint], label: String) { self.points = points; self.label = label }
+        }
+        public var ghosts: [Ghost]
+        public var ticks: [(t: Double, label: String)]
+        /// "runs out today 8:31 PM", beside the × where the projection reaches zero.
+        public var endLabel: String?
+
+        public init(ghosts: [Ghost] = [], ticks: [(t: Double, label: String)] = [], endLabel: String? = nil) {
+            self.ghosts = ghosts; self.ticks = ticks; self.endLabel = endLabel
+        }
+    }
+
+    /// Room over the plot for the names of renewals partway through.
+    private var topInset: CGFloat { extras?.ticks.isEmpty == false ? 14 : 6 }
 
     public static let labelBand: CGFloat = 14
     /// Space between the plot's baseline and the lane's top, and the lane's height.
@@ -46,9 +67,12 @@ public struct GlideChartView: View {
     @ViewBuilder
     private func content(size: CGSize) -> some View {
         let p = Palette(scheme)
-        let f = Frame(W: size.width, top: 6, bot: Self.plotBottom(height: size.height, labels: labels, lane: lane), hours: max(chart.hours, 1))
+        let f = Frame(W: size.width, top: topInset, bot: Self.plotBottom(height: size.height, labels: labels, lane: lane), hours: max(chart.hours, 1))
         let axis = Self.axis(chart)
         let runs = self.runs(f)
+        // On the Limits card the reservoir carries the state's color; the line is plain ink.
+        let line = extras == nil ? tone.text : p.ink
+        let ahead = extras != nil && chart.runsOut ? p.rose : line
         let nowPt = runs.last?.last ?? CGPoint(x: f.X(chart.nowT), y: f.Y(1))
         let endPt = CGPoint(x: f.X(min(max(chart.endT, chart.nowT), chart.hours)), y: f.Y(max(0, chart.endRemaining)))
 
@@ -73,6 +97,8 @@ public struct GlideChartView: View {
                     .stroke(p.chartDash, style: StrokeStyle(lineWidth: 1, dash: [3, 4]))
             }
 
+            if let extras { ticks(extras, f, p) }
+
             // Area under the whole history, then the line.
             Path { path in
                 for run in runs { Self.appendSmooth(run, to: &path) }
@@ -80,44 +106,128 @@ public struct GlideChartView: View {
                 path.addLine(to: CGPoint(x: runs.first?.first?.x ?? 0, y: f.Y(0)))
                 path.closeSubpath()
             }
-            .fill(LinearGradient(stops: [.init(color: tone.text.opacity(0.30), location: 0), .init(color: tone.text.opacity(0.07), location: 0.75),
-                                         .init(color: tone.text.opacity(0), location: 1)], startPoint: UnitPoint(x: 0, y: f.top / size.height),
+            .fill(LinearGradient(stops: [.init(color: line.opacity(extras == nil ? 0.30 : 0.14), location: 0), .init(color: line.opacity(extras == nil ? 0.07 : 0.04), location: 0.75),
+                                         .init(color: line.opacity(0), location: 1)], startPoint: UnitPoint(x: 0, y: f.top / size.height),
                                  endPoint: UnitPoint(x: 0, y: f.bot / size.height)))
 
             Path { path in path.move(to: CGPoint(x: nowPt.x, y: nowPt.y)); path.addLine(to: CGPoint(x: nowPt.x, y: f.Y(0))) }
-                .stroke(tone.text.opacity(0.45), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
+                .stroke(line.opacity(0.45), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
+
+            if let extras { ghosts(extras, nowPt: nowPt, endPt: endPt, f, p) }
 
             Path { path in for run in runs { var sub = Path(); Self.appendSmooth(run, to: &sub); path.addPath(sub) } }
-                .stroke(tone.text, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-                .shadow(color: tone.glow, radius: 3)
+                .stroke(line, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                .shadow(color: extras == nil ? tone.glow : .clear, radius: 3)
                 .widgetAccentable()
 
             // Resets step straight up; sleep gaps where usage moved are dotted.
             Path { path in
                 for (a, b, refill) in joins(runs) where refill { path.move(to: a); path.addLine(to: b) }
             }
-            .stroke(tone.text.opacity(0.7), style: StrokeStyle(lineWidth: 1.3, lineCap: .round))
+            .stroke(line.opacity(0.7), style: StrokeStyle(lineWidth: 1.3, lineCap: .round))
             Path { path in
                 for (a, b, refill) in joins(runs) where !refill { path.move(to: a); path.addLine(to: b) }
             }
-            .stroke(tone.text.opacity(0.85), style: StrokeStyle(lineWidth: 2, lineCap: .round, dash: [0.1, 4.4]))
+            .stroke(line.opacity(0.85), style: StrokeStyle(lineWidth: 2, lineCap: .round, dash: [0.1, 4.4]))
 
             // Projection.
             Path { path in path.move(to: nowPt); path.addLine(to: endPt) }
-                .stroke(tone.text.opacity(0.85), style: StrokeStyle(lineWidth: 2, lineCap: .round, dash: [0.1, 4.4]))
-            if chart.runsOut {
+                .stroke(ahead.opacity(0.85), style: StrokeStyle(lineWidth: 2, lineCap: .round, dash: [0.1, 4.4]))
+            if let extras, chart.runsOut {
+                let at = CGPoint(x: min(endPt.x, f.W - 4), y: endPt.y)
+                Path { path in
+                    path.move(to: CGPoint(x: at.x - 3.2, y: at.y - 3.2)); path.addLine(to: CGPoint(x: at.x + 3.2, y: at.y + 3.2))
+                    path.move(to: CGPoint(x: at.x + 3.2, y: at.y - 3.2)); path.addLine(to: CGPoint(x: at.x - 3.2, y: at.y + 3.2))
+                }
+                .stroke(p.rose, style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+                if let label = extras.endLabel {
+                    // Past the ×, or before now when there's no room there.
+                    let width = CGFloat(label.count) * 5.4
+                    let x = at.x + 10 + width <= f.W ? at.x + 10 : max(0, min(nowPt.x, at.x) - 10 - width)
+                    Text(label).font(.system(size: 9.5, weight: .semibold)).foregroundStyle(p.rose).fixedSize()
+                        .frame(width: width, alignment: at.x + 10 + width <= f.W ? .leading : .trailing)
+                        .position(x: x + width / 2, y: f.bot - 8)
+                }
+            } else if chart.runsOut {
                 Circle().fill(p.rose.opacity(0.18)).frame(width: 18, height: 18).position(x: min(endPt.x, f.W - 7), y: endPt.y - 3)
                 WarningGlyph(fill: p.rose, ink: p.cardSolid, size: 13).position(x: min(endPt.x, f.W - 7), y: endPt.y - 5)
             } else {
-                Circle().fill(p.cardSolid).overlay(Circle().stroke(tone.text, lineWidth: 1.6)).frame(width: 6, height: 6)
+                Circle().fill(p.cardSolid).overlay(Circle().stroke(line, lineWidth: 1.6)).frame(width: 6, height: 6)
                     .position(x: min(endPt.x, f.W - 3.5), y: endPt.y)
+                if let label = extras?.endLabel {
+                    // "11% renews unused": under the end point, or over the line when the axis is too close.
+                    let width = CGFloat(label.count) * 5.5
+                    let left = max(nowPt.x, f.W - width - 4)
+                    let lineTop = left < nowPt.x + 12 || endPt.x <= nowPt.x ? nowPt.y - 5 : nowPt.y + (endPt.y - nowPt.y) * (left - nowPt.x) / (endPt.x - nowPt.x)
+                    Text(label).font(.system(size: 9.5, weight: .semibold)).foregroundStyle(p.ink).fixedSize().frame(width: width, alignment: .trailing)
+                        .position(x: f.W - width / 2, y: endPt.y + 18 > f.bot ? max(f.top + 6, lineTop - 10) : endPt.y + 13)
+                }
             }
 
             // Now.
-            Circle().fill(tone.text.opacity(0.22)).frame(width: 16, height: 16).position(nowPt)
-            Circle().fill(tone.text).overlay(Circle().stroke(p.cardSolid, lineWidth: 2)).frame(width: 8, height: 8).position(nowPt)
+            Circle().fill(line.opacity(0.22)).frame(width: 16, height: 16).position(nowPt)
+            Circle().fill(line).overlay(Circle().stroke(p.cardSolid, lineWidth: 2)).frame(width: 8, height: 8).position(nowPt)
             if nowChip { chip(nowPt: nowPt, runs: runs, f: f, p: p) }
         }
+    }
+
+    // MARK: Extras
+
+    @ViewBuilder
+    private func ticks(_ extras: Extras, _ f: Frame, _ p: Palette) -> some View {
+        let shown = extras.ticks.filter { $0.t > 0 && $0.t < f.hours }
+        let foot = f.bot + (lane ? Self.laneBand : 0)
+        ForEach(shown.indices, id: \.self) { i in
+            let x = f.X(shown[i].t)
+            Path { path in path.move(to: CGPoint(x: x, y: f.top)); path.addLine(to: CGPoint(x: x, y: foot)) }
+                .stroke(p.ink.opacity(0.34), style: StrokeStyle(lineWidth: 1, dash: [1, 3]))
+            Path { path in
+                path.move(to: CGPoint(x: x, y: foot + 1)); path.addLine(to: CGPoint(x: x + 3.4, y: foot + 5.4))
+                path.addLine(to: CGPoint(x: x - 3.4, y: foot + 5.4)); path.closeSubpath()
+            }
+            .fill(p.ink.opacity(0.55))
+            let half = CGFloat(shown[i].label.count) * 2.95
+            Text(shown[i].label).font(.system(size: 8, weight: .bold)).tracking(0.5).foregroundStyle(p.ink.opacity(0.6)).fixedSize()
+                .position(x: min(max(x, half), f.W - half), y: f.top - 8)
+        }
+    }
+
+    /// The other limits' lines, thin and quiet, each named at its end.
+    @ViewBuilder
+    private func ghosts(_ extras: Extras, nowPt: CGPoint, endPt: CGPoint, _ f: Frame, _ p: Palette) -> some View {
+        ForEach(extras.ghosts.indices, id: \.self) { i in
+            let g = extras.ghosts[i]
+            let pts = Self.decimate(g.points.filter { $0.t >= 0 && $0.t <= chart.nowT + 0.01 }, step: chart.hours / 56).map { CGPoint(x: f.X($0.t), y: f.Y(1 - $0.u)) }
+            if let end = pts.last {
+                Path { path in Self.appendSmooth(pts, to: &path) }
+                    .stroke(p.ink.opacity(0.45), style: StrokeStyle(lineWidth: 1.35, lineCap: .round, lineJoin: .round))
+                Circle().fill(p.ink.opacity(0.62)).frame(width: 4.4, height: 4.4).position(end)
+                let w = CGFloat(g.label.count) * 5.2
+                Text(g.label).font(.system(size: 9, weight: .semibold)).foregroundStyle(p.ink.opacity(0.66)).fixedSize()
+                    .position(ghostLabel(end: end, width: w, lead: nowPt, leadEnd: endPt, f: f))
+            }
+        }
+    }
+
+    /// Right of now when there's room, level with the line's end, or above or below it when the
+    /// lead's dot or projection is in the way.
+    private func ghostLabel(end: CGPoint, width w: CGFloat, lead: CGPoint, leadEnd: CGPoint, f: Frame) -> CGPoint {
+        let right = end.x + 10 + w <= f.W
+        let x = right ? end.x + 10 + w / 2 : max(end.x - 10 - w / 2, w / 2)
+        func hits(_ y: CGFloat) -> Bool {
+            let box = CGRect(x: x - w / 2 - 2, y: y - 7, width: w + 4, height: 14)
+            if box.insetBy(dx: -6, dy: -5).contains(lead) { return true }
+            // Where the NOW chip usually sits, over the dot.
+            if nowChip, box.intersects(CGRect(x: lead.x - 13, y: lead.y - 22, width: 26, height: 12)) { return true }
+            guard right else { return false }
+            return (0...24).contains { i in
+                let k = CGFloat(i) / 24
+                return box.contains(CGPoint(x: lead.x + (leadEnd.x - lead.x) * k, y: lead.y + (leadEnd.y - lead.y) * k))
+            }
+        }
+        let nudges: [CGFloat] = end.y <= lead.y ? [0, -8, -14, -20, -26, 10] : [0, 9, 15, 21, -10]
+        let ys = nudges.map { end.y + $0 }.filter { $0 > 5 && $0 < f.bot - 5 }
+        return CGPoint(x: x, y: ys.first { !hits($0) } ?? ys.first ?? end.y)
     }
 
     // MARK: Runs
@@ -176,6 +286,7 @@ public struct GlideChartView: View {
     @ViewBuilder
     private func chip(nowPt: CGPoint, runs: [[CGPoint]], f: Frame, p: Palette) -> some View {
         let w: CGFloat = 26, h: CGFloat = 12
+        let line = extras == nil ? tone.text : p.ink
         let before = runs.last?.last(where: { $0.x < nowPt.x - 10 })
         let diving = before.map { $0.y < nowPt.y - 6 } ?? false
         let above = nowPt.y - 20 > 0 && !diving
@@ -183,11 +294,11 @@ public struct GlideChartView: View {
         let y = above ? nowPt.y - 16 : min(nowPt.y + 14, f.bot - h / 2 - 1)
         Text("NOW")
             .font(.system(size: 7, weight: .heavy)).tracking(0.7)
-            .foregroundStyle(tone.text)
+            .foregroundStyle(line)
             .frame(width: w, height: h)
             .background(Capsule().fill(p.cardSolid.opacity(0.85)))
-            .background(Capsule().fill(tone.text.opacity(0.16)))
-            .overlay(Capsule().strokeBorder(tone.text.opacity(0.4), lineWidth: 0.6))
+            .background(Capsule().fill(line.opacity(0.16)))
+            .overlay(Capsule().strokeBorder(line.opacity(0.4), lineWidth: 0.6))
             .position(x: x, y: y)
     }
 
@@ -290,7 +401,8 @@ public struct GlideChartView: View {
         return Axis(lines: lines, labels: labels.map { (t: $0.0, text: $0.1, current: $0.2) })
     }
 
-    public init(chart: WidgetChart, tone: Tone, nowChip: Bool = true, labels: Bool = true, lane: Bool = false) {
+    public init(chart: WidgetChart, tone: Tone, nowChip: Bool = true, labels: Bool = true, lane: Bool = false, extras: Extras? = nil) {
+        self.extras = extras
         self.chart = chart
         self.tone = tone
         self.nowChip = nowChip

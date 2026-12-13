@@ -121,12 +121,16 @@ enum StatusItemRenderer {
     static func groupWidth(_ m: MenuBarProviderModel) -> CGFloat {
         var w: CGFloat = 14 + 5 + meterWidth
         if m.percent != nil { w += 4 + percentWidth }
+        if let s = m.scope { w += 4 + scopeText(s, color: .black).width }
         if m.hourglass && m.blockedCountdown == nil { w += 5 + 7 }
         if let b = m.blockedCountdown { w += 5 + 7 + 3 + slotWidth(b) }
         else if let s = m.session { w += 5 + 3 + 11 + 3 + slotWidth(s.countdown) }
         if m.fault { w += 4 + 9 }
         return ceil(w)
     }
+
+    /// The model whose limit the meter shows, when it isn't the week's.
+    static func scopeText(_ s: String, color: NSColor) -> Text { Text(s, F.sf(10.5, 600), color) }
 
     static func countdownText(_ s: String, color: NSColor) -> Text { Text(s, F.sf(11.5, 650, tabular: true), color) }
 
@@ -257,12 +261,18 @@ enum StatusItemRenderer {
                 notch.draw(x: r.midX + 0.1, capCenter: r.midY, align: .center, in: ctx)
             }
             x += meterWidth
+            let scopeColor = ink.fade(m.fault ? 0.5 : 0.7)
             if let pct = m.percent {
                 x += 4
                 let t = countdownText(pct, color: ink.fade(m.fault ? 0.6 : 0.92))
                 t.draw(x: x, capCenter: mid, in: ctx)
+                // The name follows the digits; the slot's slack comes after both.
+                if let scope = m.scope { scopeText(scope, color: scopeColor).draw(x: x + t.width + 4, capCenter: mid, in: ctx) }
                 x += percentWidth
+            } else if let scope = m.scope {
+                scopeText(scope, color: scopeColor).draw(x: x + 4, capCenter: mid, in: ctx)
             }
+            if let scope = m.scope { x += 4 + scopeText(scope, color: scopeColor).width }
             if let blocked = m.blockedCountdown {
                 x += 5
                 let c = dark ? rgb(0xFF8FA2) : rgb(0xD21F45)

@@ -60,7 +60,7 @@ enum WaitCommand {
         let what: String = switch b.by {
         case "session": "the 5-hour session"
         case "weekly": "the weekly limit"
-        case "model_cap": "the \(b.detail ?? "model") cap"
+        case "model_cap": "the \(b.detail ?? "model") limit"
         default: "an outage"
         }
         guard let until = b.until else { return "\(provider.displayName): \(what)" }

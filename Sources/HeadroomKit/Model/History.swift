@@ -118,6 +118,10 @@ public struct AccountHistory: Codable, Sendable, Hashable {
     public var earlyResetAt: Date?
     public var planThisWindow: String?
     public var tracker: PacingTracker?
+    /// Each model limit's own smoothed state, by window id (`tracker` follows the headline).
+    public var modelTrackers: [String: PacingTracker] = [:]
+    /// Which model limits are for a model in use, by window id (`LimitUse`).
+    public var modelUse: [String: LimitUse.Memory] = [:]
     /// The 5-hour session in progress, while one runs.
     public var session: WindowHistory?
     /// Finished 5-hour sessions, oldest first.
@@ -127,7 +131,15 @@ public struct AccountHistory: Codable, Sendable, Hashable {
 
     public var headline: WindowHistory? { headlineID.flatMap { windows[$0] } }
 
-    // State saved before sessions were tracked has neither key.
+    /// The smoothed state to show for each long window, by id.
+    public var shownStates: [String: PacingState] {
+        var out: [String: PacingState] = [:]
+        if let headlineID, let shown = tracker?.shown { out[headlineID] = shown }
+        for (id, t) in modelTrackers { if let shown = t.shown { out[id] = shown } }
+        return out
+    }
+
+    // State saved before sessions (and, later, model limits) were tracked lacks their keys.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         windows = try c.decode([String: WindowHistory].self, forKey: .windows)
@@ -138,6 +150,8 @@ public struct AccountHistory: Codable, Sendable, Hashable {
         earlyResetAt = try c.decodeIfPresent(Date.self, forKey: .earlyResetAt)
         planThisWindow = try c.decodeIfPresent(String.self, forKey: .planThisWindow)
         tracker = try c.decodeIfPresent(PacingTracker.self, forKey: .tracker)
+        modelTrackers = try c.decodeIfPresent([String: PacingTracker].self, forKey: .modelTrackers) ?? [:]
+        modelUse = try c.decodeIfPresent([String: LimitUse.Memory].self, forKey: .modelUse) ?? [:]
         session = try c.decodeIfPresent(WindowHistory.self, forKey: .session)
         sessions = try c.decodeIfPresent([SessionRecord].self, forKey: .sessions) ?? []
     }

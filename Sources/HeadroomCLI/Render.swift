@@ -22,7 +22,7 @@ enum Summary {
             let pct = "\(Int((w.left * 100).rounded()))%".leftPad(4)
             var head = "\(style.bold(name))\(cells)  \(pct) · renews in \(TimeFormat.compact(w.resetsAt.timeIntervalSince(now)))"
             if w.hourglass { head += " ⏳" }
-            if let label = w.label { head += style.dim(" (\(label) cap)") }
+            if let label = w.label { head += style.dim(" (\(label))") }
             lines.append(head)
 
             if let b = p.blocked {
@@ -33,8 +33,13 @@ enum Summary {
             if let sess = p.session, sess.sessionLevel < .blocked, let line = sessionLine(sess, style: style, now: now, calendar: calendar, locale: locale) {
                 lines.append("  ↳ " + line)
             }
-            for cap in p.caps where cap.used >= 1 {
-                var text = "\(cap.label) cap reached"
+            if p.blocked == nil, let lead = p.lead, let label = lead.label {
+                // The model in use runs out before the week does.
+                lines.append("  ↳ " + style.paint("\(label) \(Int((lead.left * 100).rounded()))% left", Style.hex(for: lead.pacingState))
+                    + " · " + lead.verdict.primary.trimmingCharacters(in: CharacterSet(charactersIn: ".")))
+            }
+            for cap in p.caps where cap.used >= 1 && !(p.blocked?.by == "model_cap" && p.blocked?.detail == cap.label) {
+                var text = "\(cap.label) limit reached"
                 if let r = cap.resetsAt { text += " · resets \(TimeFormat.shortDayTime(r, now: now, calendar: calendar, locale: locale))" }
                 lines.append("  ↳ " + style.paint(text, 0xFF6982))
             }
@@ -105,7 +110,7 @@ enum Summary {
         let what: String = switch b.by {
         case "session": "5-hour limit reached"
         case "weekly": "weekly limit reached"
-        case "model_cap": "\(b.detail ?? "model") cap reached"
+        case "model_cap": "\(b.detail ?? "model") limit reached"
         default: b.detail ?? "service outage"
         }
         guard let until = b.until else { return what }

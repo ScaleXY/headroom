@@ -104,6 +104,63 @@ public enum Reservoir {
         return Placement(inside: false, x: outsideX, labelRoom: outsideRoom, scale: min(1, max(minScale, fit)))
     }
 
+    // MARK: Captions
+
+    /// The number is drawn this much smaller over a two-line caption, so both stay inside 88 pt.
+    public static let twoLineScale: Double = 41.0 / 48
+    /// Baselines from the reservoir's middle: the number and its one line, or two.
+    public static let numberBaseline: Double = 8, labelBaseline: Double = 27
+    public static let twoLineNumberBaseline: Double = -1, twoLineLabelBaselines: [Double] = [15.5, 28.5]
+
+    /// The first caption that fits whole, beside the number, on the fill or past its edge; the last
+    /// one, squeezed in (`place`), when none does.
+    /// - Parameters:
+    ///   - number: the width of the number with its "%" at full size.
+    ///   - width: measures one line of the caption.
+    public static func fit(_ captions: [[String]], fill: Double, number: Double, right: Double, width: (String) -> Double)
+        -> (lines: [String], placement: Placement) {
+        func size(_ lines: [String]) -> (number: Double, label: Double) {
+            (lines.count > 1 ? number * twoLineScale : number, (lines.map(width).max() ?? 0) + 1)
+        }
+        for lines in captions {
+            let s = size(lines)
+            let p = place(fill: fill, number: s.number, label: s.label, right: right)
+            if p.scale == 1, s.label <= p.labelRoom, p.x + s.number <= right { return (lines, p) }
+        }
+        let last = captions.last ?? [""]
+        let s = size(last)
+        return (last, place(fill: fill, number: s.number, label: s.label, right: right))
+    }
+
+    // MARK: The tiles under it
+
+    /// The other limits' tiles: recessed like the reservoir, filled in neutral ink, and tinted only
+    /// when the limit itself is getting tight.
+    public enum Tile {
+        public static let height: Double = 56, radius: Double = 15, gap: Double = 8
+        public static let rowHeight: Double = 38, rowRadius: Double = 12, rowGap: Double = 6
+        /// More siblings than this stack as rows.
+        public static let maxAcross = 2
+        public static let mootAlpha: Double = 0.45
+        /// Warning tint: the state's deep color to its light one, at these strengths.
+        public static let warnDeep: Double = 0.22, warnLight: Double = 0.40
+
+        public static func track(dark: Bool) -> (fill: Color, stroke: Color) {
+            dark ? (Color(0x000000, 0.30), Color(0xFFFFFF, 0.07)) : (Color(0x000000, 0.045), Color(0x000000, 0.05))
+        }
+
+        /// The neutral fill's two ends and its 1 pt edge.
+        public static func fill(dark: Bool) -> (from: Color, to: Color, edge: Color) {
+            dark ? (Color(0xFFFFFF, 0.05), Color(0xFFFFFF, 0.12), Color(0xFFFFFF, 0.42)) : (Color(0x000000, 0.03), Color(0x000000, 0.07), Color(0x000000, 0.30))
+        }
+
+        /// The stack's height for `count` tiles.
+        public static func height(count: Int) -> Double {
+            guard count > 0 else { return 0 }
+            return count <= maxAcross ? height : Double(count) * rowHeight + Double(count - 1) * rowGap
+        }
+    }
+
     // MARK: Colors
 
     /// sRGB hex and alpha.

@@ -74,7 +74,7 @@ struct BurnPanel: View {
                                                               runsOutAt: s.runsOutAt, leftAtReset: s.leftAtReset).text)
                 }
                 if let w = provider.week {
-                    dial(w.caption.contains("month") ? "Month" : "Week", burn: w.burn,
+                    dial(w.shortName, burn: w.burn,
                          text: copy.burn(w.burn, left: w.left, resetsAt: w.resetsAt).text)
                 }
             }

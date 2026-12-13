@@ -253,7 +253,10 @@ public struct PaceDashboardWidget: View {
                 ProviderHeader(provider: ctx.focus, tile: 16, trailing: ctx.focus.shortLabel == ctx.focus.id.displayName ? nil : ctx.focus.email)
                 if let w = ctx.focus.week {
                     HStack(alignment: .lastTextBaseline) {
-                        Hero(left: w.left, size: 38)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Hero(left: w.left, size: 38, state: w.state)
+                            Text(w.shortCaption).font(Fonts.text(10, .medium)).foregroundStyle(p.muted).lineLimit(1)
+                        }
                         Spacer()
                         RenewLine(week: w, copy: ctx.copy)
                     }
@@ -261,6 +264,8 @@ public struct PaceDashboardWidget: View {
                     if let chart = w.chart {
                         GlideChartView(chart: chart, tone: p.tone(w.state)).frame(maxHeight: .infinity)
                     }
+                    let rest = ctx.focus.otherLimits(ctx.copy).filter { !$0.isSession }.prefix(2)
+                    if !rest.isEmpty { HStack(spacing: 14) { ForEach(rest) { LimitBar(line: $0, dim: ctx.stale) } } }
                     HStack(spacing: 8) {
                         StateChip(state: w.state, title: w.verdictTitle)
                         Text(w.verdict).font(Fonts.text(10.5, .medium)).foregroundStyle(p.ink).lineLimit(1)

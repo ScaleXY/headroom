@@ -97,6 +97,8 @@ public struct WidgetProvider: Codable, Sendable, Hashable {
     public var weekCostUSD: Double?
     /// Blocked by a limit (or an outage) until then.
     public var blockedUntil: Date?
+    /// The other long limits, in the card's order: the week while a model's limit leads, then model limits.
+    public var limits: [WidgetLimit]? = nil
 
     // Filled by the iPhone and Watch, which can show several accounts per provider. The Mac's
     // `widgets.json` leaves them nil (one account per provider), so its schema stays at 1.
@@ -148,6 +150,24 @@ public struct WidgetProvider: Codable, Sendable, Hashable {
     }
 }
 
+/// A long limit that isn't the widget's big number.
+public struct WidgetLimit: Codable, Sendable, Hashable {
+    /// "This week", "Fable".
+    public var name: String
+    /// "Week", "Fable".
+    public var short: String
+    public var left: Double
+    public var resetsAt: Date?
+    /// Set when it's getting tight, very tight or out, and the model is in use.
+    public var warning: PacingState?
+    /// Whether a model limit's model is in use; nil for the week.
+    public var inUse: Bool?
+
+    public init(name: String, short: String, left: Double, resetsAt: Date?, warning: PacingState? = nil, inUse: Bool? = nil) {
+        self.name = name; self.short = short; self.left = left; self.resetsAt = resetsAt; self.warning = warning; self.inUse = inUse
+    }
+}
+
 /// One model's share of recent activity.
 public struct WidgetModelShare: Codable, Sendable, Hashable {
     public var name: String
@@ -182,7 +202,7 @@ public struct WidgetWeekSummary: Codable, Sendable, Hashable {
 
 /// The weekly (or monthly) allowance: the popover's hero, meter, graph and verdict.
 public struct WidgetWeek: Codable, Sendable, Hashable {
-    /// "left this week", "left this week · Fable".
+    /// "left this week · all models", "Fable left this week".
     public var caption: String
     public var left: Double
     public var state: PacingState
@@ -197,12 +217,21 @@ public struct WidgetWeek: Codable, Sendable, Hashable {
     public var verdict: String
     public var burn: WidgetBurn
     public var chart: WidgetChart?
+    /// The model whose limit leads ("Fable"); nil for the all-models week.
+    public var scope: String?
+    /// A 30-day window; nil for a week.
+    public var monthly: Bool?
+
+    /// The caption for a small space: "Fable left this week", "left this week".
+    public var shortCaption: String { (scope.map { "\($0) left" } ?? "left") + (monthly == true ? " this month" : " this week") }
+    /// "Fable", "Week", "Month".
+    public var shortName: String { scope ?? (monthly == true ? "Month" : "Week") }
 
     public init(caption: String, left: Double, state: PacingState, multiple: Double?, cells: Int, caret: Double?, resetsAt: Date,
-                hourglass: Bool, verdictTitle: String, verdict: String, burn: WidgetBurn, chart: WidgetChart?) {
+                hourglass: Bool, verdictTitle: String, verdict: String, burn: WidgetBurn, chart: WidgetChart?, scope: String? = nil, monthly: Bool? = nil) {
         self.caption = caption; self.left = left; self.state = state; self.multiple = multiple; self.cells = cells
         self.caret = caret; self.resetsAt = resetsAt; self.hourglass = hourglass; self.verdictTitle = verdictTitle
-        self.verdict = verdict; self.burn = burn; self.chart = chart
+        self.verdict = verdict; self.burn = burn; self.chart = chart; self.scope = scope; self.monthly = monthly
     }
 }
 

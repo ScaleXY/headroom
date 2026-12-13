@@ -429,7 +429,7 @@ final class AppModel {
                 if p == .codex { codexAccountKey = reading.accountKey }
                 accept(reading, provider: p)
             } else if let reading = outcome.reading {
-                history.record(reading, now: now) // text fallback still extends the glide
+                history.record(settleUse(reading), now: now) // text fallback still extends the glide
             }
             if outcome.fault != nil, settings.statusChecks { checkStatus(p) }
             scheduler.recordLimitRead(p, at: now, succeeded: outcome.fault == nil, retryAt: machine.nextRetryAt)
@@ -440,7 +440,8 @@ final class AppModel {
         }
     }
 
-    private func accept(_ reading: LimitReading, provider p: Provider) {
+    private func accept(_ raw: LimitReading, provider p: Provider) {
+        let reading = settleUse(raw)
         var machine = faults[p] ?? FaultMachine(provider: p)
         if reading.source == .passiveLog { machine.recordSuccess(reading) } else if machine.lastGood != reading { machine.recordSuccess(reading) }
         faults[p] = machine
@@ -450,16 +451,31 @@ final class AppModel {
         if timeline.record(p, accountKey: key, at: reading.fetchedAt) { timeline.prune(before: Date().addingTimeInterval(-90 * 86400)) }
     }
 
+    /// Which model limits are for a model in use, from the reading, the logs and the last half hour.
+    private func settleUse(_ reading: LimitReading) -> LimitReading {
+        guard !reading.modelCaps.isEmpty else { return reading }
+        let key = HistoryStore.key(reading.provider, account: reading.accountKey)
+        let now = Date()
+        let recent = buckets.models(reading.provider, from: now.addingTimeInterval(-LimitUse.memory), to: now.addingTimeInterval(Double(UsageBuckets.slotSeconds)))
+        var acct = history.accounts[key] ?? AccountHistory()
+        let settled = LimitUse.settle(reading, recentModels: recent, memory: &acct.modelUse, now: now)
+        history.accounts[key] = acct
+        return settled
+    }
+
     private func updateTracker(_ p: Provider, reading: LimitReading) {
-        guard let headline = reading.headline, headline.resetsAt != nil else { return }
         let key = HistoryStore.key(p, account: reading.accountKey)
         guard var acct = history.accounts[key] else { return }
-        let samples = acct.windows[headline.id]?.samples ?? []
         let now = Date()
-        let analysis = PacingEngine.analyze(window: headline, samples: samples, now: now)
-        var tracker = acct.tracker ?? PacingTracker(policy: .standard)
-        _ = tracker.update(analysis, now: now)
-        acct.tracker = tracker
+        func update(_ window: LimitWindow, _ current: PacingTracker?) -> PacingTracker {
+            var tracker = current ?? PacingTracker(policy: .standard)
+            tracker.update(PacingEngine.analyze(window: window, samples: acct.windows[window.id]?.samples ?? [], now: now), now: now)
+            return tracker
+        }
+        if let headline = reading.headline, headline.resetsAt != nil { acct.tracker = update(headline, acct.tracker) }
+        var models: [String: PacingTracker] = [:]
+        for cap in reading.modelCaps where cap.resetsAt != nil { models[cap.id] = update(cap, acct.modelTrackers[cap.id]) }
+        acct.modelTrackers = models
         history.accounts[key] = acct
     }
 
@@ -565,6 +581,7 @@ final class AppModel {
                 input.pastSessions = acct.finishedSessions(since: since, now: Date())
             }
             input.smoothedState = acct?.tracker?.shown
+            input.smoothedStates = acct?.shownStates ?? [:]
             if let early = acct?.earlyResetAt, let start = reading.headline?.windowStart, early >= start { input.earlyResetAt = early }
             if p != .gemini, let start = reading.headline?.windowStart {
                 let now = Date()

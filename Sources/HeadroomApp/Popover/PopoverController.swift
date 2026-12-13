@@ -66,7 +66,7 @@ final class PopoverController: NSObject {
         model.popoverOpen = true
         root.rebuild(animated: false)
 
-        // Every opening starts at the resting height, scrolled to the top (redesign §4).
+        // Every opening starts scrolled to the top.
         position(panel, under: buttonRect, height: root.windowHeight)
         panel.makeKeyAndOrderFront(nil)
         panel.invalidateShadow()
@@ -90,8 +90,7 @@ final class PopoverController: NSObject {
         (screen?.visibleFrame.height ?? 900) - 16
     }
 
-    /// Re-fits the panel, keeping its top edge fixed. `animated` eases there over 0.24 s (a tab
-    /// switch back to the resting height); scrolling resizes 1:1 without it.
+    /// Re-fits the panel, keeping its top edge fixed. `animated` eases there over 0.24 s.
     func resize(to height: CGFloat, animated: Bool = false) {
         guard let panel else { return }
         resizeTimer?.invalidate()
@@ -212,10 +211,8 @@ final class PopoverRootView: NSView, NSViewToolTipOwner {
     var topHeight: CGFloat { PopoverChrome.pad + PopoverChrome.headerHeight + bannerSpace + (hasControls ? 36 : 0) }
     var bottomHeight: CGFloat { PopoverChrome.footerHeight + PopoverChrome.pad }
 
-    // MARK: Window size (redesign §4)
+    // MARK: Window size and scrolling
 
-    /// Growth beyond the resting height from scrolling down; 0 at rest.
-    private var extra: CGFloat = 0
     /// The "Scroll for more" pill shows until the first scroll of this opening.
     private(set) var scrolledOnce = false
 
@@ -225,34 +222,22 @@ final class PopoverRootView: NSView, NSViewToolTipOwner {
     }
 
     private var sizing: WindowSizing {
-        let screenMax = Double(controller?.screenMax ?? 884)
-        let rest = WindowSizing.resting(limitsNatural: Double(limitsNatural), screenMax: screenMax)
-        return WindowSizing(resting: rest, screenMax: screenMax, chrome: Double(topHeight + bottomHeight), content: Double(cards.contentHeight),
-                            height: rest + Double(extra), offset: Double(cards.offset))
+        let height = WindowSizing.resting(limitsNatural: Double(limitsNatural), screenMax: Double(controller?.screenMax ?? 884))
+        return WindowSizing(height: height, chrome: Double(topHeight + bottomHeight), content: Double(cards.contentHeight), offset: Double(cards.offset))
     }
 
-    /// The height the panel should have now.
+    /// The height the panel should have now: the same on every tab, whatever is scrolled.
     var windowHeight: CGFloat { CGFloat(sizing.height) }
 
-    /// Takes a sizing: the panel's height (top edge fixed) and the cards' scroll position.
-    private func apply(_ s: WindowSizing, animated: Bool = false) {
-        extra = CGFloat(s.height - s.resting)
-        cards.setOffset(CGFloat(s.offset))
-        controller?.resize(to: CGFloat(s.height), animated: animated)
-        layoutCards()
-        cards.needsDisplay = true
-    }
-
-    /// Scrolling: grow the window first, then scroll; back up, scroll to the top, then shrink.
-    func scroll(down dy: CGFloat, momentum: Bool) {
+    /// Scrolls the cards; the window stays as it is.
+    func scroll(down dy: CGFloat) {
         guard dy != 0 else { return }
         if !scrolledOnce { scrolledOnce = true; cards.needsDisplay = true }
         var s = sizing
-        let before = s
-        s.scroll(down: Double(dy), shrink: !momentum)
-        guard s != before else { return }
-        if s.height != before.height { needsDisplay = true }
-        apply(s)
+        s.scroll(down: Double(dy))
+        guard CGFloat(s.offset) != cards.offset else { return }
+        cards.setOffset(CGFloat(s.offset))
+        cards.flashThumb()
     }
 
     override func scrollWheel(with event: NSEvent) { cards.scrollWheel(with: event) }
@@ -291,19 +276,21 @@ final class PopoverRootView: NSView, NSViewToolTipOwner {
     func goBack() -> Bool {
         guard tab == Self.runsTab, cards.detailRun != nil else { return false }
         cards.detailRun = nil
-        rebuild(animated: false, resetSize: true)
+        rebuild(animated: false, toTop: true)
         return true
     }
 
-    /// `resetSize` returns to the resting height and the top (a tab switch or a new page);
-    /// otherwise the window keeps its height within what the content now allows.
-    func rebuild(animated: Bool, resetSize: Bool = false) {
+    /// `toTop` scrolls back to the top (a tab switch or a new page); otherwise the scroll position
+    /// stays, within what the content now allows.
+    func rebuild(animated: Bool, toTop: Bool = false) {
         if !showsRuns, tab == Self.runsTab { tab = 0 }
         cards.tab = tab
         cards.rebuild(animated: animated)
-        var s = sizing
-        if resetSize { s.reset() }
-        apply(s, animated: resetSize && window?.isVisible == true)
+        if toTop { cards.setOffset(0) }
+        // The height only follows the Limits cards themselves (a banner, another provider).
+        controller?.resize(to: windowHeight, animated: window?.isVisible == true)
+        layoutCards()
+        cards.needsDisplay = true
         needsDisplay = true
     }
 
@@ -381,7 +368,7 @@ final class PopoverRootView: NSView, NSViewToolTipOwner {
         case .tab(let i):
             if i < 0 { cards.historyWeek = nil } else { tab = i }
             cards.detailRun = nil
-            rebuild(animated: false, resetSize: true)
+            rebuild(animated: false, toTop: true)
         case .closeRun:
             _ = goBack()
         case .activityRange(let i):
@@ -661,6 +648,7 @@ final class CardsView: NSView, NSViewToolTipOwner {
             Hover.draw(self.out.regions, at: self.hoverPoint.map { CGPoint(x: $0.x, y: $0.y + self.offset) }, theme: self.theme, ctx: ctx)
             ctx.restoreGState()
             self.drawScrollCue(ctx)
+            self.drawThumb(ctx)
             if let f = self.fade, let a = fadeAlpha {
                 ctx.saveGState()
                 ctx.setAlpha(a)
@@ -703,10 +691,44 @@ final class CardsView: NSView, NSViewToolTipOwner {
         if changed { needsDisplay = true }
     }
 
-    /// Scrolling grows the window first (redesign §4): the root decides, 1:1 with the deltas.
+    /// 1:1 with the deltas; the root keeps it in range.
     override func scrollWheel(with event: NSEvent) {
         let dy = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 10
-        root?.scroll(down: -dy, momentum: event.momentumPhase != [])
+        root?.scroll(down: -dy)
+    }
+
+    // MARK: Scroll indicator
+
+    private var thumbAlpha: CGFloat = 0
+    private var thumbTimer: Timer?
+
+    /// Shows the indicator while scrolling; it fades once the scroll has stopped. Drawn here like
+    /// everything else: an NSScroller would bring the GPU-backed material with it.
+    func flashThumb() {
+        thumbAlpha = 1
+        thumbTimer?.invalidate()
+        let shown = Date()
+        let t = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let fade = (Date().timeIntervalSince(shown) - 0.7) / 0.25
+                guard fade > 0 else { return }
+                self.thumbAlpha = CGFloat(max(0, 1 - fade))
+                self.needsDisplay = true
+                if fade >= 1 { self.thumbTimer?.invalidate(); self.thumbTimer = nil }
+            }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        thumbTimer = t
+        needsDisplay = true
+    }
+
+    private func drawThumb(_ ctx: CGContext) {
+        guard thumbAlpha > 0.01 else { return }
+        let s = WindowSizing(height: Double(bounds.height), chrome: 0, content: Double(contentHeight), offset: Double(offset))
+        guard let thumb = s.thumb() else { return }
+        let r = CGRect(x: bounds.width - 8, y: CGFloat(thumb.y) + 2, width: 4, height: CGFloat(thumb.length) - 4)
+        ctx.fill(rounded(r, 2), theme.ink.fade((theme.isDark ? 0.42 : 0.34) * thumbAlpha))
     }
 
     /// Content sits below the visible area.
@@ -783,14 +805,14 @@ final class CardsView: NSView, NSViewToolTipOwner {
             case .breakdownMenu: showBreakdownMenu(at: v); return
             case .openWeek(let prov, let i):
                 historyWeek = (prov, i)
-                root?.rebuild(animated: false, resetSize: true)
+                root?.rebuild(animated: false, toTop: true)
                 return
             case .toggleRun(let id):
                 toggleRun(id)
                 return
             case .openRun(let id):
                 detailRun = id
-                root?.rebuild(animated: false, resetSize: true)
+                root?.rebuild(animated: false, toTop: true)
                 return
             case .closeRun:
                 _ = root?.goBack()
@@ -1027,9 +1049,9 @@ struct ShareFactory {
         }
     }
 
-    /// Share of the weekly allowance used over the span, from glide samples (nil when unknown).
+    /// Share of the leading limit's allowance (the number beside it) used over the span, from glide samples (nil when unknown).
     private func allowanceUsed(_ input: PaceInput, from a: Date, to b: Date) -> Double? {
-        guard let h = input.reading?.headline, let samples = input.samples[h.id], samples.count >= 2,
+        guard let h = input.stack(now: b, policy: model.settings.policy)?.lead.window, let samples = input.samples[h.id], samples.count >= 2,
               let start = h.windowStart, a >= start else { return nil }
         func used(at t: Date) -> Double? {
             guard let after = samples.firstIndex(where: { $0.time >= t }) else { return samples.last?.used }

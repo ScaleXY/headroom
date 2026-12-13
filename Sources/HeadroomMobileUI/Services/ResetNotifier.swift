@@ -27,8 +27,8 @@ public enum ResetNotifier {
                 let at = w.resetsAt.addingTimeInterval(-3600)
                 if at > now {
                     let id = prefix + "week.\(p.key).\(Int(w.resetsAt.timeIntervalSince1970))"
-                    wanted[id] = request(id, at: at, title: "\(name) renews in an hour",
-                                         body: "About \(Int((w.left * 100).rounded()))% of this week is still unused.")
+                    wanted[id] = request(id, at: at, title: "\(w.scope ?? name) renews in an hour",
+                                         body: "About \(Int((w.left * 100).rounded()))% of \(w.scope.map { "\($0)'s limit" } ?? "this \(w.monthly == true ? "month" : "week")") is still unused.")
                 }
             }
         }

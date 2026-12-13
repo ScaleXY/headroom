@@ -11,6 +11,11 @@ struct ShareModel: Equatable {
         var percentLeft: Int
         var period: String          // "week" / "month"
         var renewCaption: String    // "renews Wed 6:00 AM"
+        /// The model whose own limit the numbers are ("Fable"); nil for the week or month.
+        var scope: String? = nil
+
+        /// "82% of week left", "12% of Fable left".
+        var whatsLeft: String { "\(percentLeft)% of \(scope ?? period) left" }
     }
 
     var provider: Provider
@@ -63,7 +68,7 @@ enum ShareBuilder {
         var p: ShareModel.Pace? = nil
         if let hero = pace?.hero, let meter = pace?.meter {
             p = .init(state: meter.state, cells: meter.cells, percentLeft: hero.percentLeft,
-                      period: hero.label.contains("month") ? "month" : "week", renewCaption: hero.renewCaption)
+                      period: hero.label.contains("month") ? "month" : "week", renewCaption: hero.renewCaption, scope: hero.scope)
         }
         return ShareModel(
             provider: activity.provider, plan: pace?.plan, spanLong: activity.spanLong, spanDuration: durationText,
@@ -90,11 +95,11 @@ enum ShareBuilder {
             comp.append("\(NumberFormat.percent(s.outputShare)) out")
             lines.append(comp.joined(separator: " · "))
             if let used = s.allowanceUsed, let p = s.pace {
-                lines.append("ate \(wholePercent(used)) of my \(p.period)")
+                lines.append("ate \(wholePercent(used)) of my \(p.scope.map { "\($0) limit" } ?? p.period)")
             }
             if let p = s.pace {
                 let cells = (0..<5).map { $0 < p.cells ? p.state.emojiCell : PacingState.emptyEmojiCell }.joined()
-                lines.append("\(cells) \(p.percentLeft)% of \(p.period) left")
+                lines.append("\(cells) \(p.whatsLeft)")
             }
             if i < shares.count - 1 { lines.append("") }
         }
