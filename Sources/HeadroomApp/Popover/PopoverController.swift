@@ -93,23 +93,17 @@ final class PopoverController: NSObject {
     func resize(to height: CGFloat, animated: Bool = false) {
         guard let panel else { return }
         resizeTimer?.invalidate()
-        resizeTimer = nil
         let h = min(height, screenMax)
         let from = panel.frame.height
         guard abs(from - h) > 0.5 else { return }
         guard animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return setHeight(h) }
         let start = Date()
-        let t = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, self.panel != nil else { return }
-                let p = min(1, Date().timeIntervalSince(start) / 0.24)
-                let eased = 1 - pow(1 - p, 3)
-                self.setHeight(from + (h - from) * CGFloat(eased))
-                if p >= 1 { self.resizeTimer?.invalidate(); self.resizeTimer = nil }
-            }
+        resizeTimer = repeating(every: 1.0 / 60) { [weak self] in
+            guard let self, self.panel != nil else { return false }
+            let p = min(1, Date().timeIntervalSince(start) / 0.24)
+            self.setHeight(from + (h - from) * CGFloat(1 - pow(1 - p, 3)))
+            return p < 1
         }
-        RunLoop.main.add(t, forMode: .common)
-        resizeTimer = t
     }
 
     private func setHeight(_ h: CGFloat) {
@@ -124,7 +118,6 @@ final class PopoverController: NSObject {
 
     func close() {
         resizeTimer?.invalidate()
-        resizeTimer = nil
         for m in monitors { NSEvent.removeMonitor(m) }
         monitors.removeAll()
         panel?.orderOut(nil)
@@ -167,15 +160,95 @@ final class PopoverPanel: NSPanel {
     override var canBecomeKey: Bool { true }
 }
 
+/// A repeating timer that also runs while a menu or a scroll tracks; it stops once `tick` returns false.
+@MainActor
+func repeating(every interval: TimeInterval, _ tick: @escaping @MainActor () -> Bool) -> Timer {
+    let timer = Timer(timeInterval: interval, repeats: true) { timer in
+        if !MainActor.assumeIsolated(tick) { timer.invalidate() }
+    }
+    RunLoop.main.add(timer, forMode: .common)
+    return timer
+}
+
+/// A view drawn on the CPU into its layer (see `CPUCanvas`) that keeps the regions its drawing produced: it shows
+/// their tooltips, and a soft fill on the one under the pointer when that one asked for it.
+@MainActor
+class RegionView: NSView, NSViewToolTipOwner {
+    var out = RenderOutput()
+    /// The pointer, in view coordinates, while it's over the view.
+    private var hoverPoint: CGPoint?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+    override var isFlipped: Bool { true }
+    override var wantsUpdateLayer: Bool { true }
+    var theme: Theme { Theme.current(for: effectiveAppearance) }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    /// Draws `body` into the layer with fresh regions, so one that's gone can't be clicked. `body` leaves them in view
+    /// coordinates.
+    func render(_ body: (CGContext) -> Void) {
+        out = RenderOutput()
+        removeAllToolTips()
+        CPUCanvas.update(self, body)
+        for r in out.regions where r.tooltip != nil { addToolTip(r.rect, owner: self, userData: nil) }
+    }
+
+    func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
+        out.regions.first { $0.rect.contains(point) && $0.tooltip != nil }?.tooltip ?? ""
+    }
+
+    func point(_ event: NSEvent) -> CGPoint { convert(event.locationInWindow, from: nil) }
+
+    /// The topmost region at `p` that does something.
+    func actionRegion(at p: CGPoint) -> HitRegion? { out.regions.last { $0.rect.contains(p) && $0.action != .none } }
+
+    private func hoverRegion(at p: CGPoint?) -> HitRegion? {
+        guard let p else { return nil }
+        return out.regions.last { $0.hover != nil && $0.rect.contains(p) }
+    }
+
+    /// The hover's fill, while drawing: the regions so far are still `dy` down from view coordinates.
+    func drawHover(_ ctx: CGContext, dy: CGFloat = 0) {
+        guard let r = hoverRegion(at: hoverPoint.map { CGPoint(x: $0.x, y: $0.y + dy) }), let radius = r.hover else { return }
+        ctx.fill(rounded(r.rect, radius), theme.isDark ? white(0.065) : black(0.045))
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for a in trackingAreas { removeTrackingArea(a) }
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let p = point(event)
+        if hoverRegion(at: p)?.rect != hoverRegion(at: hoverPoint)?.rect { needsDisplay = true }
+        hoverPoint = p
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if hoverRegion(at: hoverPoint) != nil { needsDisplay = true }
+        hoverPoint = nil
+    }
+}
+
 // MARK: - Root view
 
 /// Fixed header (and Activity controls), a scrolling card stack, fixed footer.
 @MainActor
-final class PopoverRootView: NSView, NSViewToolTipOwner {
+final class PopoverRootView: RegionView {
     let model: AppModel
     weak var controller: PopoverController?
     private let cards: CardsView
-    private var out = RenderOutput()
     var tab: Int { didSet { model.settings.lastTab = tab } }
 
     init(model: AppModel, controller: PopoverController, tab: Int? = nil) {
@@ -186,17 +259,10 @@ final class PopoverRootView: NSView, NSViewToolTipOwner {
         cards = CardsView(model: model)
         super.init(frame: NSRect(x: 0, y: 0, width: PopoverChrome.width, height: 400))
         cards.root = self
-        wantsLayer = true
-        layerContentsRedrawPolicy = .onSetNeedsDisplay
         addSubview(cards)
     }
 
-    override var wantsUpdateLayer: Bool { true }
-
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
-
-    var theme: Theme { Theme.current(for: effectiveAppearance) }
 
     static let runsTab = 2
     /// The Runs tab is there only while task tracking is on.
@@ -245,9 +311,7 @@ final class PopoverRootView: NSView, NSViewToolTipOwner {
     static func drawRunCrumb(position: String?, x: CGFloat, y: CGFloat, width: CGFloat, theme t: Theme, ctx: CGContext, out: RenderOutput?) {
         let label = Text("Runs", F.sf(12.5, 600), t.azure)
         let mid = y + 13
-        let chevron = CGMutablePath()
-        chevron.move(to: CGPoint(x: x + 8, y: mid - 4.5)); chevron.addLine(to: CGPoint(x: x + 3.5, y: mid)); chevron.addLine(to: CGPoint(x: x + 8, y: mid + 4.5))
-        ctx.stroke(chevron, t.azure, width: 1.8, cap: .round, join: .round)
+        ctx.stroke(polyline([(x + 8, mid - 4.5), (x + 3.5, mid), (x + 8, mid + 4.5)]), t.azure, width: 1.8, cap: .round, join: .round)
         label.draw(x: x + 12, capCenter: mid, in: ctx)
         out?.add(CGRect(x: x - 4, y: y, width: label.width + 24, height: 26), tooltip: "Back to every run (Esc)", action: .closeRun, hover: 8)
         if let position {
@@ -314,55 +378,35 @@ final class PopoverRootView: NSView, NSViewToolTipOwner {
         cards.clampOffset()
     }
 
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        needsDisplay = true
-        cards.needsDisplay = true
-    }
-
     override func updateLayer() {
-        // Fresh regions each pass, so a banner that's gone can't be clicked.
-        out = RenderOutput()
-        CPUCanvas.update(self) { ctx in self.drawContent(ctx) }
-        for r in out.regions where r.tooltip != nil { addToolTip(r.rect, owner: self, userData: nil) }
-    }
-
-    private func drawContent(_ ctx: CGContext) {
-        let t = theme
-        removeAllToolTips()
-        PopoverChrome.drawWindow(bounds, theme: t, ctx: ctx, opaque: true)
-        let pad = PopoverChrome.pad, cw = bounds.width - pad * 2
-        if let week = cards.historyWeek {
-            PopoverChrome.drawHeader(x: pad, y: pad, width: cw, title: "Headroom", tabs: ["Back"], selected: -1, theme: t, ctx: ctx, out: out)
-            out.regions = out.regions.map { var r = $0; if case .tab = r.action { r.action = .tab(-1) }; return r }
-            _ = week
-        } else {
-            PopoverChrome.drawHeader(x: pad, y: pad, width: cw, tabs: tabs, selected: tab, theme: t, ctx: ctx, out: out)
+        render { ctx in
+            let t = theme
+            PopoverChrome.drawWindow(bounds, theme: t, ctx: ctx, opaque: true)
+            let pad = PopoverChrome.pad, cw = bounds.width - pad * 2
+            let under = pad + PopoverChrome.headerHeight
+            if cards.historyWeek != nil {
+                PopoverChrome.drawHeader(x: pad, y: pad, width: cw, title: "Headroom", tabs: ["Back"], selected: -1, theme: t, ctx: ctx, out: out)
+                out.regions = out.regions.map { var r = $0; if case .tab = r.action { r.action = .tab(-1) }; return r }
+            } else {
+                PopoverChrome.drawHeader(x: pad, y: pad, width: cw, tabs: tabs, selected: tab, theme: t, ctx: ctx, out: out)
+            }
+            if showsBanner, let state = controller?.updater?.state {
+                UpdateBannerRenderer.draw(state, rect: CGRect(x: pad, y: under, width: cw, height: UpdateBannerRenderer.height), theme: t, ctx: ctx, out: out)
+            }
+            if tab == 1 && cards.historyWeek == nil {
+                Self.drawActivityControls(title: cards.rangeTitle, range: model.settings.activityRange, x: pad, y: under + bannerSpace, width: cw,
+                                          theme: t, ctx: ctx, out: out)
+            }
+            if tab == Self.runsTab && hasControls {
+                Self.drawRunCrumb(position: cards.detailPosition, x: pad, y: under + bannerSpace, width: cw, theme: t, ctx: ctx, out: out)
+            }
+            drawHover(ctx)
+            PopoverChrome.drawFooter(model.footer, x: pad, y: bounds.height - bottomHeight, width: cw, theme: t, ctx: ctx, out: out)
         }
-        if showsBanner, let state = controller?.updater?.state {
-            let r = CGRect(x: pad, y: pad + PopoverChrome.headerHeight, width: cw, height: UpdateBannerRenderer.height)
-            UpdateBannerRenderer.draw(state, rect: r, theme: t, ctx: ctx, out: out)
-        }
-        if tab == 1 && cards.historyWeek == nil {
-            Self.drawActivityControls(title: cards.rangeTitle, range: model.settings.activityRange, x: pad, y: pad + PopoverChrome.headerHeight + bannerSpace,
-                                      width: cw, theme: t, ctx: ctx, out: out)
-        }
-        if tab == Self.runsTab && hasControls {
-            let y = pad + PopoverChrome.headerHeight + bannerSpace
-            Self.drawRunCrumb(position: cards.detailPosition, x: pad, y: y, width: cw, theme: t, ctx: ctx, out: out)
-        }
-        Hover.draw(out.regions, at: hoverPoint, theme: t, ctx: ctx)
-        PopoverChrome.drawFooter(model.footer, x: pad, y: bounds.height - bottomHeight, width: cw, theme: t, ctx: ctx, out: out)
-    }
-
-    func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
-        out.regions.first { $0.rect.contains(point) && $0.tooltip != nil }?.tooltip ?? ""
     }
 
     override func mouseDown(with event: NSEvent) {
-        let p = convert(event.locationInWindow, from: nil)
-        guard let region = out.regions.last(where: { $0.rect.contains(p) && $0.action != .none }) else { return }
-        switch region.action {
+        switch actionRegion(at: point(event))?.action {
         case .tab(let i):
             if i < 0 { cards.historyWeek = nil } else { tab = i }
             cards.detailRun = nil
@@ -387,47 +431,12 @@ final class PopoverRootView: NSView, NSViewToolTipOwner {
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-    // MARK: Hover
-
-    private var hoverPoint: CGPoint?
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        for a in trackingAreas { removeTrackingArea(a) }
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
-    }
-
-    override func mouseMoved(with event: NSEvent) {
-        let p = convert(event.locationInWindow, from: nil)
-        if Hover.region(out.regions, at: p)?.rect != Hover.region(out.regions, at: hoverPoint)?.rect { needsDisplay = true }
-        hoverPoint = p
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        if Hover.region(out.regions, at: hoverPoint) != nil { needsDisplay = true }
-        hoverPoint = nil
-    }
-}
-
-/// The popover's hover: the region under the pointer that asked for one gets a soft fill.
-@MainActor
-enum Hover {
-    static func region(_ regions: [HitRegion], at p: CGPoint?) -> HitRegion? {
-        guard let p else { return nil }
-        return regions.last { $0.hover != nil && $0.rect.contains(p) }
-    }
-
-    static func draw(_ regions: [HitRegion], at p: CGPoint?, theme t: Theme, ctx: CGContext) {
-        guard let r = region(regions, at: p), let radius = r.hover else { return }
-        ctx.fill(rounded(r.rect, radius), t.isDark ? white(0.065) : black(0.045))
-    }
 }
 
 // MARK: - Cards
 
 @MainActor
-final class CardsView: NSView, NSViewToolTipOwner {
+final class CardsView: RegionView {
     let model: AppModel
     weak var root: PopoverRootView?
     var tab = 0 { didSet { if tab != oldValue { offset = 0 } } }
@@ -470,7 +479,6 @@ final class CardsView: NSView, NSViewToolTipOwner {
     /// The Activity tab's "Recent runs"; nil when there are none or task tracking is off.
     private var recentRuns: RecentRunsModel?
     private var weekRecords: [Provider: [WeekRecord]] = [:]
-    private var out = RenderOutput()
     private var chartLayouts: [Provider: ActivityCardRenderer.Layout] = [:]
     private var cardRects: [(Provider, CGRect)] = []
     private var dragAnchor: Int?
@@ -479,14 +487,9 @@ final class CardsView: NSView, NSViewToolTipOwner {
     init(model: AppModel) {
         self.model = model
         super.init(frame: .zero)
-        wantsLayer = true
-        layerContentsRedrawPolicy = .onSetNeedsDisplay
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
-    override var wantsUpdateLayer: Bool { true }
-    var theme: Theme { Theme.current(for: effectiveAppearance) }
 
     func rebuild(animated: Bool) {
         let now = Date()
@@ -501,7 +504,7 @@ final class CardsView: NSView, NSViewToolTipOwner {
                 .map { ap.card($0, aggregates: aggregates, range: range, selection: selection) }
             summary = activityCards.isEmpty ? nil : ap.summary(activityCards, range: range, mode: model.settings.activityMode)
             rangeTitle = ap.rangeTitle(range)
-            weeks = model.settings.enabledProviders.sorted().map { pastWeeks($0, presenter: presenter, now: now) }
+            weeks = model.settings.enabledProviders.sorted().map { pastWeeks($0, now: now) }
             recentRuns = model.settings.taskTracking
                 ? RecentRunsPresenter(now: now, pricing: model.pricingEngine).model(RunHistory.shared.records(now: now)) : nil
         }
@@ -534,21 +537,16 @@ final class CardsView: NSView, NSViewToolTipOwner {
         }) else { return }
         fade = (image, rect, Date())
         fadeTimer?.invalidate()
-        let t = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] timer in
-            let fading = MainActor.assumeIsolated {
-                guard let self, let f = self.fade else { return false }
-                if Date().timeIntervalSince(f.start) >= 0.15 { self.fade = nil; self.fadeTimer?.invalidate(); self.fadeTimer = nil }
-                self.needsDisplay = true
-                return true
-            }
+        fadeTimer = repeating(every: 1.0 / 60) { [weak self] in
             // The view went away mid-fade: nothing else would stop this.
-            if !fading { timer.invalidate() }
+            guard let self, let f = self.fade else { return false }
+            self.needsDisplay = true
+            if Date().timeIntervalSince(f.start) >= 0.15 { self.fade = nil }
+            return self.fade != nil
         }
-        RunLoop.main.add(t, forMode: .common)
-        fadeTimer = t
     }
 
-    private func pastWeeks(_ p: Provider, presenter: Presenter, now: Date) -> PastWeeksModel {
+    private func pastWeeks(_ p: Provider, now: Date) -> PastWeeksModel {
         let input = model.paceInput(p)
         let acct = input.reading.flatMap { model.history.account(p, $0.accountKey) }
         let records = Array((acct?.weeks ?? []).suffix(7))
@@ -566,6 +564,8 @@ final class CardsView: NSView, NSViewToolTipOwner {
     private func layout(ctx: CGContext?, width: CGFloat, tab: Int? = nil, page: Bool = true) -> CGFloat {
         let tab = tab ?? self.tab
         let pad = PopoverChrome.pad, cw = width - pad * 2, t = theme
+        // Measuring records no regions.
+        let out = ctx == nil ? nil : out
         var y: CGFloat = 0
         cardRects.removeAll()
         if page, let week = historyWeek, let records = weekRecords[week.provider], week.index < records.count || week.index == records.count {
@@ -585,7 +585,7 @@ final class CardsView: NSView, NSViewToolTipOwner {
             }
             for (i, card) in paceCards.enumerated() {
                 if i > 0 { y += 10 }
-                let h = PaceCardRenderer.draw(card, origin: CGPoint(x: pad, y: y), width: cw, theme: t, ctx: ctx, out: ctx == nil ? nil : out)
+                let h = PaceCardRenderer.draw(card, origin: CGPoint(x: pad, y: y), width: cw, theme: t, ctx: ctx, out: out)
                 cardRects.append((card.provider, CGRect(x: pad, y: y, width: cw, height: h)))
                 y += h
             }
@@ -593,21 +593,18 @@ final class CardsView: NSView, NSViewToolTipOwner {
         }
         if tab == PopoverRootView.runsTab {
             if let card = detailCard {
-                return RunPageRenderer.draw(card, style: model.settings.runPageStyle, origin: CGPoint(x: pad, y: y), width: cw, theme: t, ctx: ctx,
-                                            out: ctx == nil ? nil : out) + 2
+                return RunPageRenderer.draw(card, style: model.settings.runPageStyle, origin: CGPoint(x: pad, y: y), width: cw, theme: t, ctx: ctx, out: out) + 2
             }
-            return RunListRenderer.drawPage(runsPage, showFinished: showFinished, origin: CGPoint(x: pad, y: y),
-                                            width: cw, theme: t, ctx: ctx, out: ctx == nil ? nil : out) + 2
+            return RunListRenderer.drawPage(runsPage, showFinished: showFinished, origin: CGPoint(x: pad, y: y), width: cw, theme: t, ctx: ctx, out: out) + 2
         }
         let mode = model.settings.activityMode, kind = model.settings.breakdown
         if let summary {
-            y += SummaryCardRenderer.draw(summary, origin: CGPoint(x: pad, y: y), width: cw, theme: t, ctx: ctx, out: ctx == nil ? nil : out) + 10
+            y += SummaryCardRenderer.draw(summary, origin: CGPoint(x: pad, y: y), width: cw, theme: t, ctx: ctx, out: out) + 10
         }
         for (i, card) in activityCards.enumerated() {
             if i > 0 { y += 10 }
             var layout = ActivityCardRenderer.Layout()
-            let h = ActivityCardRenderer.draw(card, mode: mode, breakdown: kind, origin: CGPoint(x: pad, y: y), width: cw, theme: t, ctx: ctx,
-                                              out: ctx == nil ? nil : out, layout: &layout)
+            let h = ActivityCardRenderer.draw(card, mode: mode, breakdown: kind, origin: CGPoint(x: pad, y: y), width: cw, theme: t, ctx: ctx, out: out, layout: &layout)
             chartLayouts[card.provider] = layout
             cardRects.append((card.provider, CGRect(x: pad, y: y, width: cw, height: h)))
             y += h
@@ -617,7 +614,7 @@ final class CardsView: NSView, NSViewToolTipOwner {
         y += PastWeeksRenderer.sectionHeaderHeight
         for (i, wk) in weeks.enumerated() {
             if i > 0 { y += 10 }
-            let h = PastWeeksRenderer.draw(wk, origin: CGPoint(x: pad, y: y), width: cw, theme: t, ctx: ctx, out: ctx == nil ? nil : out)
+            let h = PastWeeksRenderer.draw(wk, origin: CGPoint(x: pad, y: y), width: cw, theme: t, ctx: ctx, out: out)
             cardRects.append((wk.provider, CGRect(x: pad, y: y, width: cw, height: h)))
             y += h
         }
@@ -629,45 +626,33 @@ final class CardsView: NSView, NSViewToolTipOwner {
             y += 12
             if let ctx { RecentRunsRenderer.drawSectionHeader(recent, x: pad, y: y, width: cw, theme: t, ctx: ctx) }
             y += RecentRunsRenderer.sectionHeaderHeight
-            y += RecentRunsRenderer.draw(recent, origin: CGPoint(x: pad, y: y), width: cw, theme: t, ctx: ctx, out: ctx == nil ? nil : out)
+            y += RecentRunsRenderer.draw(recent, origin: CGPoint(x: pad, y: y), width: cw, theme: t, ctx: ctx, out: out)
             y += 4
         }
         return y + 2
     }
 
     override func updateLayer() {
-        out = RenderOutput()
-        removeAllToolTips()
         let fadeAlpha = fade.map { 1 - min(1, Date().timeIntervalSince($0.start) / 0.15) }
-        CPUCanvas.update(self) { ctx in
-            ctx.saveGState()
-            ctx.translateBy(x: 0, y: -self.offset)
-            self.layout(ctx: ctx, width: self.bounds.width)
-            Hover.draw(self.out.regions, at: self.hoverPoint.map { CGPoint(x: $0.x, y: $0.y + self.offset) }, theme: self.theme, ctx: ctx)
-            ctx.restoreGState()
-            self.drawScrollCue(ctx)
-            self.drawThumb(ctx)
-            if let f = self.fade, let a = fadeAlpha {
-                ctx.saveGState()
-                ctx.setAlpha(a)
-                ctx.translateBy(x: f.rect.minX, y: f.rect.maxY)
-                ctx.scaleBy(x: 1, y: -1)
-                ctx.draw(f.image, in: CGRect(origin: .zero, size: f.rect.size))
-                ctx.restoreGState()
+        render { ctx in
+            ctx.withState {
+                ctx.translateBy(x: 0, y: -offset)
+                layout(ctx: ctx, width: bounds.width)
+                drawHover(ctx, dy: offset)
             }
+            drawScrollCue(ctx)
+            drawThumb(ctx)
+            if let f = fade, let a = fadeAlpha {
+                ctx.withState {
+                    ctx.setAlpha(a)
+                    ctx.translateBy(x: f.rect.minX, y: f.rect.maxY)
+                    ctx.scaleBy(x: 1, y: -1)
+                    ctx.draw(f.image, in: CGRect(origin: .zero, size: f.rect.size))
+                }
+            }
+            // Regions were recorded in content coordinates; move them into view coordinates.
+            out.regions = out.regions.map { var r = $0; r.rect = r.rect.offsetBy(dx: 0, dy: -offset); return r }
         }
-        // Regions were recorded in content coordinates; move them into view coordinates.
-        out.regions = out.regions.map { var r = $0; r.rect = r.rect.offsetBy(dx: 0, dy: -offset); return r }
-        for r in out.regions where r.tooltip != nil { addToolTip(r.rect, owner: self, userData: nil) }
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        needsDisplay = true
-    }
-
-    func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
-        out.regions.first { $0.rect.contains(point) && $0.tooltip != nil }?.tooltip ?? ""
     }
 
     // MARK: Mouse
@@ -706,18 +691,13 @@ final class CardsView: NSView, NSViewToolTipOwner {
         thumbAlpha = 1
         thumbTimer?.invalidate()
         let shown = Date()
-        let t = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                let fade = (Date().timeIntervalSince(shown) - 0.7) / 0.25
-                guard fade > 0 else { return }
-                self.thumbAlpha = CGFloat(max(0, 1 - fade))
-                self.needsDisplay = true
-                if fade >= 1 { self.thumbTimer?.invalidate(); self.thumbTimer = nil }
-            }
+        thumbTimer = repeating(every: 1.0 / 30) { [weak self] in
+            let fade = (Date().timeIntervalSince(shown) - 0.7) / 0.25
+            guard let self, fade > 0 else { return self != nil }
+            self.thumbAlpha = CGFloat(max(0, 1 - fade))
+            self.needsDisplay = true
+            return fade < 1
         }
-        RunLoop.main.add(t, forMode: .common)
-        thumbTimer = t
         needsDisplay = true
     }
 
@@ -750,15 +730,12 @@ final class CardsView: NSView, NSViewToolTipOwner {
         let w = 8 + 9 + 5 + label.width + 10, h: CGFloat = 21
         let r = CGRect(x: (centerX - w / 2).rounded(), y: bottom - h, width: w, height: h)
         let shape = rounded(r, h / 2)
-        ctx.withState {
-            ctx.setShadow(offset: CGSize(width: 0, height: -4), blur: 14, color: black(t.isDark ? 0.4 : 0.12).cgColor)
-            ctx.fill(shape, t.isDark ? rgb(0x2A2B30) : white(0.96))
-        }
+        ctx.fill(shape, t.isDark ? rgb(0x2A2B30) : white(0.96), shadow: black(t.isDark ? 0.4 : 0.12), blur: 14, dy: -4)
         ctx.innerStroke(shape, t.isDark ? white(0.12) : black(0.08), width: 0.5)
         let a = CGRect(x: r.minX + 8, y: r.midY - 4.5, width: 9, height: 9)
         let arrow = CGMutablePath()
-        arrow.move(to: CGPoint(x: a.midX, y: a.minY + 1)); arrow.addLine(to: CGPoint(x: a.midX, y: a.maxY - 1))
-        arrow.move(to: CGPoint(x: a.minX + 1.5, y: a.minY + 5)); arrow.addLine(to: CGPoint(x: a.midX, y: a.maxY - 1)); arrow.addLine(to: CGPoint(x: a.maxX - 1.5, y: a.minY + 5))
+        arrow.addPath(line(a.midX, a.minY + 1, a.midX, a.maxY - 1))
+        arrow.addPath(polyline([(a.minX + 1.5, a.minY + 5), (a.midX, a.maxY - 1), (a.maxX - 1.5, a.minY + 5)]))
         ctx.stroke(arrow, t.ink, width: 1.5, cap: .round, join: .round)
         label.draw(x: a.maxX + 5, capCenter: r.midY, in: ctx)
     }
@@ -766,120 +743,55 @@ final class CardsView: NSView, NSViewToolTipOwner {
     /// View point → content point.
     private func content(_ p: NSPoint) -> NSPoint { NSPoint(x: p.x, y: p.y + offset) }
 
-    // MARK: Hover
-
-    /// The pointer, in view coordinates, while it's over the cards.
-    private var hoverPoint: CGPoint?
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        for a in trackingAreas { removeTrackingArea(a) }
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
-    }
-
-    override func mouseMoved(with event: NSEvent) {
-        let p = convert(event.locationInWindow, from: nil)
-        if Hover.region(out.regions, at: p)?.rect != Hover.region(out.regions, at: hoverPoint)?.rect { needsDisplay = true }
-        hoverPoint = p
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        if Hover.region(out.regions, at: hoverPoint) != nil { needsDisplay = true }
-        hoverPoint = nil
-    }
-
-    private func barIndex(_ p: NSPoint, provider: Provider) -> Int? {
-        guard let l = chartLayouts[provider], l.barCount > 0, l.chartRect.insetBy(dx: 0, dy: -6).contains(p) else { return nil }
-        return min(max(Int((p.x - l.chartRect.minX) / l.barWidth), 0), l.barCount - 1)
-    }
+    // MARK: Clicks
 
     private func provider(at p: NSPoint) -> Provider? { cardRects.first { $0.1.contains(p) }?.0 }
 
+    /// The bar of `provider`'s chart under `p`, or the nearest one.
+    private func barIndex(_ p: NSPoint, in l: ActivityCardRenderer.Layout) -> Int {
+        min(max(Int((p.x - l.chartRect.minX) / l.barWidth), 0), l.barCount - 1)
+    }
+
     override func mouseDown(with event: NSEvent) {
-        let v = convert(event.locationInWindow, from: nil)
-        let p = content(v)
-        if let region = out.regions.last(where: { $0.rect.contains(v) && $0.action != .none }) {
-            switch region.action {
-            case .breakdownMenu: showBreakdownMenu(at: v); return
-            case .openWeek(let prov, let i):
-                historyWeek = (prov, i)
-                root?.rebuild(animated: false, toTop: true)
-                return
-            case .toggleRun(let id):
-                toggleRun(id)
-                return
-            case .openRun(let id):
-                detailRun = id
-                root?.rebuild(animated: false, toTop: true)
-                return
-            case .closeRun:
-                _ = root?.goBack()
-                return
-            case .toggleFinished:
-                showFinished.toggle()
-                root?.rebuild(animated: false)
-                return
-            case .toggleRow(let run, let row):
-                let key = RunsPresenter.rowKey(run: run, row: row)
-                if openRows.remove(key) == nil { openRows.insert(key) }
-                root?.rebuild(animated: false)
-                return
-            case .moreRecent:
-                allRecent.toggle()
-                root?.rebuild(animated: false)
-                return
-            case .runMenu(let id):
-                showRunMenu(id, at: NSPoint(x: region.rect.minX, y: region.rect.maxY + 2))
-                return
-            case .runButton(let id, let button):
-                guard let run = taskRun(id) else { return }
-                switch button {
-                case .openSession:
-                    root?.controller?.close()
-                    RunActions.openSession(run)
-                case .copyResume:
-                    RunActions.copyResumeCommand(run)
-                case .close:
-                    confirmClose(run)
-                }
-                return
-            case .connectAgents:
-                root?.controller?.openRunsSettings()
-                return
-            case .activityMode(let i):
-                model.settings.activityMode = ActivityMode(rawValue: i) ?? .all
-                root?.rebuild(animated: false)
-                return
-            case .clearSelection:
-                selection = nil
-                dragAnchor = nil
-                root?.rebuild(animated: false)
-                return
-            default: break
+        let v = point(event)
+        let region = actionRegion(at: v)
+        var toTop = false
+        switch region?.action {
+        case .breakdownMenu: return showBreakdownMenu(at: v)
+        case .runMenu(let id): return showRunMenu(id, at: NSPoint(x: region!.rect.minX, y: region!.rect.maxY + 2))
+        case .runButton(let id, let button): return perform(button, on: id)
+        case .closeRun: _ = root?.goBack(); return
+        case .connectAgents: root?.controller?.openRunsSettings(); return
+        case .openWeek(let prov, let i): (historyWeek, toTop) = ((prov, i), true)
+        case .openRun(let id): (detailRun, toTop) = (id, true)
+        case .toggleRun(let id): expandedRuns.formSymmetricDifference([id])
+        case .toggleRow(let run, let row): openRows.formSymmetricDifference([RunsPresenter.rowKey(run: run, row: row)])
+        case .toggleFinished: showFinished.toggle()
+        case .moreRecent: allRecent.toggle()
+        case .activityMode(let i): model.settings.activityMode = ActivityMode(rawValue: i) ?? .all
+        case .clearSelection: (selection, dragAnchor) = (nil, nil)
+        default:
+            // A press on a chart's bars: the whole span from there on a double click; otherwise grab the handle
+            // under it, or start a new selection.
+            let p = content(v)
+            guard tab == 1, let l = provider(at: p).flatMap({ chartLayouts[$0] }), l.barCount > 0, l.chartRect.insetBy(dx: 0, dy: -6).contains(p) else { return }
+            let i = barIndex(p, in: l), s = selection ?? 0..<l.barCount
+            if event.clickCount == 2 {
+                (selection, dragAnchor) = (i..<l.barCount, nil)
+            } else {
+                let anchor = s.count > 1 && i == s.lowerBound ? s.upperBound - 1 : s.count > 1 && i == s.upperBound - 1 ? s.lowerBound : i
+                (selection, dragAnchor) = (min(anchor, i)..<(max(anchor, i) + 1), anchor)
             }
         }
-        guard tab == 1, let prov = provider(at: p), let i = barIndex(p, provider: prov) else { return }
-        let n = chartLayouts[prov]?.barCount ?? 0
-        if event.clickCount == 2 {
-            selection = i..<n
-            dragAnchor = nil
-            root?.rebuild(animated: false)
-            return
-        }
-        // Grab an existing handle, or start a new selection.
-        if let s = selection ?? .some(0..<n), abs(i - s.lowerBound) <= 0 && s.count > 1 { dragAnchor = s.upperBound - 1 }
-        else if let s = selection ?? .some(0..<n), abs(i - (s.upperBound - 1)) <= 0 && s.count > 1 { dragAnchor = s.lowerBound }
-        else { dragAnchor = i }
-        selection = min(dragAnchor!, i)..<(max(dragAnchor!, i) + 1)
-        root?.rebuild(animated: false)
+        root?.rebuild(animated: false, toTop: toTop)
     }
 
     override func mouseDragged(with event: NSEvent) {
-        let p = content(convert(event.locationInWindow, from: nil))
+        let p = content(point(event))
         guard tab == 1, let anchor = dragAnchor else { return }
         let prov = provider(at: p) ?? chartLayouts.keys.sorted().first!
         guard let l = chartLayouts[prov], l.barCount > 0 else { return }
-        let i = min(max(Int((p.x - l.chartRect.minX) / l.barWidth), 0), l.barCount - 1)
+        let i = barIndex(p, in: l)
         let s = min(anchor, i)..<(max(anchor, i) + 1)
         if s != selection {
             selection = s
@@ -889,57 +801,33 @@ final class CardsView: NSView, NSViewToolTipOwner {
 
     override func mouseUp(with event: NSEvent) { dragAnchor = nil }
 
-    func toggleRun(_ id: String) {
-        if expandedRuns.remove(id) == nil { expandedRuns.insert(id) }
-        root?.rebuild(animated: false)
-    }
-
     // MARK: Run actions
 
     private func taskRun(_ id: String) -> TaskRun? { model.taskRuns.first { $0.id == id } }
 
+    /// What a run's buttons and its menu do. The run is looked up when it's picked: it may have gone since.
+    private func perform(_ button: HitRegion.RunButton, on id: String) {
+        guard let run = taskRun(id) else { return }
+        switch button {
+        case .openSession:
+            root?.controller?.close()
+            RunActions.openSession(run)
+        case .copyResume: RunActions.copyResumeCommand(run)
+        case .close: confirmClose(run)
+        }
+    }
+
     /// Open (or resume) the session, copy the resume command, hide, close: what the run allows.
     private func showRunMenu(_ id: String, at p: NSPoint) {
-        guard let run = taskRun(id) else { return }
-        let actions = RunsPresenter.actions(run)
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-        func add(_ title: String, _ action: Selector, enabled: Bool = true) {
-            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
-            item.target = self
-            item.representedObject = id
-            item.isEnabled = enabled
-            menu.addItem(item)
-        }
-        if actions.openSession || actions.copyResume {
-            add(actions.resume ? "Resume Session" : "Open Session", #selector(openSession(_:)), enabled: actions.openSession)
-            add("Copy Resume Command", #selector(copyResume(_:)), enabled: actions.copyResume)
-            menu.addItem(.separator())
-        }
-        add("Hide This Run", #selector(hideRun(_:)))
-        if actions.close { add("Close Run…", #selector(closeRun(_:))) }
-        menu.popUp(positioning: nil, at: p, in: self)
-    }
-
-    @objc private func openSession(_ sender: NSMenuItem) {
-        guard let run = (sender.representedObject as? String).flatMap(taskRun) else { return }
-        root?.controller?.close()
-        RunActions.openSession(run)
-    }
-
-    @objc private func copyResume(_ sender: NSMenuItem) {
-        guard let run = (sender.representedObject as? String).flatMap(taskRun) else { return }
-        RunActions.copyResumeCommand(run)
-    }
-
-    @objc private func hideRun(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String else { return }
-        RunActions.hide(id)
-    }
-
-    @objc private func closeRun(_ sender: NSMenuItem) {
-        guard let run = (sender.representedObject as? String).flatMap(taskRun) else { return }
-        confirmClose(run)
+        guard let actions = taskRun(id).map(RunsPresenter.actions) else { return }
+        let session = actions.openSession || actions.copyResume
+        NSMenu([
+            session ? MenuAction(actions.resume ? "Resume Session" : "Open Session", enabled: actions.openSession) { self.perform(.openSession, on: id) } : nil,
+            session ? MenuAction("Copy Resume Command", enabled: actions.copyResume) { self.perform(.copyResume, on: id) } : nil,
+            session ? .separator() : nil,
+            MenuAction("Hide This Run") { RunActions.hide(id) },
+            actions.close ? MenuAction("Close Run…") { self.perform(.close, on: id) } : nil,
+        ], autoenables: false).popUp(positioning: nil, at: p, in: self)
     }
 
     /// Asks first: closing cancels the run's open tasks. Neutral, not a failure. The popover
@@ -957,55 +845,26 @@ final class CardsView: NSView, NSViewToolTipOwner {
     }
 
     private func showBreakdownMenu(at p: NSPoint) {
-        let menu = NSMenu()
-        for kind in BreakdownKind.allCases {
-            let item = NSMenuItem(title: kind.title, action: #selector(pickBreakdown(_:)), keyEquivalent: "")
-            item.tag = kind.rawValue
-            item.target = self
-            item.state = kind == model.settings.breakdown ? .on : .off
-            menu.addItem(item)
-        }
-        menu.popUp(positioning: nil, at: p, in: self)
-    }
-
-    @objc private func pickBreakdown(_ sender: NSMenuItem) {
-        model.settings.breakdown = BreakdownKind(rawValue: sender.tag) ?? .model
-        root?.rebuild(animated: false)
+        NSMenu(BreakdownKind.allCases.map { kind in
+            MenuAction(kind.title, state: kind == model.settings.breakdown ? .on : .off) {
+                self.model.settings.breakdown = kind
+                self.root?.rebuild(animated: false)
+            }
+        }).popUp(positioning: nil, at: p, in: self)
     }
 
     // MARK: Share menu (right-click)
 
     override func menu(for event: NSEvent) -> NSMenu? {
-        let p = content(convert(event.locationInWindow, from: nil))
-        guard let prov = provider(at: p) else { return nil }
-        let menu = NSMenu()
-        for (title, sel) in [("Copy Card", #selector(copyCard(_:))), ("Copy Snapshot", #selector(copySnapshot(_:))), ("Copy as Text", #selector(copyText(_:)))] {
-            let item = NSMenuItem(title: title, action: sel, keyEquivalent: "")
-            item.target = self
-            item.representedObject = prov.rawValue
-            menu.addItem(item)
-        }
-        return menu
-    }
-
-    private func shares() -> [ShareModel] {
-        ShareFactory(model: model, selection: selection).shares()
-    }
-
-    @objc private func copyCard(_ sender: NSMenuItem) {
-        guard let p = (sender.representedObject as? String).flatMap(Provider.init(rawValue:)),
-              let share = shares().first(where: { $0.provider == p }), let rep = ShareCardRenderer.card(share) else { return }
-        Pasteboard.copy(image: rep)
-    }
-
-    @objc private func copySnapshot(_ sender: NSMenuItem) {
-        guard let rep = ShareCardRenderer.snapshot(shares()) else { return }
-        Pasteboard.copy(image: rep)
-    }
-
-    @objc private func copyText(_ sender: NSMenuItem) {
-        guard let p = (sender.representedObject as? String).flatMap(Provider.init(rawValue:)) else { return }
-        Pasteboard.copy(text: ShareBuilder.text(shares().filter { $0.provider == p }))
+        guard let prov = provider(at: content(point(event))) else { return nil }
+        let shares = { ShareFactory(model: self.model, selection: self.selection).shares() }
+        return NSMenu([
+            MenuAction("Copy Card") {
+                if let rep = shares().first(where: { $0.provider == prov }).flatMap(ShareCardRenderer.card) { Pasteboard.copy(image: rep) }
+            },
+            MenuAction("Copy Snapshot") { if let rep = ShareCardRenderer.snapshot(shares()) { Pasteboard.copy(image: rep) } },
+            MenuAction("Copy as Text") { Pasteboard.copy(text: ShareBuilder.text(shares().filter { $0.provider == prov })) },
+        ])
     }
 }
 

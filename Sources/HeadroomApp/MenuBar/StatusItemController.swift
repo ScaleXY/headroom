@@ -2,6 +2,36 @@ import AppKit
 import HeadroomKit
 import HeadroomSMC
 
+/// A menu item that runs a closure when it's picked, so a menu is built where its choices are handled. Without one
+/// it's a line of text, or the title of its `sub` menu.
+@MainActor
+final class MenuAction: NSMenuItem {
+    private let run: (@MainActor () -> Void)?
+
+    init(_ title: String, key: String = "", state: NSControl.StateValue = .off, enabled: Bool = true, tip: String? = nil, sub: NSMenu? = nil,
+         _ run: (@MainActor () -> Void)? = nil) {
+        self.run = run
+        super.init(title: title, action: run == nil ? nil : #selector(fire), keyEquivalent: key)
+        target = self
+        self.state = state
+        isEnabled = enabled
+        toolTip = tip
+        submenu = sub
+    }
+
+    required init(coder: NSCoder) { fatalError() }
+    @objc private func fire() { run?() }
+}
+
+extension NSMenu {
+    /// A menu of `items`, without the nil ones. `autoenables` false leaves each item as enabled as it says it is.
+    convenience init(_ items: [NSMenuItem?], autoenables: Bool = true) {
+        self.init()
+        autoenablesItems = autoenables
+        self.items = items.compactMap(\.self)
+    }
+}
+
 /// The single status item. Redraws only when its render key changes.
 @MainActor
 final class StatusItemController: NSObject {
@@ -13,12 +43,11 @@ final class StatusItemController: NSObject {
     private let updater: AppUpdater
     var openSettings: (() -> Void)?
     var openWelcome: (() -> Void)?
-    private var lastKey: [MenuBarProviderModel]?
-    private var lastFan: FanReadout?
-    private var lastRuns: RunsMenuBarModel?
-    private var lastBadge = false
-    private var lastAppearanceDark: Bool?
-    private var lastScale: CGFloat = 0
+    /// What the item last drew: it's redrawn only when one of these changes.
+    private struct Shown: Equatable {
+        var items: [MenuBarProviderModel], fan: FanReadout?, runs: RunsMenuBarModel?, badge: Bool, dark: Bool, scale: CGFloat
+    }
+    private var shown: Shown?
     private var appearanceObservation: NSKeyValueObservation?
 
     init(model: AppModel, popover: PopoverController, caffeinate: Caffeinate, fans: FanControl, updater: AppUpdater) {
@@ -53,13 +82,9 @@ final class StatusItemController: NSObject {
         let runs = settings.taskTracking && settings.showRunsInMenuBar ? RunsPresenter(now: now).menuBar(model.taskRuns) : nil
         // The same rule as the popover banner: putting it off there clears the dot too.
         let badge = UpdateBannerRenderer.shows(updater)
-        guard force || items != lastKey || fan != lastFan || runs != lastRuns || badge != lastBadge || dark != lastAppearanceDark || scale != lastScale else { return }
-        lastKey = items
-        lastFan = fan
-        lastRuns = runs
-        lastBadge = badge
-        lastAppearanceDark = dark
-        lastScale = scale
+        let next = Shown(items: items, fan: fan, runs: runs, badge: badge, dark: dark, scale: scale)
+        guard force || next != shown else { return }
+        shown = next
         let size = NSSize(width: StatusItemRenderer.width(items, fan: fan, runs: runs), height: StatusItemRenderer.height)
         // Touch the item only when something actually changed, and keep its width stable:
         // every relayout makes AppKit re-render the status button.
@@ -81,38 +106,34 @@ final class StatusItemController: NSObject {
     @objc private func clicked(_ sender: NSStatusBarButton) {
         if NSApp.currentEvent?.type == .rightMouseUp || NSApp.currentEvent?.modifierFlags.contains(.control) == true {
             showMenu()
-        } else if !popover.isShown, runNeedsYou() {
+        } else if !popover.isShown, case let asking = runsAsking(), !asking.isEmpty {
             // A run waiting on an answer: open where the question is, on its own page when it's the only one.
-            let asking = model.taskRuns.filter { $0.needsInput && !$0.hidden && !$0.abandoned && $0.isActive(now: Date()) }
             popover.show(relativeTo: sender, tab: PopoverRootView.runsTab, run: asking.count == 1 ? asking[0].id : nil)
         } else {
             popover.toggle(relativeTo: sender)
         }
     }
 
-    /// A live run is waiting on you and the Runs tab is there to show it.
-    private func runNeedsYou(now: Date = Date()) -> Bool {
-        model.settings.taskTracking && model.taskRuns.contains { $0.needsInput && !$0.hidden && !$0.abandoned && $0.isActive(now: now) }
+    /// The live runs waiting on you, while the Runs tab is there to show them.
+    private func runsAsking(now: Date = Date()) -> [TaskRun] {
+        model.settings.taskTracking ? model.taskRuns.filter { $0.needsInput && !$0.hidden && !$0.abandoned && $0.isActive(now: now) } : []
     }
 
     private func showMenu() {
         popover.close()
-        let menu = NSMenu()
-        if let item = updateItem() {
-            menu.addItem(item)
-            menu.addItem(.separator())
-        }
-        menu.addItem(withTitle: "Open Headroom", action: #selector(openPopover), keyEquivalent: "").target = self
-        menu.addItem(withTitle: "Refresh Now", action: #selector(refresh), keyEquivalent: "r").target = self
-        menu.addItem(.separator())
-        menu.addItem(keepAwakeItem())
-        if fans.hasFans { menu.addItem(fanControlItem()) }
-        menu.addItem(.separator())
-        menu.addItem(withTitle: "Settings…", action: #selector(settings), keyEquivalent: ",").target = self
-        menu.addItem(withTitle: "Welcome Tour…", action: #selector(welcome), keyEquivalent: "").target = self
-        menu.addItem(.separator())
-        menu.addItem(withTitle: "Quit Headroom", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        item.menu = menu
+        let update = updateItem()
+        item.menu = NSMenu([
+            update, update == nil ? nil : .separator(),
+            MenuAction("Open Headroom") { if let b = self.item.button { self.popover.show(relativeTo: b) } },
+            MenuAction("Refresh Now", key: "r") { self.model.refreshNow() },
+            .separator(),
+            keepAwakeItem(), fans.hasFans ? fanControlItem() : nil,
+            .separator(),
+            MenuAction("Settings…", key: ",") { self.openSettings?() },
+            MenuAction("Welcome Tour…") { self.openWelcome?() },
+            .separator(),
+            NSMenuItem(title: "Quit Headroom", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"),
+        ])
         item.button?.performClick(nil)
         item.menu = nil
     }
@@ -123,72 +144,43 @@ final class StatusItemController: NSObject {
     /// under it says what's happening once it's under way.
     private func updateItem() -> NSMenuItem? {
         guard let version = updater.state.version else { return nil }
-        let title: String = switch updater.state {
-        case .downloading(_, let p): "Downloading Headroom \(version)" + (p.map { " · \(Int(($0 * 100).rounded()))%" } ?? "…")
-        case .installing: "Installing Headroom \(version)…"
-        default: "Update to Headroom \(version) and Restart"
-        }
-        let item = NSMenuItem(title: title, action: #selector(installUpdate), keyEquivalent: "")
-        item.target = self
         switch updater.state {
-        case .available, .ready: break
-        default: item.action = nil
+        case .downloading(_, let p): return MenuAction("Downloading Headroom \(version)" + (p.map { " · \(Int(($0 * 100).rounded()))%" } ?? "…"))
+        case .installing: return MenuAction("Installing Headroom \(version)…")
+        default: return MenuAction("Update to Headroom \(version) and Restart") { self.updater.installAndRelaunch() }
         }
-        return item
     }
-
-    @objc private func installUpdate() { updater.installAndRelaunch() }
 
     // MARK: Keep awake
 
     private func keepAwakeItem() -> NSMenuItem {
-        let now = Date()
-        let item = NSMenuItem(title: "Keep Awake", action: nil, keyEquivalent: "")
-        item.state = caffeinate.isOn ? .on : .off
-        let sub = NSMenu()
-        sub.autoenablesItems = false
-        let toggle = NSMenuItem(title: caffeinate.isOn ? "Turn Off" : "Turn On · \(effective(model.settings.awakeDuration).title)", action: #selector(toggleAwake), keyEquivalent: "")
-        toggle.target = self
-        sub.addItem(toggle)
-        if caffeinate.isOn {
-            let status = caffeinate.until.map { "On until " + TimeFormat.shortDayTime($0, now: now, calendar: .current, locale: .current) }
-                ?? "On until you turn it off"
-            let line = NSMenuItem(title: status, action: nil, keyEquivalent: "")
-            line.isEnabled = false
-            sub.addItem(line)
-        }
-
-        sub.addItem(.separator())
-        sub.addItem(.sectionHeader(title: "Prevent"))
-        let modes = caffeinate.isOn ? caffeinate.modes : model.settings.awakeModes
-        for mode in AwakeMode.allCases {
-            let m = NSMenuItem(title: mode.title, action: #selector(toggleAwakeMode(_:)), keyEquivalent: "")
-            m.target = self
-            m.representedObject = mode.rawValue
-            m.state = modes.contains(mode) ? .on : .off
-            m.toolTip = "\(mode.help) (caffeinate \(mode.flag))"
-            // At least one assertion stays on.
-            m.isEnabled = !(modes == [mode])
-            sub.addItem(m)
-        }
-
-        sub.addItem(.separator())
-        sub.addItem(.sectionHeader(title: "For"))
+        let now = Date(), on = caffeinate.isOn
+        let modes = on ? caffeinate.modes : model.settings.awakeModes
         let reset = model.nextSessionReset(now: now)
-        for duration in AwakeDuration.allCases {
-            var title = duration.title
-            if duration == .sessionReset {
-                guard let reset else { continue }
-                title += " (\(TimeFormat.clock(reset, calendar: .current, locale: .current)))"
+        var items: [NSMenuItem?] = [
+            MenuAction(on ? "Turn Off" : "Turn On · \(effective(model.settings.awakeDuration).title)") {
+                if self.caffeinate.isOn { self.caffeinate.stop() } else { self.startAwake(self.model.settings.awakeDuration, modes: self.model.settings.awakeModes) }
+            },
+            on ? MenuAction(caffeinate.until.map { "On until " + TimeFormat.shortDayTime($0, now: now, calendar: .current, locale: .current) }
+                ?? "On until you turn it off", enabled: false) : nil,
+            .separator(), .sectionHeader(title: "Prevent"),
+        ]
+        items += AwakeMode.allCases.map { mode in
+            // At least one assertion stays on.
+            MenuAction(mode.title, state: modes.contains(mode) ? .on : .off, enabled: modes != [mode], tip: "\(mode.help) (caffeinate \(mode.flag))") {
+                self.toggleAwakeMode(mode)
             }
-            let d = NSMenuItem(title: title, action: #selector(pickAwakeDuration(_:)), keyEquivalent: "")
-            d.target = self
-            d.tag = duration.rawValue
-            d.state = caffeinate.isOn && duration == model.settings.awakeDuration ? .on : .off
-            sub.addItem(d)
         }
-        item.submenu = sub
-        return item
+        items += [.separator(), .sectionHeader(title: "For")]
+        items += AwakeDuration.allCases.map { duration in
+            // "Until the session resets" is only offered while one is running.
+            guard duration != .sessionReset || reset != nil else { return nil }
+            let until = duration == .sessionReset ? reset.map { " (\(TimeFormat.clock($0, calendar: .current, locale: .current)))" } : nil
+            return MenuAction(duration.title + (until ?? ""), state: on && duration == model.settings.awakeDuration ? .on : .off) {
+                self.startAwake(duration, modes: self.model.settings.awakeModes)
+            }
+        }
+        return MenuAction("Keep Awake", state: on ? .on : .off, sub: NSMenu(items, autoenables: false))
     }
 
     private func startAwake(_ duration: AwakeDuration, modes: Set<AwakeMode>) {
@@ -203,19 +195,8 @@ final class StatusItemController: NSObject {
         duration == .sessionReset && model.nextSessionReset() == nil ? .indefinitely : duration
     }
 
-    @objc private func toggleAwake() {
-        if caffeinate.isOn { caffeinate.stop() } else { startAwake(model.settings.awakeDuration, modes: model.settings.awakeModes) }
-    }
-
-    @objc private func pickAwakeDuration(_ sender: NSMenuItem) {
-        guard let duration = AwakeDuration(rawValue: sender.tag) else { return }
-        startAwake(duration, modes: model.settings.awakeModes)
-    }
-
-    @objc private func toggleAwakeMode(_ sender: NSMenuItem) {
-        guard let mode = (sender.representedObject as? String).flatMap(AwakeMode.init(rawValue:)) else { return }
-        var modes = model.settings.awakeModes
-        if modes.contains(mode) { modes.remove(mode) } else { modes.insert(mode) }
+    private func toggleAwakeMode(_ mode: AwakeMode) {
+        let modes = model.settings.awakeModes.symmetricDifference([mode])
         guard !modes.isEmpty else { return }
         model.settings.awakeModes = modes
         // Changing what's held while on restarts caffeinate with the same end time.
@@ -226,110 +207,42 @@ final class StatusItemController: NSObject {
 
     private func fanControlItem() -> NSMenuItem {
         let settings = model.settings
-        let item = NSMenuItem(title: "Fan Control", action: nil, keyEquivalent: "")
-        item.state = fans.state == .on ? .on : fans.isOn ? .mixed : .off
-        let sub = NSMenu()
-        sub.autoenablesItems = false
-        let toggle = NSMenuItem(title: fans.isOn ? "Turn Off" : "Turn On · \(settings.fanMinTemp)–\(settings.fanMaxTemp) °C",
-                                action: #selector(toggleFans), keyEquivalent: "")
-        toggle.target = self
-        sub.addItem(toggle)
-
-        switch fans.state {
-        case .needsApproval:
-            let allow = NSMenuItem(title: "Allow Headroom in Login Items…", action: #selector(openFanApproval), keyEquivalent: "")
-            allow.target = self
-            allow.toolTip = "Fan speeds need a small helper that runs as root. Turn on Headroom under Allow in the Background in System Settings → General → Login Items & Extensions."
-            sub.addItem(allow)
-        case .failed(let reason):
-            sub.addItem(disabled(reason))
-        case .off, .on:
-            break
-        }
         let reading = fans.reading()
-        var parts: [String] = []
-        if let t = reading.temperature { parts.append("\(settings.fanSensor.title) \(Int(t.rounded())) °C") }
-        if !reading.speeds.isEmpty { parts.append(reading.speeds.map { Int($0.rounded()).formatted() }.joined(separator: ", ") + " rpm") }
-        if !parts.isEmpty { sub.addItem(disabled(parts.joined(separator: " · "))) }
-
-        sub.addItem(.separator())
-        sub.addItem(fanSensorItem(settings.fanSensor))
-        sub.addItem(fanTempItem("Min Temperature", value: settings.fanMinTemp, choices: AppSettings.fanMinTempChoices,
-                                allowed: { $0 < settings.fanMaxTemp }, action: #selector(pickFanMin(_:)),
-                                help: "Fans run at their lowest speed here and speed up as it gets hotter. Below it, macOS runs them."))
-        sub.addItem(fanTempItem("Max Temperature", value: settings.fanMaxTemp, choices: AppSettings.fanMaxTempChoices,
-                                allowed: { $0 > settings.fanMinTemp }, action: #selector(pickFanMax(_:)),
-                                help: "Fans run at full speed from here."))
-        item.submenu = sub
-        return item
-    }
-
-    private func fanSensorItem(_ current: FanSensor) -> NSMenuItem {
-        let item = NSMenuItem(title: "Sensor: \(current.title)", action: nil, keyEquivalent: "")
-        item.toolTip = "The temperature the fan curve follows."
-        let sub = NSMenu()
-        sub.autoenablesItems = false
-        for sensor in FanSensor.allCases {
-            let s = NSMenuItem(title: sensor.title, action: #selector(pickFanSensor(_:)), keyEquivalent: "")
-            s.target = self
-            s.representedObject = sensor.rawValue
-            s.state = sensor == current ? .on : .off
-            s.toolTip = sensor.help
-            sub.addItem(s)
+        let readout = [reading.temperature.map { "\(settings.fanSensor.title) \(Int($0.rounded())) °C" },
+                       reading.speeds.isEmpty ? nil : reading.speeds.map { Int($0.rounded()).formatted() }.joined(separator: ", ") + " rpm"].compactMap(\.self)
+        let status: NSMenuItem? = switch fans.state {
+        case .needsApproval:
+            MenuAction("Allow Headroom in Login Items…", tip: "Fan speeds need a small helper that runs as root. Turn on Headroom under Allow in the Background in System Settings → General → Login Items & Extensions.") {
+                self.fans.openLoginItems()
+            }
+        case .failed(let reason): MenuAction(reason, enabled: false)
+        case .off, .on: nil
         }
-        item.submenu = sub
-        return item
-    }
-
-    private func fanTempItem(_ title: String, value: Int, choices: [Int], allowed: (Int) -> Bool, action: Selector, help: String) -> NSMenuItem {
-        let item = NSMenuItem(title: "\(title): \(value) °C", action: nil, keyEquivalent: "")
-        item.toolTip = help
-        let sub = NSMenu()
-        sub.autoenablesItems = false
-        for choice in choices {
-            let c = NSMenuItem(title: "\(choice) °C", action: action, keyEquivalent: "")
-            c.target = self
-            c.tag = choice
-            c.state = choice == value ? .on : .off
-            c.isEnabled = allowed(choice)
-            sub.addItem(c)
+        /// Picking any of the curve's settings restarts the fans on it, without asking for approval again.
+        func picked<T>(_ key: ReferenceWritableKeyPath<AppSettings, T>, _ value: T) {
+            model.settings[keyPath: key] = value
+            if fans.isOn { fans.start(interactive: false) }
         }
-        item.submenu = sub
-        return item
+        func temperature(_ title: String, _ key: ReferenceWritableKeyPath<AppSettings, Int>, choices: [Int], allowed: @escaping (Int) -> Bool, help: String) -> NSMenuItem {
+            let value = settings[keyPath: key]
+            return MenuAction("\(title): \(value) °C", tip: help, sub: NSMenu(choices.map { choice in
+                MenuAction("\(choice) °C", state: choice == value ? .on : .off, enabled: allowed(choice)) { if allowed(choice) { picked(key, choice) } }
+            }, autoenables: false))
+        }
+        return MenuAction("Fan Control", state: fans.state == .on ? .on : fans.isOn ? .mixed : .off, sub: NSMenu([
+            MenuAction(fans.isOn ? "Turn Off" : "Turn On · \(settings.fanMinTemp)–\(settings.fanMaxTemp) °C") {
+                if self.fans.isOn { self.fans.stop() } else { self.fans.start() }
+            },
+            status,
+            readout.isEmpty ? nil : MenuAction(readout.joined(separator: " · "), enabled: false),
+            .separator(),
+            MenuAction("Sensor: \(settings.fanSensor.title)", tip: "The temperature the fan curve follows.", sub: NSMenu(FanSensor.allCases.map { sensor in
+                MenuAction(sensor.title, state: sensor == settings.fanSensor ? .on : .off, tip: sensor.help) { picked(\.fanSensor, sensor) }
+            }, autoenables: false)),
+            temperature("Min Temperature", \.fanMinTemp, choices: AppSettings.fanMinTempChoices, allowed: { $0 < self.model.settings.fanMaxTemp },
+                        help: "Fans run at their lowest speed here and speed up as it gets hotter. Below it, macOS runs them."),
+            temperature("Max Temperature", \.fanMaxTemp, choices: AppSettings.fanMaxTempChoices, allowed: { $0 > self.model.settings.fanMinTemp },
+                        help: "Fans run at full speed from here."),
+        ], autoenables: false))
     }
-
-    private func disabled(_ title: String) -> NSMenuItem {
-        let line = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-        line.isEnabled = false
-        return line
-    }
-
-    @objc private func toggleFans() {
-        if fans.isOn { fans.stop() } else { fans.start() }
-    }
-
-    @objc private func openFanApproval() { fans.openLoginItems() }
-
-    @objc private func pickFanSensor(_ sender: NSMenuItem) {
-        guard let sensor = (sender.representedObject as? String).flatMap(FanSensor.init(rawValue:)) else { return }
-        model.settings.fanSensor = sensor
-        if fans.isOn { fans.start(interactive: false) }
-    }
-
-    @objc private func pickFanMin(_ sender: NSMenuItem) {
-        guard sender.tag < model.settings.fanMaxTemp else { return }
-        model.settings.fanMinTemp = sender.tag
-        if fans.isOn { fans.start(interactive: false) }
-    }
-
-    @objc private func pickFanMax(_ sender: NSMenuItem) {
-        guard sender.tag > model.settings.fanMinTemp else { return }
-        model.settings.fanMaxTemp = sender.tag
-        if fans.isOn { fans.start(interactive: false) }
-    }
-
-    @objc private func openPopover() { if let b = item.button { popover.show(relativeTo: b) } }
-    @objc private func refresh() { model.refreshNow() }
-    @objc private func settings() { openSettings?() }
-    @objc private func welcome() { openWelcome?() }
 }
