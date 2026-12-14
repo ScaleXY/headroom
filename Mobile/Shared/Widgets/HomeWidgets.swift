@@ -32,8 +32,8 @@ struct AccountsHomeWidget: Widget {
 private func home<Intent: FeedIntent>(_ kind: HeadroomWidgetKind, _ relevance: Relevance,
                                       _ intent: Intent.Type = SelectAccountIntent.self) -> some WidgetConfiguration {
     AppIntentConfiguration(kind: kind.kind, intent: intent, provider: FeedTimeline(relevance: relevance)) { HomeEntryView(kind: kind, entry: $0) }
-        .configurationDisplayName(kind.title)
-        .description(kind.summary)
+        .configurationDisplayName(kind.gallery.title)
+        .description(kind.gallery.summary)
         .supportedFamilies(kind.families)
         .contentMarginsDisabled()
         // The Mac has its own, fresher, desktop widgets.

@@ -28,7 +28,7 @@ private struct SiblingTile: View {
                 line.fullWidth()
             } else {
                 // Takes the tile's whole width itself: beside a Spacer it would be offered only half.
-                VStack(alignment: .leading, spacing: 2) {
+                Column(2) {
                     name
                     line
                 }
@@ -53,7 +53,7 @@ private struct SiblingTile: View {
     private var number: some View {
         HStack(alignment: .top, spacing: 0.5) {
             Text("\(tile.percentLeft)").font(.number(row ? 17 : 22, .bold)).tracking(-0.5)
-            Text("%").font(.system(size: row ? 9.5 : 10.5, weight: .bold)).opacity(0.85).padding(.top, row ? 2.5 : 3.5)
+            Text("%").font(.fixed(row ? 9.5 : 10.5, .bold)).opacity(0.85).padding(.top, row ? 2.5 : 3.5)
         }
         .foregroundStyle(tile.warning.map { Color(Reservoir.palette($0, dark: p.dark).text) } ?? (tile.quiet ? p.muted : p.ink))
         .fixedSize()
@@ -65,7 +65,7 @@ private struct SiblingTile: View {
                 Text(tile.name).lineLimit(1).fixedSize()
                 Text(tile.shortName).lineLimit(1)
             }
-            .font(.system(size: 12.5, weight: .semibold)).foregroundStyle(p.ink(tile.quiet ? 0.82 : 1))
+            .font(.fixed(12.5, .semibold)).foregroundStyle(p.ink(tile.quiet ? 0.82 : 1))
             if tile.inUse {
                 let tone = p.providerTone(provider)
                 Circle().fill(tone).square(6).shadow(color: tone.opacity(0.8), radius: 2.5)

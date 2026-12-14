@@ -19,7 +19,7 @@ struct RunsSection: View {
     @AppStorage(RunStyleKeys.list) private var style = RunsListStyle.ledger
 
     var body: some View {
-        let page = RunsPresenter(now: model.reader.now, calendar: .current, locale: .current).page(model.reader.runs)
+        let page = RunsPresenter(here: model.reader.now).page(model.reader.runs)
         Group {
             if !page.isEmpty {
                 RunsSectionContent(page: page, style: style, showFinished: $showFinished, setStyle: { s in withAnimation(.snappy) { style = s } },
@@ -46,20 +46,20 @@ public struct RunsSectionContent: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        Column(10) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text("Agent runs").set(.headline, p.ink).accessibilityAddTraits(.isHeader)
                 Spacer()
                 if let setStyle {
                     Menu {
                         Picker("List style", selection: Binding(get: { style }, set: { setStyle($0) })) {
-                            ForEach(RunsListStyle.allCases, id: \.self) { Text($0.title).tag($0) }
+                            ForEach(RunsListStyle.allCases, id: \.self) { Text($0.words.title).tag($0) }
                         }
                     } label: {
-                        Image(systemName: "list.bullet.below.rectangle").font(.footnote.semibold).foregroundStyle(p.muted)
+                        Icon("list.bullet.below.rectangle", .footnote.semibold, p.muted)
                             .frame(width: 32, height: 28).plate(8, p.chipFill)
                     }
-                    .accessibilityLabel("List style, \(style.title)")
+                    .accessibilityLabel("List style, \(style.words.title)")
                 }
             }
             .padding(.horizontal, 4)
@@ -77,8 +77,7 @@ private struct RunPageScreen: View {
     @Environment(\.palette) private var p
 
     var body: some View {
-        let presenter = RunsPresenter(now: model.reader.now, calendar: .current, locale: .current), listed = presenter.page(model.reader.runs)
-        let card = (listed.live + listed.recent).first { $0.id == id } ?? model.reader.runs.first { $0.id == id }.map { presenter.card($0) }
+        let card = RunsPresenter(here: model.reader.now).card(id, in: model.reader.runs)
         ScrollView {
             if let card {
                 RunPageView(card: card, style: style).padding(16).animation(.snappy, value: style)

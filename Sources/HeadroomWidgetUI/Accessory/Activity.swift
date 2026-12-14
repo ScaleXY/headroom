@@ -19,7 +19,7 @@ struct ActivityTitle: View {
     @Environment(\.palette) private var p
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        Column(0) {
             Text(title).line(14, .semibold, p.ink).privacySensitive()
             Text(subtitle).line(11, p.muted)
         }

@@ -15,7 +15,7 @@ struct AccountDetailView: View {
             // This account's entry in the widget feed (burn rates, charts).
             let provider = model.reader.feed.account(account.id)
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+                Column(16) {
                     PaceCardView(model: model, account: account, full: true)
                     if let setTracking = model.setTracking, let session = provider?.session, !session.isIdle {
                         let on = model.tracking.contains(account.id)
@@ -44,7 +44,7 @@ struct AccountDetailView: View {
     /// The Burn-o-meter: twin dials for the 5-hour session and the week.
     private func burn(_ provider: WidgetProvider) -> some View {
         let readings = [provider.session.map { BurnReading($0) }, provider.week.map { BurnReading($0, forecast: false) }].compactMap { $0 }
-        return VStack(alignment: .leading, spacing: 10) {
+        return Column(10) {
             Text("Burn-o-meter").set(.headline, p.ink)
             HStack(spacing: 12) {
                 Each(readings) { _, r in
@@ -74,14 +74,14 @@ struct PastWeeks: View {
     var body: some View {
         let weeks = accounts.map { ($0, model($0)) }.filter { !$0.1.collecting }
         if !weeks.isEmpty {
-            VStack(alignment: .leading, spacing: spacing) {
+            Column(spacing) {
                 HStack(alignment: .firstTextBaseline) {
                     Text("Past weeks").set(.headline, p.ink)
                     Spacer()
                     Text("used by each renewal").set(.caption.medium, p.muted)
                 }
                 .padding(.horizontal, 3)
-                Each(weeks) { _, week in PastWeeksCard(model: week.1, title: title(week.0)) }
+                Each(weeks) { _, week in card(week.1, title: title(week.0)) }
                 legend
             }
         }
@@ -98,8 +98,8 @@ struct PastWeeks: View {
     /// ‖ hit 5-hour limit · ✦ early reset · ran out (hours early) · projected.
     private var legend: some View {
         FlowRow(spacing: 12, lineSpacing: 6) {
-            key("hit 5-hour limit") { PauseMark(color: p.ink(0.5)) }
-            key("early reset") { Sparkle(size: 9) }
+            key("hit 5-hour limit") { pause(p.ink(0.5)) }
+            key("early reset") { sparkle(9) }
             key("ran out (hours early)") { RoundedRectangle(cornerRadius: 2).fill(p.rose).frame(width: 12, height: 6) }
             key("projected") { RoundedRectangle(cornerRadius: 1.8).stroke(p.ink(0.4), 0.8, dash: [2, 1.5]).frame(width: 12, height: 6) }
         }
@@ -114,27 +114,29 @@ struct PastWeeks: View {
             Text(text)
         }
     }
-}
 
-/// One account's renewal weeks (redesign §5): each a column of 8 meter cells, lit for the share
-/// used in the provider's tone; a week that ran out is rose with how early above it; this week is
-/// dimmer with a dashed outline, its projection outlined above it.
-private struct PastWeeksCard: View {
-    var model: PastWeeksModel, title: String
-    @Environment(\.palette) private var p
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+    /// One account's renewal weeks (redesign §5): each a column of 8 meter cells, lit for the share
+    /// used in the provider's tone; a week that ran out is rose with how early above it; this week is
+    /// dimmer with a dashed outline, its projection outlined above it.
+    private func card(_ model: PastWeeksModel, title: String) -> some View {
+        Column(12) {
             HStack(spacing: 8) {
-                BrandTile(model.provider, 20)
+                p.tile(model.provider, 20)
                 Text(title).line(14, .semibold, p.ink).layoutPriority(1)
                 Spacer(minLength: 6)
                 HStack(spacing: 5) { Each(model.chips) { _, c in chip(c.color, c.text) } }.fixedSize()
             }
             HStack(alignment: .bottom, spacing: 8) {
                 Each(model.weeks) { i, week in
-                    WeekCells(column: week, provider: model.provider)
-                    if let change = model.planChange, change.after == i { planDivider(change.pill) }
+                    column(week, model.provider)
+                    if let change = model.planChange, change.after == i {
+                        // The line between weeks where the plan changed, with the new plan's pill.
+                        LinearGradient([p.ink(0.4, 0.3), p.ink(0.04)]).frame(width: 1, height: 84)
+                            .overlay(alignment: .topLeading) {
+                                Text(change.pill.uppercased()).tracking(0.6).set(8.5, .bold, p.ink(0.6)).fixedSize().offset(x: 4)
+                            }
+                            .padding(.bottom, 15)
+                    }
                 }
             }
         }
@@ -151,72 +153,53 @@ private struct PastWeeksCard: View {
         case .muted: p.ink(0.4)
         }
         return HStack(spacing: 5) {
-            if dot == .spark { Sparkle(size: 7) } else { Circle().fill(color).square(5) }
+            if dot == .spark { sparkle(7) } else { Circle().fill(color).square(5) }
             Text(text).line(.caption2.semibold.digits, p.ink)
         }
-        .padding(.horizontal, 7).padding(.vertical, 4)
+        .inset(7, 4)
         .plate(Capsule(), p.chipFill)
     }
 
-    /// The line between weeks where the plan changed, with the new plan's pill.
-    private func planDivider(_ pill: String) -> some View {
-        LinearGradient([p.ink(0.4, 0.3), p.ink(0.04)]).frame(width: 1, height: 84)
-            .overlay(alignment: .topLeading) {
-                Text(pill.uppercased()).tracking(0.6).set(8.5, .bold, p.ink(0.6)).fixedSize().offset(x: 4)
-            }
-            .padding(.bottom, 15)
-    }
-}
-
-/// One week's column: the label above (NOW, or −31H when it ran out), the cells, the markers under it.
-private struct WeekCells: View {
-    var column: WeekColumn, provider: Provider
-    @Environment(\.palette) private var p
-
-    var body: some View {
-        let early = column.isCurrent ? nil : column.ranOutHoursEarly, ranOut = column.used >= 1 || column.ranOutHoursEarly != nil
-        let lit = ranOut ? 8 : cells(column.used), projected = max(lit, cells(column.projected ?? column.used))
-        let litColor = ranOut ? p.rose : p.providerTone(provider, column.isCurrent ? ProviderTone.pastWeekCurrent : ProviderTone.pastWeek)
-        VStack(spacing: 5) {
-            Text(column.isCurrent ? "NOW" : early.map { "−\($0)H" } ?? " ").tracking(0.5).set(9, .bold, early == nil ? p.muted : p.rose)
+    /// One week: the label above (NOW, or −31H when it ran out), the cells, the markers under them.
+    private func column(_ week: WeekColumn, _ provider: Provider) -> some View {
+        // Lit cells for a share used: rounded, at least one for any real use.
+        func cells(_ used: Double) -> Int { max(Int((used.unit * 8).rounded()), used >= 0.03 ? 1 : 0) }
+        let early = week.isCurrent ? nil : week.ranOutHoursEarly, ranOut = week.used >= 1 || week.ranOutHoursEarly != nil
+        let lit = ranOut ? 8 : cells(week.used), projected = max(lit, cells(week.projected ?? week.used))
+        let litColor = ranOut ? p.rose : p.providerTone(provider, week.isCurrent ? ProviderTone.pastWeekCurrent : ProviderTone.pastWeek)
+        return VStack(spacing: 5) {
+            Text(week.isCurrent ? "NOW" : early.map { "−\($0)H" } ?? " ").tracking(0.5).set(9, .bold, early == nil ? p.muted : p.rose)
             VStack(spacing: 2) {
                 ForEach((0..<8).reversed(), id: \.self) { c in
                     let cell = RoundedRectangle(cornerRadius: 2)
                     ZStack {
                         cell.fill(c < lit ? litColor : p.ink(0.06))
-                        if column.isCurrent, c < projected { cell.inset(by: 0.4).stroke(p.ink(c < lit ? 0.6 : 0.32), 0.8, dash: [2, 1.5]) }
+                        if week.isCurrent, c < projected { cell.inset(by: 0.4).stroke(p.ink(c < lit ? 0.6 : 0.32), 0.8, dash: [2, 1.5]) }
                     }
                     .frame(height: 6)
                 }
             }
             HStack(spacing: 2) {
-                if column.sessionHits > 0 {
-                    PauseMark(color: p.muted)
-                    if column.sessionHits > 1 { Text("\(column.sessionHits)").set(9, .semibold, p.muted) }
+                if week.sessionHits > 0 {
+                    pause(p.muted)
+                    if week.sessionHits > 1 { Text("\(week.sessionHits)").set(9, .semibold, p.muted) }
                 }
-                if column.earlyResets > 0 { Sparkle(size: 8) }
+                if week.earlyResets > 0 { sparkle(8) }
             }
             .frame(height: 10)
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(column.caption)
+        .accessibilityLabel(week.caption)
     }
 
-    /// Lit cells for a share used: rounded, at least one for any real use.
-    private func cells(_ used: Double) -> Int { max(Int((used.unit * 8).rounded()), used >= 0.03 ? 1 : 0) }
-}
-
-/// ‖: a week with sessions that hit the 5-hour limit.
-private struct PauseMark: View {
-    var color: Color
-    var body: some View {
+    /// ‖: a week with sessions that hit the 5-hour limit.
+    private func pause(_ color: Color) -> some View {
         HStack(spacing: 1.6) { ForEach(0..<2) { _ in RoundedRectangle(cornerRadius: 0.8).fill(color).frame(width: 2.4, height: 8) } }
     }
-}
 
-/// ✦: an early reset.
-private struct Sparkle: View {
-    var size: CGFloat
-    var body: some View { Image(systemName: "sparkle").font(.system(size: size, weight: .bold)).foregroundStyle(Color.spark) }
+    /// ✦: an early reset.
+    private func sparkle(_ size: CGFloat) -> some View {
+        Icon("sparkle", .fixed(size, .bold), Color.spark)
+    }
 }

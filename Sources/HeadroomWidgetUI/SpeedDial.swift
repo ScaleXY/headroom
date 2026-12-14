@@ -107,7 +107,7 @@ public struct SpeedDial: View {
                 .lineLimit(1).minimumScaleFactor(0.7)
                 .frame(width: d * 0.66)
                 // Below the arc's ends, so a caption may run nearly the dial's width.
-                if let caption { Caps(caption, max(6.5, d * 0.052)).minimumScaleFactor(0.8).frame(width: d * 0.92) }
+                if let caption { p.caps(caption, max(6.5, d * 0.052)).minimumScaleFactor(0.8).frame(width: d * 0.92) }
             }
             .position(x: f.center.x, y: f.center.y + d * (caption == nil ? 0.26 : 0.29))
         }

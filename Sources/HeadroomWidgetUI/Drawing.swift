@@ -7,6 +7,7 @@ extension Font {
     public static func number(_ size: CGFloat, _ weight: Font.Weight = .semibold) -> Font {
         .system(size: size, weight: weight).monospacedDigit()
     }
+    public static func fixed(_ size: CGFloat, _ weight: Font.Weight) -> Font { .system(size: size, weight: weight) }
     public var medium: Font { weight(.medium) }
     public var semibold: Font { weight(.semibold) }
     public var bold: Font { weight(.bold) }
@@ -15,14 +16,20 @@ extension Font {
 
 extension Text {
     /// Type in one color: a Dynamic Type style, or a fixed size (medium unless it says otherwise).
-    public func set(_ font: Font, _ color: Color) -> Text { self.font(font).foregroundStyle(color) }
-    public func set(_ size: CGFloat, _ color: Color) -> Text { set(size, .medium, color) }
-    public func set(_ size: CGFloat, _ weight: Font.Weight, _ color: Color) -> Text { set(.system(size: size, weight: weight), color) }
+    public func set(_ font: Font, _ color: some ShapeStyle) -> Text { self.font(font).foregroundStyle(color) }
+    public func set(_ size: CGFloat, _ color: some ShapeStyle) -> Text { set(size, .medium, color) }
+    public func set(_ size: CGFloat, _ weight: Font.Weight, _ color: some ShapeStyle) -> Text { set(.fixed(size, weight), color) }
 
     /// The same, kept to one line.
-    public func line(_ font: Font, _ color: Color) -> some View { set(font, color).lineLimit(1) }
-    public func line(_ size: CGFloat, _ color: Color) -> some View { set(size, color).lineLimit(1) }
-    public func line(_ size: CGFloat, _ weight: Font.Weight, _ color: Color) -> some View { set(size, weight, color).lineLimit(1) }
+    public func line(_ font: Font, _ color: some ShapeStyle) -> some View { set(font, color).lineLimit(1) }
+    public func line(_ size: CGFloat, _ color: some ShapeStyle) -> some View { set(size, color).lineLimit(1) }
+    public func line(_ size: CGFloat, _ weight: Font.Weight, _ color: some ShapeStyle) -> some View { set(size, weight, color).lineLimit(1) }
+}
+
+/// An SF Symbol in one size and color.
+@MainActor
+public func Icon(_ name: String, _ font: Font, _ color: some ShapeStyle) -> some View {
+    Image(systemName: name).font(font).foregroundStyle(color)
 }
 
 extension View {
@@ -36,6 +43,8 @@ extension View {
         plate(.rect(cornerRadius: radius), fill, edge: edge, width: width)
     }
 
+    /// Padding to each side, and above and below.
+    public func inset(_ x: CGFloat, _ y: CGFloat) -> some View { padding(.horizontal, x).padding(.vertical, y) }
     public func square(_ side: CGFloat) -> some View { frame(width: side, height: side) }
     public func fullWidth(_ alignment: Alignment = .leading) -> some View { frame(maxWidth: .infinity, alignment: alignment) }
     /// Takes the height its lines need rather than cutting them.
@@ -46,6 +55,12 @@ extension LinearGradient {
     public init(_ colors: [Color], from start: UnitPoint = .top, to end: UnitPoint = .bottom) {
         self.init(colors: colors, startPoint: start, endPoint: end)
     }
+}
+
+/// Lines one under the other, flush left.
+@MainActor
+public func Column(_ spacing: CGFloat? = nil, @ViewBuilder _ lines: () -> some View) -> some View {
+    VStack(alignment: .leading, spacing: spacing, content: lines)
 }
 
 /// Rows for values with no identity of their own, by position.

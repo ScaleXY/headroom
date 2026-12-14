@@ -84,25 +84,25 @@ public struct SessionActivityView: View {
         case .watch:
             HStack(spacing: 8) {
                 ZStack {
-                    Ring(state.left, tone, width: 4)
+                    p.ring(state.left, tone, width: 4)
                     provider.mark.fill(p.providerTone(provider)).square(12)
                 }
                 .square(36)
-                VStack(alignment: .leading, spacing: 0) {
+                Column(0) {
                     Countdown(now: now, to: state.resetsAt).font(.number(17))
-                    Text("\(state.left.percent) left · 5H").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                    Text("\(state.left.percent) left · 5H").set(11, .medium, .secondary)
                 }
             }
         case .leading:
             HStack(spacing: 6) {
-                Ring(state.left, tone, width: 3).square(28)
+                p.ring(state.left, tone, width: 3).square(28)
                 Text(state.left.percent).font(.number(17))
             }
-        case .center: Text(label).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+        case .center: Text(label).font(.fixed(13, .semibold)).lineLimit(1)
         case .trailing: Countdown(now: now, to: state.resetsAt).font(.number(17)).frame(maxWidth: 90, alignment: .trailing)
         case .bottom:
-            VStack(alignment: .leading, spacing: 6) {
-                CellMeter(state.state, cells: PacingEngine.cells(remaining: state.left), height: 9)
+            Column(6) {
+                p.meter(state.state, cells: PacingEngine.cells(remaining: state.left), height: 9)
                 HStack {
                     Text(state.forecast(copy)).line(12, p.muted)
                     Spacer()
@@ -112,7 +112,7 @@ public struct SessionActivityView: View {
         case .compactLeading: provider.mark.fill(warns ? tone.text : p.providerTone(provider)).square(16)
         case .compactTrailing:
             Countdown(now: now, to: state.resetsAt).font(.number(14)).foregroundStyle(warns ? tone.text : .white).frame(maxWidth: 64)
-        case .minimal: Ring(state.left, tone, width: 2.5)
+        case .minimal: p.ring(state.left, tone, width: 2.5)
         }
     }
 
@@ -123,9 +123,9 @@ public struct SessionActivityView: View {
 
     private var lockScreen: some View {
         let back = state.resetsAt <= now, left = back ? 1 : state.left
-        return VStack(alignment: .leading, spacing: 10) {
+        return Column(10) {
             HStack(spacing: 8) {
-                BrandTile(provider, 22)
+                p.tile(provider, 22)
                 ActivityTitle(title: label, subtitle: "5-hour session")
                 Spacer()
                 VStack(alignment: .trailing, spacing: 0) {
@@ -135,11 +135,11 @@ public struct SessionActivityView: View {
                         Countdown(now: now, to: state.resetsAt).font(.number(24)).foregroundStyle(warns ? tone.text : p.ink)
                             .multilineTextAlignment(.trailing).frame(maxWidth: 120, alignment: .trailing)
                     }
-                    Caps(back ? "ready" : "to reset")
+                    p.caps(back ? "ready" : "to reset")
                 }
             }
             HStack(spacing: 10) {
-                CellMeter(back ? .plenty : state.state, cells: PacingEngine.cells(remaining: left), height: 11)
+                p.meter(back ? .plenty : state.state, cells: PacingEngine.cells(remaining: left), height: 11)
                 Text(left.percent).set(.number(15), p.ink).frame(width: 44, alignment: .trailing)
             }
             HStack(spacing: 6) {

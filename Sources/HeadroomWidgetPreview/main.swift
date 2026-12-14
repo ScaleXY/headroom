@@ -43,14 +43,13 @@ extension View {
     /// On a wallpaper-ish backdrop, so a widget's edge reads as it would on a desktop. ImageRenderer
     /// can't tick a timer or draw a live `widgetAccentable` view, so both hold still.
     func staged(_ dark: Bool = true, padding: CGFloat = 28, still: Bool = true) -> some View {
-        let colors = dark ? [Color(red: 0.10, green: 0.13, blue: 0.31), Color(red: 0.23, green: 0.16, blue: 0.36), Color(red: 0.06, green: 0.18, blue: 0.27)]
-                          : [Color(red: 0.84, green: 0.89, blue: 0.97), Color(red: 0.96, green: 0.89, blue: 0.93), Color(red: 0.85, green: 0.93, blue: 0.91)]
+        let colors = dark ? LockScreenPreview.wallpaper : [rgb(0.84, 0.89, 0.97), rgb(0.96, 0.89, 0.93), rgb(0.85, 0.93, 0.91)]
         return self.padding(padding).background { LinearGradient(colors, from: .topLeading, to: .bottomTrailing) }.environment(\.staticTimers, still)
     }
 
     /// On the phone's page, as wide as an iPhone's screen.
     func page(_ dark: Bool, width: CGFloat, padding: CGFloat) -> some View {
-        frame(width: width).padding(padding).background(dark ? Color(red: 0.08, green: 0.086, blue: 0.10) : Color(red: 0.95, green: 0.95, blue: 0.96))
+        frame(width: width).padding(padding).background(Palette(dark ? .dark : .light).pageBackground)
     }
 
     /// A 45 mm watch's screen.
@@ -83,7 +82,7 @@ struct Tile: View {
 /// Rows of widgets.
 @MainActor
 func sheet(_ rows: [[(HeadroomWidgetKind, WidgetFamily)]], _ feed: WidgetFeed?) -> some View {
-    VStack(alignment: .leading, spacing: 28) {
+    Column(28) {
         Each(rows) { _, row in
             HStack(alignment: .top, spacing: 28) { Each(row) { _, tile in Tile(kind: tile.0, family: tile.1, feed: feed) } }
         }
@@ -93,7 +92,7 @@ func sheet(_ rows: [[(HeadroomWidgetKind, WidgetFamily)]], _ feed: WidgetFeed?) 
 /// A Live Activity in each presentation: the Lock Screen for every one of `activities`, the rest for the first.
 @MainActor
 func activitySheet<A: View>(_ lockScreens: Int, @ViewBuilder _ view: @escaping (ActivityPlace, Int) -> A) -> some View {
-    VStack(alignment: .leading, spacing: 20) {
+    Column(20) {
         ForEach(0..<lockScreens, id: \.self) { view(.lockScreen, $0).frame(width: 360).plate(22, .black.opacity(0.5)) }
         if lockScreens > 0 {
             HStack(spacing: 40) {
@@ -127,10 +126,10 @@ func renderScenarios() {
         // Complications: every kind and shape, in full color and tinted, on dark and light faces.
         for dark in [true, false] {
             for tint in [AccessoryTint.color, .mono] {
-                let sheet = VStack(alignment: .leading, spacing: 18) {
+                let sheet = Column(18) {
                     ForEach(ComplicationKind.allCases, id: \.self) { kind in
                         HStack(alignment: .center, spacing: 18) {
-                            Text(kind.title).font(.system(size: 11, weight: .semibold)).frame(width: 96, alignment: .leading)
+                            Text(kind.gallery.title).font(.fixed(11, .semibold)).frame(width: 96, alignment: .leading)
                             ForEach(kind.shapes.filter { $0 != .corner }, id: \.self) { complication(kind, $0, feed, second: second) }
                         }
                     }

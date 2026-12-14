@@ -1,5 +1,6 @@
 import HeadroomKit
 import HeadroomSync
+import HeadroomWidgetUI
 import SwiftUI
 
 /// The canonical privacy promise (the README's wording).
@@ -29,8 +30,8 @@ struct MobileSettingsView: View {
                 Toggle("When a run stops with work left", isOn: $prefs.notifyRunStopped)
                 Toggle("When a run finishes", isOn: $prefs.notifyRunFinished)
             }
-            section("Runs layout", "\(listStyle.detail) \(pageStyle.detail) Lanes needs the Mac to share task names; a finished run always reads as a briefing.") {
-                Picker("List", selection: $listStyle) { ForEach(RunsListStyle.allCases, id: \.self) { Text($0.title).tag($0) } }
+            section("Runs layout", "\(listStyle.words.detail) \(pageStyle.detail) Lanes needs the Mac to share task names; a finished run always reads as a briefing.") {
+                Picker("List", selection: $listStyle) { ForEach(RunsListStyle.allCases, id: \.self) { Text($0.words.title).tag($0) } }
                 Picker("Run page", selection: $pageStyle) { ForEach(RunPageStyle.allCases, id: \.self) { Text($0.title).tag($0) } }
             }
             if model.setTracking != nil {
@@ -43,9 +44,9 @@ struct MobileSettingsView: View {
                 Section("Accounts") {
                     ForEach(model.reader.accounts) { a in
                         Toggle(isOn: prefs.hides(a.id, inverted: true)) {
-                            VStack(alignment: .leading) {
+                            Column {
                                 Text(a.label)
-                                Text(a.provider.displayName + (a.isActive ? "" : " · not signed in on any Mac")).font(.caption).foregroundStyle(.secondary)
+                                Text(a.provider.displayName + (a.isActive ? "" : " · not signed in on any Mac")).set(.caption, .secondary)
                             }
                         }
                     }
@@ -57,9 +58,9 @@ struct MobileSettingsView: View {
                 LabeledContent("iCloud", value: iCloudText)
             }
             Section("Privacy") {
-                VStack(alignment: .leading, spacing: 6) {
+                Column(6) {
                     Text(PrivacyPromise.headline).font(.subheadline.semibold)
-                    Text(PrivacyPromise.body).font(.footnote).foregroundStyle(.secondary)
+                    Text(PrivacyPromise.body).set(.footnote, .secondary)
                 }
                 .padding(.vertical, 4)
             }

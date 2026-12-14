@@ -13,12 +13,13 @@ public struct RunPageView: View {
     var card: RunCardModel, style: RunPageStyle
     @Environment(\.palette) private var p
     @ScaledMetric(relativeTo: .largeTitle) private var heroSize: CGFloat = 44
+    @ScaledMetric(relativeTo: .footnote) private var indent: CGFloat = 16
 
     public init(card: RunCardModel, style: RunPageStyle) { self.card = card; self.style = style }
 
     public var body: some View {
         let c = card, page = c.page, limit = page?.limit
-        VStack(alignment: .leading, spacing: 14) {
+        Column(14) {
             header
             if c.live {
                 if let q = c.question { question(q) } else if let status = page?.status { statusLine(status) }
@@ -37,16 +38,16 @@ public struct RunPageView: View {
                         Text(warning).font(.caption.medium).wraps()
                     }
                     .foregroundStyle(p.amber)
-                    .padding(.horizontal, 10).padding(.vertical, 7)
+                    .inset(10, 7)
                     .fullWidth()
                     .plate(9, p.amber.opacity(p.dark ? 0.10 : 0.09), edge: p.amber.opacity(0.28))
                 }
             } else {
-                VStack(alignment: .leading, spacing: 8) {
+                Column(8) {
                     if let status = page?.status { statusLine(status) }
                     if let facts = page?.facts, !facts.isEmpty { factsLine(facts) }
                 }
-                if let time = c.receipt?.time, time.total > 0 { RunTimeSplitView(time: time) }
+                if let time = c.receipt?.time, time.total > 0 { timeSplit(time) }
                 if let secondary = c.verdict?.secondary { Text(secondary).set(.footnote, p.muted).wraps() }
             }
             if let page { tasks(page) }
@@ -59,7 +60,7 @@ public struct RunPageView: View {
     private var header: some View {
         HStack(alignment: .top, spacing: 11) {
             RunTile(card: card, size: 30)
-            VStack(alignment: .leading, spacing: 2) {
+            Column(2) {
                 Text(card.title).set(.headline, p.ink).lineLimit(3).wraps()
                 Text(card.subtitle).set(.caption, p.muted).lineLimit(2)
             }
@@ -77,7 +78,7 @@ public struct RunPageView: View {
                 if card.live {
                     Circle().fill(tone).square(7).shadow(color: card.settled ? .clear : tone, radius: 4)
                 } else {
-                    RunMarkView(RunMark(card.glyph), tone, size: 11)
+                    RunMark(card.glyph).drawn(tone, 11)
                 }
             }
             .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
@@ -91,9 +92,9 @@ public struct RunPageView: View {
     /// doesn't share the wording.
     private func question(_ q: RunQuestionModel) -> some View {
         let named = !q.asker.isEmpty
-        return VStack(alignment: .leading, spacing: 8) {
+        return Column(8) {
             HStack(spacing: 8) {
-                Image(systemName: named ? "exclamationmark" : "laptopcomputer").font(.caption.weight(.heavy)).foregroundStyle(p.rose)
+                Icon(named ? "exclamationmark" : "laptopcomputer", .caption.weight(.heavy), p.rose)
                     .square(22).plate(6.5, p.rose.opacity(0.18))
                 Text(named ? q.asker : RunWords.needsInput).line(.subheadline.semibold, p.rose)
             }
@@ -114,7 +115,7 @@ public struct RunPageView: View {
     /// The percent with its unit raised and its label under; the facts beside it as a label · value grid.
     private func briefing(_ hero: RunHeroModel, facts: [RunFactModel]) -> some View {
         HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
+            Column(4) {
                 figure(hero, heroSize, unit: heroSize * 0.42, tracking: -1.5, spacing: 2).contentTransition(.numericText())
                 Text(counts(hero)).set(.footnote.digits, p.muted).lineLimit(2)
             }
@@ -156,7 +157,7 @@ public struct RunPageView: View {
 
     /// "Pauses 10:30 AM at the 5-hour limit · resumes 11:20 AM", with the forecast's reasoning under it.
     private func limitLine(_ limit: RunLimitModel) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        Column(4) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: "pause.fill").font(.caption2.bold)
                 (Text("Pauses \(limit.pause)").font(.footnote.semibold.digits) + Text(" at the 5-hour limit").font(.footnote)
@@ -165,7 +166,7 @@ public struct RunPageView: View {
             .foregroundStyle(p.amber)
             if let note = limit.note { Text(note + ".").set(.caption, p.muted).wraps().padding(.leading, 18) }
         }
-        .padding(.horizontal, 11).padding(.vertical, 8)
+        .inset(11, 8)
         .fullWidth()
         .plate(11, p.amber.opacity(p.dark ? 0.09 : 0.08), edge: p.amber.opacity(p.dark ? 0.3 : 0.34))
         .accessibilityElement(children: .combine)
@@ -200,9 +201,9 @@ public struct RunPageView: View {
         // A run synced without names has no rows to group: its counts line stands in.
         let counts = page.groups.isEmpty ? card.rows.filter { $0.kind == .counts } : []
         if !page.groups.isEmpty || page.doneCount > 0 || !counts.isEmpty {
-            VStack(alignment: .leading, spacing: 0) {
+            Column(0) {
                 HStack(alignment: .firstTextBaseline) {
-                    Caps(page.groups.contains { $0.id != "~done" } ? "\(page.groupsTitle) · \(page.openCount)" : card.rowsTitle, 10)
+                    p.caps(page.groups.contains { $0.id != "~done" } ? "\(page.groupsTitle) · \(page.openCount)" : card.rowsTitle, 10)
                     Spacer()
                     if page.doneCount > 0 { Text("\(page.doneCount) done").set(.caption.semibold.digits, p.muted) }
                 }
@@ -211,38 +212,29 @@ public struct RunPageView: View {
                     if let title = g.title {
                         Text(title).line(.caption.semibold, g.id == "~done" ? p.muted : p.muted2).padding(.top, 8).padding(.bottom, 1)
                     }
-                    ForEach(g.rows) { RunRowView(row: $0) }
+                    ForEach(g.rows) { row($0) }
                 }
-                ForEach(counts) { RunRowView(row: $0) }
+                ForEach(counts) { row($0) }
                 if page.moreOpen > 0 { Text("and \(page.moreOpen) more").set(.footnote, p.muted).padding(.leading, 17).padding(.top, 4) }
             }
         }
     }
-}
-
-/// One row under a card: a task, or a summary line ("and 3 more", "4 finished", the counts).
-private struct RunRowView: View {
-    var row: RunRowModel
-    @Environment(\.palette) private var p
-    @ScaledMetric(relativeTo: .footnote) private var indent: CGFloat = 16
-
-    var body: some View {
+    /// One row under a card: a task, or a summary line ("and 3 more", "4 finished", the counts).
+    private func row(_ row: RunRowModel) -> some View {
         let summary = row.kind != .task
-        HStack(alignment: .firstTextBaseline, spacing: 7) {
-            RunMarkView(RunMark(row.glyph), summary ? p.muted2 : row.glyph == .done ? p.muted : p.run(RunHue(row.tone, glyph: row.glyph)))
+        return HStack(alignment: .firstTextBaseline, spacing: 7) {
+            RunMark(row.glyph).drawn(summary ? p.muted2 : row.glyph == .done ? p.muted : p.run(row.hue))
                 .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
-            VStack(alignment: .leading, spacing: 1) {
+            Column(1) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(row.title).set(summary ? .footnote : .footnote.semibold, summary || row.quiet ? p.muted : p.ink).lineLimit(summary ? 2 : 1)
                     if let marker = row.marker {
                         let critical = marker == "critical"
                         Text(marker.uppercased()).tracking(0.5).set(8, .bold, critical ? p.ink(0.8) : p.muted)
-                            .padding(.horizontal, 5).padding(.vertical, 2)
-                            .plate(4, (critical ? p.ink : p.muted).opacity(0.12))
-                            .fixedSize()
+                            .inset(5, 2).plate(4, (critical ? p.ink : p.muted).opacity(0.12)).fixedSize()
                     }
                 }
-                if let detail = row.detail { Text(detail).set(.caption, p.run(RunHue(row.detailTone, glyph: row.glyph))).lineLimit(2) }
+                if let detail = row.detail { Text(detail).set(.caption, p.run(row.hue(row.detailTone))).lineLimit(2) }
             }
             Spacer(minLength: 6)
             if let steps = row.steps { Text(steps).set(.caption.semibold.digits, p.ink(row.quiet ? 0.45 : 0.7)).fixedSize() }
@@ -250,17 +242,12 @@ private struct RunRowView: View {
         .padding(.leading, CGFloat(row.depth) * indent)
         .padding(.vertical, 5)
     }
-}
 
-/// Where a run's time went: working, waiting on you, waiting on a limit, idle.
-private struct RunTimeSplitView: View {
-    var time: TaskTimeSplit
-    @Environment(\.palette) private var p
-
-    var body: some View {
+    /// Where a finished run's time went: working, waiting on you, waiting on a limit, idle.
+    private func timeSplit(_ time: TaskTimeSplit) -> some View {
         let parts = [("working", time.working, p.ink(0.72)), ("waiting on you", time.waitingInput, p.rose), ("on a limit", time.waitingLimit, p.amber),
                      ("idle", time.idle, p.muted2)].filter { $0.1 >= 30 }
-        VStack(alignment: .leading, spacing: 6) {
+        return Column(6) {
             GeometryReader { g in
                 HStack(spacing: 2) {
                     Each(parts) { _, part in
@@ -299,10 +286,10 @@ private struct RunLanesChart: View {
     private let laneHeight: CGFloat = 38, headerHeight: CGFloat = 20, gap: CGFloat = 6, trackHeight: CGFloat = 6
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        Column(8) {
             ZStack(alignment: .topLeading) {
                 backdrop
-                VStack(alignment: .leading, spacing: 0) {
+                Column(0) {
                     Canvas(renderer: ticks).frame(height: headerHeight)
                     Color.clear.frame(height: gap)
                     ForEach(lanes.lanes) { lane($0).frame(height: laneHeight) }
@@ -371,12 +358,12 @@ private struct RunLanesChart: View {
         let status = switch lane.statusTone {
         case .neutral: p.ink(0.72)
         case .quiet: p.muted2
-        default: p.run(RunHue(lane.statusTone, glyph: lane.glyph))
+        default: p.run(lane.hue(lane.statusTone))
         }
-        return VStack(alignment: .leading, spacing: 7) {
+        return Column(7) {
             HStack(spacing: 6) {
                 plated {
-                    RunMarkView(RunMark(lane.glyph), lane.isFinished && lane.glyph == .done ? p.muted : p.run(RunHue(lane.tone, glyph: lane.glyph))).frame(width: 11)
+                    RunMark(lane.glyph).drawn(lane.isFinished && lane.glyph == .done ? p.muted : p.run(lane.hue)).frame(width: 11)
                     Text(lane.title).line(lane.isFinished ? .caption.medium : .caption.semibold, lane.isFinished || lane.glyph == .planned ? p.muted : p.ink)
                     if lane.mustHave { Diamond().fill(p.ink(0.8)).frame(width: 6, height: 8) }
                     if let meta = lane.meta { Text(meta).line(.caption2.digits, p.muted2).fixedSize() }
@@ -392,7 +379,7 @@ private struct RunLanesChart: View {
 
     /// A lane's label on a plate of the card's colour, so the lines under the chart step around it.
     private func plated(@ViewBuilder _ label: () -> some View) -> some View {
-        HStack(spacing: 6) { label() }.padding(.horizontal, 3).padding(.vertical, 1).plate(4, p.cardSolid).padding(.horizontal, -3).padding(.vertical, -1)
+        HStack(spacing: 6) { label() }.inset(3, 1).plate(4, p.cardSolid).padding(.horizontal, -3).padding(.vertical, -1)
     }
 
     /// The lane's track and bars, with now drawn again over them.
@@ -444,7 +431,7 @@ private struct RunLanesChart: View {
         FlowRow(spacing: 14, lineSpacing: 4) {
             if let limit = page.limit {
                 HStack(spacing: 5) {
-                    Image(systemName: "pause.fill").font(.system(size: 9, weight: .bold))
+                    Image(systemName: "pause.fill").font(.fixed(9, .bold))
                     Text("Pauses \(limit.pause)–\(limit.resume) at the 5-hour limit").font(.caption.semibold.digits)
                 }
                 .foregroundStyle(p.amber)

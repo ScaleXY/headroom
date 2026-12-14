@@ -6,7 +6,7 @@ import SwiftUI
 
 extension Palette {
     /// Behind the cards: the Mac Settings window's backdrop.
-    var pageBackground: Color { dark ? Color(red: 0.08, green: 0.086, blue: 0.10) : Color(red: 0.95, green: 0.95, blue: 0.96) }
+    public var pageBackground: Color { dark ? rgb(0.08, 0.086, 0.10) : rgb(0.95, 0.95, 0.96) }
     /// The empty part of a thin bar.
     var barTrack: Color { wash(0.06, 0.05) }
 }
@@ -34,7 +34,7 @@ private struct SignatureCard: ViewModifier {
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: 20)
         content
-            .background { shape.fill(p.cardSolid).overlay(SignatureLight(provider, state: state)).clipShape(shape) }
+            .background { shape.fill(p.cardSolid).overlay(p.signature(provider, state: state)).clipShape(shape) }
             .overlay(shape.strokeBorder(p.groupBorder, lineWidth: 0.5))
     }
 }
@@ -52,7 +52,7 @@ struct Note: View {
     var body: some View {
         HStack(alignment: alignment, spacing: banner ? 10 : 8) {
             Image(systemName: symbol).foregroundStyle(color)
-            VStack(alignment: .leading, spacing: 2) {
+            Column(2) {
                 Text(text).set(.footnote.medium, p.ink)
                 if let detail { Text(detail).set(.caption, p.muted) }
             }

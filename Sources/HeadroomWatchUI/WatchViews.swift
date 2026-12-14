@@ -21,9 +21,9 @@ public struct WatchRootView: View {
             let runsPage = ScrollView { WatchRunsList(runs: runs, now: model.reader.now) }
             if model.accounts.isEmpty && runs.isEmpty {
                 VStack(spacing: 8) {
-                    HeadroomMarkView(36)
+                    HeadroomMark(36)
                     Text(model.reader.loaded ? "Waiting for your Mac" : "Reading from iCloud…").font(.headline)
-                    Text("Turn on sync in Headroom on your Mac, under Settings → iPhone & Watch.").font(.caption2).foregroundStyle(.secondary)
+                    Text("Turn on sync in Headroom on your Mac, under Settings → iPhone & Watch.").set(.caption2, .secondary)
                 }
                 .multilineTextAlignment(.center)
             } else {
@@ -54,48 +54,48 @@ public struct WatchAccountPage: View {
 
     public var body: some View {
         let copy = Copy(now: now), others = provider.otherLimits(copy)
-        VStack(alignment: .leading, spacing: 8) {
+        Column(8) {
             HStack(spacing: 6) {
                 provider.id.mark.fill(p.providerTone(provider.id)).square(14)
                 Text(provider.name).font(.headline).lineLimit(1)
                 Spacer()
-                if let plan = provider.plan { Text(plan).font(.system(size: 10, weight: .bold)).foregroundStyle(.secondary) }
+                if let plan = provider.plan { Text(plan).set(10, .bold, .secondary) }
             }
             if let w = provider.week { rings(w, others.prefix(2)) }
             if let s = provider.session, let resetsAt = s.resetsAt, resetsAt > now, !s.isIdle {
                 let tone = p.tone(s.state)
                 HStack(spacing: 10) {
                     ZStack {
-                        Ring(s.left, tone, width: 5)
+                        p.ring(s.left, tone, width: 5)
                         VStack(spacing: 0) {
                             Group {
                                 if dimmed { Text(TimeFormat.countdown(resetsAt.timeIntervalSince(now))) } else { Countdown(now: now, to: resetsAt) }
                             }
                             .font(.number(12))
-                            Text("5H").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary)
+                            Text("5H").set(9, .bold, .secondary)
                         }
                         .lineLimit(1).minimumScaleFactor(0.6).multilineTextAlignment(.center).frame(width: 44)
                     }
                     .square(62)
-                    VStack(alignment: .leading, spacing: 2) {
+                    Column(2) {
                         Text("\(s.left.percent) left").font(.headline.semibold.digits)
-                        Text(copy.session(s)).font(.caption2).foregroundStyle(s.outlook == .runsOut ? tone.text : .secondary).lineLimit(2)
+                        Text(copy.session(s)).set(.caption2, s.outlook == .runsOut ? tone.text : .secondary).lineLimit(2)
                     }
                 }
             } else if provider.session != nil {
                 Label("5-hour session ready", systemImage: "checkmark.circle").font(.footnote).foregroundStyle(.secondary)
             }
             if let w = provider.week {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("\(w.verdictTitle.isEmpty ? w.state.word : w.verdictTitle) · \(copy.renews(w.resetsAt))").font(.caption2).foregroundStyle(.secondary).wraps()
+                Column(4) {
+                    Text("\(w.verdictTitle.isEmpty ? w.state.word : w.verdictTitle) · \(copy.renews(w.resetsAt))").set(.caption2, .secondary).wraps()
                     if !w.verdict.isEmpty { Text(w.verdict).font(.caption2).wraps() }
                     if let chart = w.chart, !dimmed { GlideChartView(chart: chart, tone: p.tone(w.state), nowChip: false, labels: false).frame(height: 54) }
-                    ForEach(others.filter { !$0.isSession }) { LimitBar($0).padding(.top, 3) }
+                    ForEach(others.filter { !$0.isSession }) { p.limit($0).padding(.top, 3) }
                 }
             }
             if let recent = provider.recentSessions, !recent.isEmpty {
                 HStack(alignment: .bottom, spacing: 3) {
-                    HistoryBars(recent.map { ($0.peak, p.laneSession(peak: $0.peak, hit: $0.hitLimit)) }, width: 7, height: 22, radius: 1.5, least: 2)
+                    HistoryBars(p.sessionBars(recent), width: 7, height: 22, radius: 1.5, least: 2)
                 }
                 .frame(height: 24, alignment: .bottom)
             }
@@ -122,7 +122,7 @@ public struct WatchAccountPage: View {
                 Text(week.left.percent).font(.number(20, .bold)).minimumScaleFactor(0.6).lineLimit(1).frame(width: 52)
             }
             .square(124)
-            Text(names.joined(separator: " · ")).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+            Text(names.joined(separator: " · ")).line(11, .semibold, .secondary).minimumScaleFactor(0.8)
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .ignore)
@@ -141,8 +141,8 @@ public struct WatchRunsList: View {
     public init(runs: [RunDigest], now: Date) { self.runs = runs; self.now = now }
 
     public var body: some View {
-        let presenter = RunsPresenter(now: now, calendar: .current, locale: .current), page = presenter.page(runs), listed = page.live + page.recent
-        VStack(alignment: .leading, spacing: 6) {
+        let presenter = RunsPresenter(here: now), page = presenter.page(runs), listed = page.live + page.recent
+        Column(6) {
             Text("Agent runs").font(.headline)
             // Whatever needs an answer leads, wherever the presenter put it.
             ForEach(listed.filter(\.needsInput) + listed.filter { !$0.needsInput }) { card in
@@ -157,8 +157,8 @@ public struct WatchRunsList: View {
     }
 
     private func row(_ card: RunCardModel, _ run: RunDigest, _ presenter: RunsPresenter) -> some View {
-        let hue = RunHue(card.tone, glyph: card.glyph)
-        return VStack(alignment: .leading, spacing: 4) {
+        let hue = card.hue
+        return Column(4) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(card.title).font(.footnote.semibold).lineLimit(2).wraps()
                 Spacer(minLength: 2)
@@ -166,12 +166,12 @@ public struct WatchRunsList: View {
             }
             if card.live {
                 if !card.segments.isEmpty {
-                    RunTaskMap(card.segments.map { RunMapBlock($0, plain: true) }, height: 4, gap: 1.5)
+                    p.taskMap(card.segments.map { RunMapBlock($0, plain: true) }, height: 4, gap: 1.5)
                 } else if card.declared {
-                    RunProgressBar(done: run.progress.done, inFlight: run.progress.inFlight, height: 4)
+                    p.progress(run.progress.done, inFlight: run.progress.inFlight, height: 4)
                 } else if let hero = card.hero {
                     // Agents counted with no plan: Pace's five cells, as far along as they've got.
-                    CellMeter(.plenty, cells: Int((hero.fraction.unit * 5).rounded()), height: 5)
+                    p.meter(.plenty, cells: Int((hero.fraction.unit * 5).rounded()), height: 5)
                 }
             }
             // The first line of the question, when the Mac shares its wording.
@@ -179,13 +179,13 @@ public struct WatchRunsList: View {
                 Text(question).set(.caption2, .white).lineLimit(2).wraps()
             }
             HStack(spacing: 5) {
-                RunMarkView(.watch(card.glyph), p.run(hue), size: 9)
+                RunMark.watch(card.glyph).drawn(p.run(hue), 9)
                 Text(card.page?.status.key ?? card.stateText).line(.caption2.medium, hue == .neutral ? p.muted : p.run(hue))
                 Spacer(minLength: 0)
-                Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold)).foregroundStyle(p.muted2)
+                Icon("chevron.right", .fixed(9, .bold), p.muted2)
             }
         }
-        .padding(.vertical, 7).padding(.horizontal, 9)
+        .inset(9, 7)
         .fullWidth()
         .plate(12, card.needsInput ? p.rose.opacity(0.16) : .white.opacity(card.live ? 0.10 : 0.05))
         .accessibilityElement(children: .combine)
@@ -202,13 +202,12 @@ private struct RunPage: View {
     var runs: [RunDigest], id: String, now: Date
 
     var body: some View {
-        let presenter = RunsPresenter(now: now, calendar: .current, locale: .current), listed = presenter.page(runs)
-        let card = (listed.live + listed.recent).first { $0.id == id } ?? runs.first { $0.id == id }.map { presenter.card($0) }
+        let card = RunsPresenter(here: now).card(id, in: runs)
         ScrollView {
             if let card {
                 WatchRunPageContent(card: card)
             } else {
-                Text("This run isn't synced anymore.").font(.footnote).foregroundStyle(.secondary)
+                Text("This run isn't synced anymore.").set(.footnote, .secondary)
             }
         }
         .navigationTitle(card?.live == false ? "Finished" : "Run")
@@ -223,21 +222,21 @@ public struct WatchRunPageContent: View {
     public init(card: RunCardModel) { self.card = card }
 
     public var body: some View {
-        let c = card, tone = p.run(RunHue(c.tone, glyph: c.glyph)), page = c.page
-        VStack(alignment: .leading, spacing: 7) {
+        let c = card, tone = p.run(c.hue), page = c.page
+        Column(7) {
             Text(c.title).font(.headline).lineLimit(3).wraps()
             if let q = c.question {
-                VStack(alignment: .leading, spacing: 3) {
+                Column(3) {
                     Text(q.asker.isEmpty ? RunWords.needsInput : q.asker).set(.caption2.semibold, p.rose)
                     Text(q.text).font(.footnote).lineLimit(6).wraps()
-                    if !q.options.isEmpty { Text("Offered: " + q.options.joined(separator: " · ")).font(.caption2).foregroundStyle(.secondary) }
+                    if !q.options.isEmpty { Text("Offered: " + q.options.joined(separator: " · ")).set(.caption2, .secondary) }
                 }
                 .padding(8)
                 .fullWidth()
                 .plate(10, p.rose.opacity(0.16))
             } else if let status = page?.status {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    if c.live { Circle().fill(tone).square(6) } else { RunMarkView(.watch(c.glyph), tone, size: 9) }
+                    if c.live { Circle().fill(tone).square(6) } else { RunMark.watch(c.glyph).drawn(tone, 9) }
                     (Text(status.key).fontWeight(.semibold).foregroundStyle(tone) + Text(status.detail.map { " · " + $0 } ?? "").foregroundStyle(.secondary))
                         .font(.caption2).lineLimit(3)
                 }
@@ -246,33 +245,33 @@ public struct WatchRunPageContent: View {
                 let percent = hero.unit == "%"
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     Text(hero.number + (percent ? "%" : "")).font(.title2.semibold.digits)
-                    if !percent { Text(hero.unit).font(.footnote.semibold.digits).foregroundStyle(.secondary) }
+                    if !percent { Text(hero.unit).set(.footnote.semibold.digits, .secondary) }
                     if let done = page?.facts.first(where: { $0.label == "Done" || $0.label == "Took" }) {
-                        Text((done.label == "Done" ? "done " : "") + done.value).font(.caption2.digits).foregroundStyle(.secondary).lineLimit(1)
+                        Text((done.label == "Done" ? "done " : "") + done.value).line(.caption2.digits, .secondary)
                     }
                 }
             }
             if c.live {
                 if !c.segments.isEmpty {
-                    RunTaskMap(c.segments.map { RunMapBlock($0) }, height: 6, gap: 1.5)
+                    p.taskMap(c.segments.map { RunMapBlock($0) }, height: 6, gap: 1.5)
                 } else if let bar = c.bar {
-                    RunProgressBar(done: bar.done, inFlight: bar.inFlight, height: 5)
+                    p.progress(bar.done, inFlight: bar.inFlight, height: 5)
                 }
             }
             if let limit = page?.limit {
                 Label("Pauses \(limit.pause) · resumes \(limit.resume)", systemImage: "pause.fill").font(.caption2.digits).foregroundStyle(p.amber)
             }
             if let page, !page.groups.isEmpty {
-                Text("\(page.groupsTitle.uppercased()) · \(page.openCount)").font(.system(size: 10, weight: .bold)).foregroundStyle(.secondary).padding(.top, 2)
+                Text("\(page.groupsTitle.uppercased()) · \(page.openCount)").set(10, .bold, .secondary).padding(.top, 2)
                 ForEach(page.groups.flatMap(\.rows).prefix(8)) { row in
                     HStack(alignment: .firstTextBaseline, spacing: 5) {
-                        RunMarkView(.watch(row.glyph), row.glyph == .done ? p.muted : p.run(RunHue(row.tone, glyph: row.glyph)), size: 8)
+                        RunMark.watch(row.glyph).drawn(row.glyph == .done ? p.muted : p.run(row.hue), 8)
                         Text(row.title).font(.caption2).lineLimit(2)
                     }
                 }
-                if page.moreOpen > 0 { Text("and \(page.moreOpen) more").font(.caption2).foregroundStyle(.secondary) }
+                if page.moreOpen > 0 { Text("and \(page.moreOpen) more").set(.caption2, .secondary) }
             }
-            Text(c.subtitle).font(.system(size: 10)).foregroundStyle(.tertiary).padding(.top, 2)
+            Text(c.subtitle).set(.system(size: 10), .tertiary).padding(.top, 2)
         }
         .padding(.horizontal, 4)
     }

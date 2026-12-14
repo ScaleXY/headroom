@@ -25,8 +25,8 @@ struct BurnComplication: Widget {
 @MainActor
 private func complication(_ kind: ComplicationKind, _ relevance: Relevance) -> some WidgetConfiguration {
     AppIntentConfiguration(kind: kind.kind, intent: SelectAccountIntent.self, provider: FeedTimeline(relevance: relevance)) { ComplicationEntryView(kind: kind, entry: $0) }
-        .configurationDisplayName(kind.title)
-        .description(kind.summary)
+        .configurationDisplayName(kind.gallery.title)
+        .description(kind.gallery.summary)
         .supportedFamilies(kind.shapes.compactMap { families[$0] })
 }
 

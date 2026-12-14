@@ -14,10 +14,9 @@ public enum ComplicationKind: String, CaseIterable, Sendable {
     case burn
 
     public var kind: String { "com.scalexy.headroom.complication.\(rawValue)" }
-    public var title: String { gallery.title }
-    public var summary: String { gallery.summary }
 
-    private var gallery: (title: String, summary: String) {
+    /// What the gallery says of it.
+    public var gallery: (title: String, summary: String) {
         switch self {
         case .session: ("5-Hour Session", "Time to the 5-hour reset, and what's left.")
         case .week: ("This Week", "What's left this week, and whether you're on track.")
@@ -121,15 +120,11 @@ public struct ComplicationView: View {
             let main = kind == .week ? week : session
             switch shape {
             case .circular:
-                if kind == .burn {
-                    AccessoryDial(ratio: burn.ratio, dim: stale) { Text(Self.ratioText(burn.ratio)).font(.number(12)).minimumScaleFactor(0.6) }
-                } else {
-                    circle(main)
-                }
+                if kind == .burn { dial(burn.ratio, figure: true) } else { circle(main) }
             case .rectangular:
-                VStack(alignment: .leading, spacing: 2) {
+                Column(2) {
                     rectangle(a, main, session, week, burn)
-                    if stale, let generatedAt { Text(copy.ago(generatedAt)).font(.system(size: 9, weight: .medium)).opacity(0.6) }
+                    if stale, let generatedAt { Text(copy.ago(generatedAt)).font(.fixed(9, .medium)).opacity(0.6) }
                 }
                 .fullWidth()
             case .inline: Text(inline(a, session, week, burn.ratio))
@@ -149,14 +144,14 @@ public struct ComplicationView: View {
     // MARK: Circular
 
     private func circle(_ r: Reading) -> some View {
-        AccessoryRing(fraction: r.left, tone: r.tone, dim: stale) {
+        ring(r) {
             VStack(spacing: 0) {
                 if let end = r.resetsAt {
                     Countdown(now: now, to: end).font(.number(12)).multilineTextAlignment(.center).minimumScaleFactor(0.6).lineLimit(1)
                 } else {
                     Text(r.left.percent).font(.number(14)).minimumScaleFactor(0.6)
                 }
-                Text(r.tag).font(.system(size: 7.5, weight: .bold)).opacity(0.7).lineLimit(1).minimumScaleFactor(0.7).padding(.horizontal, 8)
+                Text(r.tag).font(.fixed(7.5, .bold)).opacity(0.7).lineLimit(1).minimumScaleFactor(0.7).padding(.horizontal, 8)
             }
             .padding(.horizontal, kind == .week ? 0 : 6)
         }
@@ -170,7 +165,7 @@ public struct ComplicationView: View {
         case .session, .week:
             header(a, main.tag)
             figure(main.title, 15)
-            AccessoryCells(fraction: main.left, tone: main.tone)
+            cells(main.left, main.tone)
             note(main.line)
         case .pace:
             if let second {
@@ -196,13 +191,13 @@ public struct ComplicationView: View {
     }
 
     private func figure(_ text: String, _ size: CGFloat) -> some View { Text(text).font(.number(size)).widgetAccentableIfMono(tint) }
-    private func note(_ text: String) -> some View { Text(text).font(.system(size: 11, weight: .medium)).lineLimit(1).opacity(0.8) }
-    private func tag(_ text: String, _ size: CGFloat = 9) -> some View { Text(text).font(.system(size: size, weight: .bold)).opacity(0.6) }
+    private func note(_ text: String) -> some View { Text(text).font(.fixed(11, .medium)).lineLimit(1).opacity(0.8) }
+    private func tag(_ text: String, _ size: CGFloat = 9) -> some View { Text(text).font(.fixed(size, .bold)).opacity(0.6) }
 
     @ViewBuilder
     private func name(_ a: WidgetProvider, hides: Bool = false) -> some View {
         a.id.mark.fill(tint(p.providerTone(a.id))).square(10)
-        Text(a.name).font(.system(size: 11, weight: .semibold)).lineLimit(1).privacySensitive(hides)
+        Text(a.name).font(.fixed(11, .semibold)).lineLimit(1).privacySensitive(hides)
     }
 
     private func header(_ a: WidgetProvider, _ trailing: String?) -> some View {
@@ -217,7 +212,7 @@ public struct ComplicationView: View {
         HStack(spacing: 5) {
             name(a)
             Spacer(minLength: 2)
-            AccessoryCells(fraction: week.left, tone: week.tone).frame(width: 40)
+            cells(week.left, week.tone).frame(width: 40)
             figure(week.left.percent, 12)
         }
     }
@@ -225,10 +220,10 @@ public struct ComplicationView: View {
     private func line(_ label: String, _ left: Double, _ tone: PacingState, _ detail: String) -> some View {
         HStack(spacing: 5) {
             tag(label).fixedSize().frame(minWidth: 16, alignment: .leading)
-            AccessoryCells(fraction: left, tone: tone).frame(width: 40)
+            cells(left, tone).frame(width: 40)
             figure(left.percent, 12)
             ViewThatFits(in: .horizontal) {
-                Text(detail).font(.system(size: 10, weight: .medium)).lineLimit(1).fixedSize().opacity(0.75)
+                Text(detail).font(.fixed(10, .medium)).lineLimit(1).fixedSize().opacity(0.75)
                 Color.clear.square(0)
             }
         }
@@ -236,8 +231,8 @@ public struct ComplicationView: View {
 
     private func gauge(_ label: String, _ ratio: Double?) -> some View {
         HStack(spacing: 4) {
-            AccessoryDial(ratio: ratio, dim: stale) { EmptyView() }.square(22)
-            VStack(alignment: .leading, spacing: 0) {
+            dial(ratio, figure: false).square(22)
+            Column(0) {
                 tag(label, 8.5)
                 figure(Self.ratioText(ratio), 13)
             }
@@ -292,64 +287,47 @@ public struct ComplicationView: View {
         switch shape {
         case .circular, .corner:
             ZStack {
-                AccessoryBackdrop()
-                HeadroomMarkView(22).opacity(0.8)
+                backdrop
+                HeadroomMark(22).opacity(0.8)
             }
         case .rectangular:
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Headroom").font(.system(size: 13, weight: .semibold))
-                Text("Turn on sync in Headroom on your Mac.").font(.system(size: 11, weight: .medium)).opacity(0.8).lineLimit(2)
+            Column(2) {
+                Text("Headroom").font(.fixed(13, .semibold))
+                Text("Turn on sync in Headroom on your Mac.").font(.fixed(11, .medium)).opacity(0.8).lineLimit(2)
             }
             .fullWidth()
         case .inline:
             Text("Headroom · waiting for your Mac")
         }
     }
-}
+    // MARK: Pieces
 
-// MARK: - Pieces
-
-/// The accessory backing disc, as the system draws it.
-private struct AccessoryBackdrop: View {
-    var body: some View {
+    /// The accessory backing disc, as the system draws it.
+    private var backdrop: some View {
         #if os(iOS) || os(watchOS)
         AccessoryWidgetBackground()
         #else
         Circle().fill(Color.primary.opacity(0.18))
         #endif
     }
-}
 
-/// A full ring of what's left, drawn by hand so it looks the same on every platform and in previews.
-private struct AccessoryRing<Center: View>: View {
-    var fraction: Double, tone: PacingState, dim: Bool
-    @ViewBuilder var center: Center
-    @Environment(\.accessoryTint) private var tint
-    @Environment(\.palette) private var p
-
-    var body: some View {
+    /// A full ring of what's left, drawn by hand so it looks the same on every platform and in previews.
+    private func ring(_ r: Reading, @ViewBuilder _ center: () -> some View) -> some View {
         let circle = Circle().inset(by: 3.5)
-        ZStack {
-            AccessoryBackdrop()
+        return ZStack {
+            backdrop
             circle.stroke(Color.primary.opacity(0.18), lineWidth: 4.5)
-            circle.trim(from: 0, to: max(0.001, min(fraction, 1)))
-                .stroke(tint(p.tone(tone).text), 4.5, round: true)
+            circle.trim(from: 0, to: max(0.001, min(r.left, 1)))
+                .stroke(tint(p.tone(r.tone).text), 4.5, round: true)
                 .rotationEffect(.degrees(-90))
                 .widgetAccentableIfMono(tint)
-                .opacity(dim ? 0.55 : 1)
-            center
+                .opacity(stale ? 0.55 : 1)
+            center()
         }
     }
-}
 
-/// A Burn-o-meter in miniature: a 240° arc from 0 to 3× with a marker at the burn ratio.
-private struct AccessoryDial<Center: View>: View {
-    var ratio: Double?, dim: Bool
-    @ViewBuilder var center: Center
-    @Environment(\.accessoryTint) private var tint
-    @Environment(\.palette) private var p
-
-    var body: some View {
+    /// A Burn-o-meter in miniature: a 240° arc from 0 to 3× with a marker at the burn ratio.
+    private func dial(_ ratio: Double?, figure: Bool) -> some View {
         GeometryReader { g in
             let side = min(g.size.width, g.size.height), width: CGFloat = side > 30 ? 4 : 2.5
             let arc = { (share: Double) in
@@ -357,26 +335,20 @@ private struct AccessoryDial<Center: View>: View {
                                  endAngle: .degrees(150 + 240 * share), clockwise: false) }
             }
             ZStack {
-                if side > 30 { AccessoryBackdrop() }
+                if side > 30 { backdrop }
                 arc(1).stroke(.primary.opacity(0.2), width, round: true)
                 arc(((ratio ?? 0) / BurnGauge.maxRatio).unit).stroke(tint(p.tone(BurnGauge.state(ratio ?? 0)).text), width, round: true)
                     .widgetAccentableIfMono(tint)
-                    .opacity(ratio == nil || dim ? 0.5 : 1)
-                center
+                    .opacity(ratio == nil || stale ? 0.5 : 1)
+                if figure { Text(Self.ratioText(ratio)).font(.number(12)).minimumScaleFactor(0.6) }
             }
         }
     }
-}
 
-/// Five cells in one tone, like the menu bar meter, sized for accessories.
-private struct AccessoryCells: View {
-    var fraction: Double, tone: PacingState
-    @Environment(\.accessoryTint) private var tint
-    @Environment(\.palette) private var p
-
-    var body: some View {
-        let lit = PacingEngine.cells(remaining: fraction)
-        HStack(spacing: 2) {
+    /// Five cells in one tone, like the menu bar meter, sized for accessories.
+    private func cells(_ left: Double, _ tone: PacingState) -> some View {
+        let lit = PacingEngine.cells(remaining: left)
+        return HStack(spacing: 2) {
             ForEach(0..<5, id: \.self) { i in
                 RoundedRectangle(cornerRadius: 1.5).fill(i < lit ? tint(p.tone(tone).text) : .primary.opacity(0.2)).widgetAccentableIfMono(tint, i < lit)
             }

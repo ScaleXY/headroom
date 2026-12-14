@@ -26,7 +26,7 @@ struct EmptyStateView: View {
 
     var body: some View {
         VStack(spacing: 18) {
-            HeadroomMarkView(64).padding(.top, 24)
+            HeadroomMark(64).padding(.top, 24)
             switch state {
             case .loading:
                 ProgressView()
@@ -43,7 +43,7 @@ struct EmptyStateView: View {
                 explore
             case .waitingForMac:
                 title("Waiting for your Mac")
-                VStack(alignment: .leading, spacing: 12) {
+                Column(12) {
                     step(1, "Install Headroom on your Mac", "It reads your Claude, Codex and Gemini limits and sits in the menu bar.")
                     step(2, "Turn on sync", "In Headroom's Settings → iPhone & Watch, choose Turn On.")
                     step(3, "Keep this open", "Your readings appear here within a minute or two.")
@@ -72,7 +72,7 @@ struct EmptyStateView: View {
     private func step(_ n: Int, _ title: String, _ detail: String) -> some View {
         HStack(alignment: .top, spacing: 12) {
             Text("\(n)").set(.headline.digits, .white).square(28).background(Circle().fill(p.azure))
-            VStack(alignment: .leading, spacing: 2) {
+            Column(2) {
                 Text(title).set(.subheadline.semibold, p.ink)
                 Text(detail).set(.footnote, p.muted)
             }

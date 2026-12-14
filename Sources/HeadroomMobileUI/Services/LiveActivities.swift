@@ -99,7 +99,7 @@ public final class RunActivityController {
     /// foreground: the only time a new activity may be requested, or one swapped for a more
     /// pressing run.
     public func sync(_ runs: [RunDigest], enabled: Bool, canStart: Bool, now: Date = Date()) {
-        let presenter = RunsPresenter(now: now, calendar: .current, locale: .current)
+        let presenter = RunsPresenter(here: now)
         // The Mac publishes progress at least every 5 minutes and a heartbeat every 10 while a run is
         // live: after 20 without an update, iOS shows the activity as stale.
         let content = { (run: RunDigest) in

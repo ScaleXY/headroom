@@ -71,7 +71,7 @@ public enum RunNotifier {
         if ledger != before { prefs.runAlerts = ledger }
         let center = UNUserNotificationCenter.current(), prefix = "headroom-run.", held = { prefix + "held." + $0 }
         if !decision.withdraw.isEmpty { center.removePendingNotificationRequests(withIdentifiers: decision.withdraw.map(held)) }
-        let presenter = RunsPresenter(now: now, calendar: .current, locale: .current)
+        let presenter = RunsPresenter(here: now)
         for alert in decision.due {
             let run = alert.run
             let copy = switch alert.kind {

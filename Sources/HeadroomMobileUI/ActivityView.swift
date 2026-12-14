@@ -46,18 +46,16 @@ struct ActivityTabContent: View {
         let accounts = model.orderedAccounts.enumerated().sorted { ($0.element.provider, $0.offset) < ($1.element.provider, $1.offset) }.map(\.element)
         // Gemini has limits but no token logs: it keeps Past weeks, not Activity.
         let priced = accounts.filter(\.provider.hasActivity)
-        VStack(alignment: .leading, spacing: 14) {
+        Column(14) {
             HStack(alignment: .center, spacing: 12) {
-                VStack(alignment: .leading, spacing: 1) {
+                Column(1) {
                     Text(heading.title).set(.headline, p.ink)
                     if !heading.since.isEmpty { Text(heading.since).set(.caption, p.muted) }
                 }
                 Spacer(minLength: 0)
                 rangeControl
             }
-            if !priced.isEmpty {
-                SummaryCard(summary: summary(priced, presenter), includeCached: Binding { mode.includesCachedReads } set: { mode = $0 ? .all : .newOnly })
-            }
+            if !priced.isEmpty { card(summary(priced, presenter)) }
             ForEach(priced) { account in
                 ActivityCard(account: account, title: title(account, in: accounts), range: range, mode: mode, presenter: presenter, preselected: preselected)
             }
@@ -100,29 +98,20 @@ struct ActivityTabContent: View {
         .padding(2)
         .plate(9, p.wash(0.06, 0.06))
     }
-}
-
-// MARK: - Summary
-
-/// The API value of the range across every account, the "Include cached reads" switch and the
-/// split between Claude and Codex in 20 meter cells (redesign §5).
-private struct SummaryCard: View {
-    var summary: ActivitySummaryModel
-    @Binding var includeCached: Bool
-    @Environment(\.palette) private var p
-
-    var body: some View {
+    /// The API value of the range across every account, the "Include cached reads" switch and the
+    /// split between Claude and Codex in 20 meter cells (redesign §5).
+    private func card(_ summary: ActivitySummaryModel) -> some View {
         let money = NumberFormat.dollars(micros: summary.micros, style: .precise)
         // "$218.19" → "$218" and a smaller ".19"; amounts without cents ("$12.3K") stay whole.
         let cents = money.wholeMatch(of: /.*(\.\d\d)/)?.1 ?? ""
-        VStack(alignment: .leading, spacing: 0) {
+        return Column(0) {
             HStack(alignment: .center) {
                 Text(summary.eyebrow.uppercased()).tracking(1.1).line(10, .semibold, p.muted).minimumScaleFactor(0.8)
                 Spacer(minLength: 8)
-                Toggle("Include cached reads", isOn: $includeCached).toggleStyle(InkSwitchStyle())
+                Toggle("Include cached reads", isOn: Binding { mode.includesCachedReads } set: { mode = $0 ? .all : .newOnly }).toggleStyle(InkSwitchStyle())
             }
             HStack(alignment: .lastTextBaseline) {
-                VStack(alignment: .leading, spacing: 4) {
+                Column(4) {
                     Text("\(Text(money.dropLast(cents.count)).tracking(-1.8).set(.number(40, .bold), p.ink))\(Text(cents).set(.number(20), p.ink(0.55)))")
                         .lineLimit(1).minimumScaleFactor(0.6)
                     Text("what this would cost at API rates").line(.footnote.medium, p.muted).minimumScaleFactor(0.8)
@@ -154,14 +143,14 @@ private struct SummaryCard: View {
                 .padding(.top, 8)
             }
         }
-        .padding(.horizontal, 16).padding(.vertical, 14)
+        .inset(16, 14)
         .signatureCard(nil)
     }
 
     private func legend(_ slice: ActivitySummaryModel.Slice) -> some View {
         HStack(spacing: 6) {
             RoundedRectangle(cornerRadius: 2).fill(p.providerTone(slice.provider, 0.92)).square(7)
-            BrandTile(slice.provider, 16)
+            p.tile(slice.provider, 16)
             let cost = "\(slice.provider.displayName) \(NumberFormat.dollars(micros: slice.micros, style: .precise))"
             Text("\(Text(cost).foregroundStyle(p.ink))\(Text(" " + slice.share.percent).foregroundStyle(p.ink(0.55)))")
                 .font(.caption.semibold.digits).lineLimit(1).minimumScaleFactor(0.8)
@@ -181,7 +170,7 @@ private struct InkSwitchStyle: ToggleStyle {
                 configuration.label.font(.caption.semibold).foregroundStyle(p.muted).lineLimit(1)
                 ZStack(alignment: on ? .trailing : .leading) {
                     Capsule().fill(on ? p.tone(.onPace).text : p.wash(0.16, 0.14))
-                    Circle().fill(on && p.dark ? Color(red: 0.075, green: 0.078, blue: 0.094) : .white)
+                    Circle().fill(on && p.dark ? rgb(0.075, 0.078, 0.094) : .white)
                         .shadow(color: .black.opacity(on ? 0.2 : 0.3), radius: 1, y: 1)
                         .padding(2)
                 }
@@ -205,14 +194,14 @@ private struct ActivityCard: View {
 
     var body: some View {
         let card = card, parts = card.composition(mode)
-        VStack(alignment: .leading, spacing: 12) {
+        Column(12) {
             header(card)
             chart(card)
-            VStack(alignment: .leading, spacing: 8) {
-                CompositionBar(parts: parts.filter { $0.tokens > 0 }, tone: tone)
+            Column(8) {
+                composition(parts.filter { $0.tokens > 0 })
                 HStack(alignment: .top, spacing: 6) {
                     Each(parts.prefix(3)) { _, part in
-                        VStack(alignment: .leading, spacing: 2) {
+                        Column(2) {
                             HStack(spacing: 5) {
                                 RoundedRectangle(cornerRadius: 2).fill(tone(part)).square(7)
                                 Text(part.label).line(.caption2.medium, p.muted)
@@ -239,12 +228,8 @@ private struct ActivityCard: View {
                     ForEach(rows.prefix(6), id: \.name) { row in
                         HStack(spacing: 8) {
                             Text(row.name).line(.footnote.medium, p.ink).frame(width: 96, alignment: .leading)
-                            GeometryReader { g in
-                                ZStack(alignment: .leading) {
-                                    Capsule().fill(p.barTrack)
-                                    Capsule().fill(p.providerTone(account.provider, ProviderTone.modelBar)).frame(width: max(2, g.size.width * row.share.unit))
-                                }
-                            }
+                            // A sliver even for a model that cost nothing.
+                            p.thinBar(max(row.share, 0.001), p.providerTone(account.provider, ProviderTone.modelBar), track: p.barTrack, least: 2)
                             .frame(height: 5)
                             Text(NumberFormat.dollars(micros: row.micros, style: .precise)).set(.footnote.semibold.digits, p.ink)
                                 .frame(minWidth: 58, alignment: .trailing)
@@ -273,8 +258,8 @@ private struct ActivityCard: View {
 
     private func header(_ card: ActivityCardModel) -> some View {
         HStack(alignment: .top, spacing: 9) {
-            BrandTile(account.provider, 26)
-            VStack(alignment: .leading, spacing: 3) {
+            p.tile(account.provider, 26)
+            Column(3) {
                 Text(title).line(15, .semibold, p.ink)
                 HStack(spacing: 6) {
                     Text(NumberFormat.tokens(card.shownTokens(mode)) + (mode.includesCachedReads ? " tokens" : " new tokens")).line(.caption.medium.digits, p.muted)
@@ -282,9 +267,9 @@ private struct ActivityCard: View {
                         Button { selected = nil } label: {
                             HStack(spacing: 5) {
                                 Text(card.spanLabel).line(.caption2.semibold.digits, p.ink)
-                                Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundStyle(p.ink(0.6))
+                                Icon("xmark", .fixed(8, .bold), p.ink(0.6))
                             }
-                            .padding(.horizontal, 7).padding(.vertical, 3)
+                            .inset(7, 3)
                             .plate(6, p.wash(0.08, 0.05))
                         }
                         .buttonStyle(.plain)
@@ -345,16 +330,10 @@ private struct ActivityCard: View {
         .frame(height: 160)
         .accessibilityLabel("\(account.provider.displayName) tokens, \(card.spanLong)")
     }
-}
-
-/// One 6 pt bar split into the card's classes of tokens, in the tone ramp.
-private struct CompositionBar: View {
-    var parts: [TokenPart], tone: (TokenPart) -> Color
-    @Environment(\.palette) private var p
-
-    var body: some View {
+    /// One 6 pt bar split into the card's classes of tokens, in the tone ramp.
+    private func composition(_ parts: [TokenPart]) -> some View {
         GeometryReader { g in
-            let widths = widths(g.size.width - CGFloat(max(parts.count - 1, 0)) * 2)
+            let widths = widths(parts, room: g.size.width - CGFloat(max(parts.count - 1, 0)) * 2)
             HStack(spacing: 2) { Each(parts) { i, part in Rectangle().fill(tone(part)).frame(width: widths[i]) } }
                 .frame(width: g.size.width, alignment: .leading)
                 .background(p.barTrack)
@@ -365,7 +344,7 @@ private struct CompositionBar: View {
     }
 
     /// Widths sharing `room` points: each part gets at least 4, taken from the widest.
-    private func widths(_ room: Double) -> [Double] {
+    private func widths(_ parts: [TokenPart], room: Double) -> [Double] {
         var widths = parts.map { max(4, $0.share * room) }
         let excess = widths.reduce(0, +) - room
         if excess > 0, let big = widths.indices.max(by: { widths[$0] < widths[$1] }) { widths[big] = max(0, widths[big] - excess) }

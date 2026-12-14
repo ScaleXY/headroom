@@ -15,7 +15,7 @@ struct PaceCardView: View {
     var body: some View {
         let now = model.reader.now
         let card = Presenter(now: now, calendar: .current, locale: .current, policy: account.policy).paceCard(account.paceInput(now: now))
-        VStack(alignment: .leading, spacing: 12) {
+        Column(12) {
             header(card)
             if let fault = card.fault {
                 Note(symbol: "exclamationmark.triangle.fill", color: p.rose, text: fault.message, detail: fault.detail)
@@ -25,21 +25,21 @@ struct PaceCardView: View {
                 ReservoirView(hero: hero, state: card.meter?.state ?? .onPace, filled: card.showsMeter, dim: card.meter?.opacity ?? 1)
             }
             if !card.siblings.isEmpty || card.gapNote != nil {
-                VStack(alignment: .leading, spacing: 7) {
+                Column(7) {
                     if !card.siblings.isEmpty { SiblingTiles(tiles: card.siblings, provider: account.provider) }
                     if let note = card.gapNote { Text(note).set(.caption, p.muted).padding(.leading, 3) }
                 }
                 .padding(.top, -4)
             }
             if card.showsGlide, let glide = card.glide {
-                VStack(alignment: .leading, spacing: 8) {
+                Column(8) {
                     if !card.keys.isEmpty { LimitsKeysRow(keys: card.keys) }
                     LimitsChartView(glide: glide, lane: card.lane, plotHeight: full ? 150 : 104)
                 }
                 .padding(.top, 2)
             }
             if let verdict = card.verdict {
-                VStack(alignment: .leading, spacing: 3) {
+                Column(3) {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         Text(verdict.primary).set(.subheadline.medium, p.ink).wraps()
                         Spacer(minLength: 0)
@@ -70,11 +70,11 @@ struct PaceCardView: View {
         case .error: p.rose
         }
         return HStack(spacing: 10) {
-            BrandTile(account.provider, 26)
-            VStack(alignment: .leading, spacing: 1) {
+            p.tile(account.provider, 26)
+            Column(1) {
                 HStack(spacing: 6) {
                     Text(account.email ?? account.provider.displayName).line(.subheadline.semibold, p.ink)
-                    PlanPill(account.provider, card.plan)
+                    p.pill(account.provider, card.plan)
                 }
                 HStack(spacing: 5) {
                     Dot(freshness, 6)
@@ -84,7 +84,7 @@ struct PaceCardView: View {
             Spacer(minLength: 0)
             if let state = card.verdict?.state ?? card.meter?.state, let title = card.verdict?.title {
                 // A long model name is on the reservoir already.
-                StateChip(state, title.count > 20 ? state.title : title)
+                p.chip(state, title.count > 20 ? state.title : title)
             }
         }
     }
@@ -93,8 +93,8 @@ struct PaceCardView: View {
     private func sessionBanner(_ banner: SessionBannerModel) -> some View {
         let t = p.tone(banner.level >= .rose ? .veryTight : .tight)
         return HStack(spacing: 10) {
-            Ring(1 - banner.used, t, width: 3).square(26)
-            VStack(alignment: .leading, spacing: 1) {
+            p.ring(1 - banner.used, t, width: 3).square(26)
+            Column(1) {
                 Text(banner.title).set(.subheadline.semibold, t.text)
                 Text(banner.subtitle).set(.caption, p.muted)
             }
@@ -109,7 +109,7 @@ struct PaceCardView: View {
         HStack(spacing: 10) {
             Group {
                 switch row.icon {
-                case .ring(let used, let level): Ring(1 - used, p.tone(level >= .amber ? .tight : .plenty), width: 2.5)
+                case .ring(let used, let level): p.ring(1 - used, p.tone(level >= .amber ? .tight : .plenty), width: 2.5)
                 case .hourglass(let highlight): Hourglass(highlight ? p.azure : p.muted, 13)
                 case .coin(let provider): provider.mark.fill(p.providerTone(provider))
                 }

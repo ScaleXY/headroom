@@ -7,6 +7,8 @@ public func hex(_ value: UInt32, _ alpha: Double = 1) -> Color {
           blue: Double(value & 0xFF) / 255, opacity: alpha)
 }
 
+public func rgb(_ red: Double, _ green: Double, _ blue: Double) -> Color { Color(red: red, green: green, blue: blue) }
+
 func white(_ a: Double) -> Color { Color(.sRGB, white: 1, opacity: a) }
 func black(_ a: Double) -> Color { Color(.sRGB, white: 0, opacity: a) }
 
@@ -85,6 +87,10 @@ public struct Palette: Sendable {
     /// A 5-hour session's bar: neutral, amber from the warning level, rose once it hit the limit.
     public func laneSession(peak: Double, hit: Bool, warnAt: Double = 0.75) -> Color {
         hit || peak >= 0.999 ? rose : peak >= warnAt - 1e-9 ? amber : laneBar
+    }
+    /// Recent 5-hour sessions as `HistoryBars`.
+    public func sessionBars(_ recent: [WidgetSessionSummary]) -> [(share: Double, color: Color)] {
+        recent.map { ($0.peak, laneSession(peak: $0.peak, hit: $0.hitLimit)) }
     }
 }
 

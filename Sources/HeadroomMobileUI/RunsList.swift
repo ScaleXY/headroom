@@ -12,10 +12,7 @@ public enum RunsListStyle: Int, CaseIterable, Sendable {
     /// Each line is its own progress bar, tinted by state; finished runs fold into a tally.
     case fill
 
-    var title: String { words.title }
-    var detail: String { words.detail }
-
-    private var words: (title: String, detail: String) {
+    var words: (title: String, detail: String) {
         switch self {
         case .ledger: ("Ledger", "One line per run, in columns. The densest.")
         case .twoLine: ("Two-line", "Adds what each run is doing, under its name.")
@@ -36,7 +33,7 @@ struct RunsListView: View {
 
     var body: some View {
         let asking = page.live.filter { $0.phase != .working }, others = page.live.filter { $0.phase == .working }
-        VStack(alignment: .leading, spacing: 8) {
+        Column(8) {
             if !asking.isEmpty {
                 header("NEEDS YOU · \(asking.count)", p.rose)
                 live(asking)
@@ -71,9 +68,9 @@ struct RunsListView: View {
 
     @ViewBuilder private func live(_ cards: [RunCardModel]) -> some View {
         switch style {
-        case .ledger: lines(cards, inset: 42) { RunLedgerRow(card: $0) }
-        case .twoLine: lines(cards, inset: 50) { RunTwoLineRow(card: $0) }
-        case .fill: VStack(spacing: 5) { ForEach(cards) { c in opens(c) { RunFillRow(card: c) }.accessibilityHint("Opens the run") } }
+        case .ledger: lines(cards, inset: 42) { RunRow(card: $0, style: .ledger) }
+        case .twoLine: lines(cards, inset: 50) { RunRow(card: $0, style: .twoLine) }
+        case .fill: VStack(spacing: 5) { ForEach(cards) { c in opens(c) { RunRow(card: c, style: .fill) }.accessibilityHint("Opens the run") } }
         }
     }
 
@@ -98,12 +95,12 @@ struct RunsListView: View {
         return VStack(spacing: 0) {
             Button { withAnimation(.snappy) { showFinished.toggle() } } label: {
                 HStack(spacing: 8) {
-                    RunMarkView(.done, p.ink(0.75), size: 9).square(22).background(Circle().fill(p.ink(0.08)))
-                    (Text(cards.count == 1 ? "1 run" : "\(cards.count) runs").set(.subheadline.semibold, p.ink)
+                    RunMark.done.drawn(p.ink(0.75), 9).square(22).background(Circle().fill(p.ink(0.08)))
+                    (Text(RunWords.runs(cards.count)).set(.subheadline.semibold, p.ink)
                         + Text(tail.map { " · " + $0 }.joined()).set(.footnote.digits, p.muted))
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    Image(systemName: "chevron.down").font(.caption2.bold).foregroundStyle(p.muted2).rotationEffect(.degrees(showFinished ? 180 : 0))
+                    Icon("chevron.down", .caption2.bold, p.muted2).rotationEffect(.degrees(showFinished ? 180 : 0))
                 }
                 .padding(.horizontal, 8).frame(minHeight: 44).contentShape(Rectangle())
             }
@@ -112,7 +109,7 @@ struct RunsListView: View {
             if showFinished {
                 ForEach(cards) { c in
                     hairline(42)
-                    opens(c) { RunLedgerRow(card: c).contentShape(Rectangle()) }
+                    opens(c) { RunRow(card: c, style: .ledger).contentShape(Rectangle()) }
                 }
             }
         }
@@ -125,14 +122,14 @@ struct RunsListView: View {
         let o = RunOutcomes(cards), cost = o.cost.map { "~" + NumberFormat.dollars($0, style: .precise) }
         let tiles = [("\(o.done)", "DONE"), ("\(o.failed)", "FAILURES"), ("\(o.left + o.closed)", "LEFT"),
                      (cost ?? "\(cards.count)", cost == nil ? "RUNS" : "COST")]
-        return VStack(alignment: .leading, spacing: 6) {
+        return Column(6) {
             HStack(spacing: 5) {
                 Each(tiles) { i, tile in
-                    VStack(alignment: .leading, spacing: 3) {
+                    Column(3) {
                         Text(tile.0).line(.headline.bold.digits, i == 1 && o.failed > 0 ? p.run(.failed) : p.ink).minimumScaleFactor(0.7)
                         Text(tile.1).tracking(0.8).line(9, .bold, p.muted2).minimumScaleFactor(0.8)
                     }
-                    .padding(.horizontal, 10).padding(.vertical, 8)
+                    .inset(10, 8)
                     .fullWidth()
                     .plate(12, p.lineFill, edge: p.lineEdge)
                     .accessibilityElement(children: .combine)
@@ -142,7 +139,7 @@ struct RunsListView: View {
                 ForEach(cards) { c in
                     opens(c) {
                         HStack(spacing: 6) {
-                            RunMarkView(RunMark(c.glyph), c.glyph == .done ? p.ink(0.7) : p.run(c.hue), size: 9)
+                            RunMark(c.glyph).drawn(c.glyph == .done ? p.ink(0.7) : p.run(c.hue), 9)
                             Text(c.title).line(.footnote.medium, p.ink(0.85))
                         }
                         .padding(.horizontal, 10).frame(minHeight: 30)
@@ -159,7 +156,7 @@ struct RunsListView: View {
 /// The list's card: solid, a hairline edge.
 private struct GroupCard: ViewModifier {
     @Environment(\.palette) private var p
-    func body(content: Content) -> some View { content.padding(.vertical, 3).padding(.horizontal, 4).plate(18, p.cardSolid, edge: p.groupBorder) }
+    func body(content: Content) -> some View { content.inset(4, 3).plate(18, p.cardSolid, edge: p.groupBorder) }
 }
 
 extension Palette {
@@ -168,27 +165,43 @@ extension Palette {
     fileprivate var lineEdge: Color { wash(0.07, 0.06) }
 }
 
-// MARK: - Rows
-
-/// state · name · meter · figure · time · ›; a finished run: state · name · n of m · took · cost · ›.
-private struct RunLedgerRow: View {
-    var card: RunCardModel
+/// A run on one line of the list, in any of its styles.
+private struct RunRow: View {
+    var card: RunCardModel, style: RunsListStyle
     @Environment(\.palette) private var p
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .footnote) private var meterWidth: CGFloat = 34
     @ScaledMetric(relativeTo: .footnote) private var figureWidth: CGFloat = 38
     @ScaledMetric(relativeTo: .footnote) private var timeWidth: CGFloat = 52
 
+    private var tone: Color { p.run(card.hue) }
+    /// How far along, in the state's colour; a settled run's is the working blue.
+    private var share: Double { card.hero?.fraction.unit ?? 0 }
+    private var shareColor: Color { card.settled ? p.azure : tone }
+
     var body: some View {
-        let c = card, tone = p.run(c.hue)
-        HStack(spacing: 8) {
+        Group {
+            switch style {
+            case .ledger: ledger
+            case .twoLine: twoLine
+            case .fill: fill
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(card.spoken)
+    }
+
+    /// state · name · meter · figure · time · ›; a finished run: state · name · n of m · took · cost · ›.
+    private var ledger: some View {
+        let c = card
+        return HStack(spacing: 8) {
             // The state as a glyph in a tinted disc; a quiet run's is a moon.
             ZStack {
                 Circle().fill((c.glyph == .done ? p.ink : tone).opacity(c.settled ? 0.08 : 0.15))
                 if c.glyph == .stale {
-                    Image(systemName: "moon.fill").font(.system(size: 9, weight: .semibold)).foregroundStyle(tone)
+                    Icon("moon.fill", .fixed(9, .semibold), tone)
                 } else {
-                    RunMarkView(RunMark(c.glyph), c.glyph == .done ? p.ink(0.75) : tone)
+                    RunMark(c.glyph).drawn(c.glyph == .done ? p.ink(0.75) : tone)
                 }
             }
             .square(24)
@@ -197,71 +210,51 @@ private struct RunLedgerRow: View {
             if c.live {
                 // Large text needs the room for the name more than the meter.
                 if typeSize <= .large { RunMeter(card: c, height: 5, gap: 1, carets: false).frame(width: meterWidth) }
-                RunFigure(card: c, size: 15).frame(minWidth: figureWidth, alignment: .trailing)
-                RunStateWord(card: c).frame(minWidth: typeSize <= .large ? timeWidth : 0, alignment: .trailing)
+                figure(15).frame(minWidth: figureWidth, alignment: .trailing)
+                stateWord.frame(minWidth: typeSize <= .large ? timeWidth : 0, alignment: .trailing)
             } else {
                 if let tasks = c.receipt?.tasks { Text(tasks).set(.caption.medium.digits, p.muted2).fixedSize() }
                 if let took = c.receipt?.duration ?? c.hero?.side { Text(took).set(.caption.medium.digits, p.muted).fixedSize() }
                 Text(c.receipt?.cost.map { $0.replacingOccurrences(of: "about ", with: "~") } ?? "").set(.footnote.semibold.digits, p.ink(0.85))
                     .fixedSize().frame(minWidth: 40, alignment: .trailing)
             }
-            RunOpens()
+            opens
         }
         .padding(.horizontal, 8).frame(minHeight: 44)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(c.spoken)
     }
-}
 
-/// The name and figure, then the state's key and what's happening, over a hairline of progress.
-private struct RunTwoLineRow: View {
-    var card: RunCardModel
-    @Environment(\.palette) private var p
-
-    var body: some View {
-        let c = card, tone = p.run(c.hue), color = c.settled ? p.azure : tone, share = c.hero?.fraction.unit ?? 0
-        HStack(alignment: .center, spacing: 10) {
+    /// The name and figure, then the state's key and what's happening, over a hairline of progress.
+    private var twoLine: some View {
+        let c = card
+        return HStack(alignment: .center, spacing: 10) {
             RunTile(card: c, size: 26)
-            VStack(alignment: .leading, spacing: 3) {
+            Column(3) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(c.title).line(.subheadline.semibold, p.ink)
                     Spacer(minLength: 4)
-                    RunFigure(card: c, size: 16)
+                    figure(16)
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(c.needsInput ? "Asks" : c.page?.status.key ?? c.stateText).line(.caption.semibold.digits, c.settled ? p.ink(0.75) : tone).fixedSize()
                     if let line = c.page?.line, !line.isEmpty { Text(line).line(.caption.digits, p.muted) }
                 }
-                GeometryReader { g in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(p.meterTrack)
-                        if share > 0 { Capsule().fill(color).frame(width: max(g.size.width * share, 3)).shadow(color: color.opacity(0.6), radius: 3) }
-                    }
-                }
-                .frame(height: 3).padding(.top, 3)
+                p.thinBar(share, shareColor, track: p.meterTrack, least: 3, glow: shareColor.opacity(0.6)).frame(height: 3).padding(.top, 3)
             }
-            RunOpens()
+            opens
         }
-        .padding(.horizontal, 8).padding(.vertical, 9)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(c.spoken)
+        .inset(8, 9)
     }
-}
 
-/// A line that fills as the run gets along, tinted by its state.
-private struct RunFillRow: View {
-    var card: RunCardModel
-    @Environment(\.palette) private var p
-
-    var body: some View {
-        let c = card, tone = c.settled ? p.azure : p.run(c.hue), share = c.hero?.fraction.unit ?? 0, shape = RoundedRectangle(cornerRadius: 12)
-        HStack(spacing: 9) {
+    /// A line that fills as the run gets along, tinted by its state.
+    private var fill: some View {
+        let c = card, tone = shareColor, shape = RoundedRectangle(cornerRadius: 12)
+        return HStack(spacing: 9) {
             RunTile(card: c, size: 20)
             Text(c.title).line(.subheadline.semibold, p.ink)
             Spacer(minLength: 4)
             if let hero = c.hero { Text(hero.number + hero.unit).set(.caption.semibold.digits, p.muted).fixedSize() }
-            RunStateWord(card: c)
-            RunOpens()
+            stateWord
+            opens
         }
         .padding(.horizontal, 10).frame(minHeight: 44)
         .background {
@@ -288,15 +281,48 @@ private struct RunFillRow: View {
         }
         .overlay(shape.strokeBorder(p.lineEdge, lineWidth: 0.5))
         .contentShape(shape)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(c.spoken)
     }
+
+    /// "62%" or "7/9", in the state's colour when something's wrong.
+    private func figure(_ size: CGFloat) -> some View {
+        card.hero.map { hero in
+            HStack(alignment: .firstTextBaseline, spacing: 1) {
+                Text(hero.number).font(.number(size, .bold))
+                Text(hero.unit).font(.number((size * 0.72).rounded())).opacity(0.7)
+            }
+            .foregroundStyle(card.tone == .alert || card.tone == .warn ? tone : p.ink).lineLimit(1).fixedSize()
+        }
+    }
+
+    /// "asks" in rose, "quiet 18m" or the pause's clock in amber, "your turn", else the time left or spent.
+    private var stateWord: some View {
+        let c = card, font = Font.caption.semibold.digits
+        return Group {
+            if c.needsInput {
+                Text("asks").set(font, p.rose)
+            } else if c.glyph == .stale {
+                Text(c.page?.status.key.lowercased() ?? "quiet").set(font, p.amber)
+            } else if let limit = c.page?.limit {
+                HStack(spacing: 3) {
+                    Image(systemName: "pause.fill").font(.fixed(8, .bold))
+                    // "10:30 AM" → "10:30": the column has no room for the meridiem.
+                    Text(limit.pause.replacingOccurrences(of: " AM", with: "").replacingOccurrences(of: " PM", with: "")).font(font)
+                }
+                .foregroundStyle(p.amber)
+            } else if let flag = c.compactFlag {
+                Text(flag).set(font, flag == "waiting" ? p.muted : tone)
+            } else if let side = c.hero?.side {
+                Text(side).set(.caption.medium.digits, c.hero?.hourglass == true ? p.ink(0.75) : p.muted)
+            }
+        }
+        .lineLimit(1).fixedSize()
+    }
+
+    /// The "›" that says a line opens.
+    private var opens: some View { Icon("chevron.right", .caption2.bold, p.muted2).accessibilityHidden(true) }
 }
 
-// MARK: - Pieces
-
 extension RunCardModel {
-    var hue: RunHue { RunHue(tone, glyph: glyph) }
     /// A settled state (done, left, closed) and your turn draw quietly.
     var settled: Bool { tone == .neutral || tone == .quiet }
 
@@ -315,14 +341,14 @@ struct RunTile: View {
     var body: some View {
         let tone = p.run(card.hue), dot = (size * 0.42).rounded()
         if let provider = card.provider {
-            BrandTile(provider, size).overlay(alignment: .bottomTrailing) {
+            p.tile(provider, size).overlay(alignment: .bottomTrailing) {
                 Circle().fill(tone).square(dot)
                     .overlay(Circle().strokeBorder(p.cardSolid, lineWidth: 1.5))
                     .shadow(color: card.settled ? .clear : tone.opacity(0.7), radius: 3)
                     .offset(x: dot * 0.33, y: dot * 0.33)
             }
         } else {
-            RunMarkView(RunMark(card.glyph), tone, size: size / 2).square(size).plate(size * 0.27, p.chipFill)
+            RunMark(card.glyph).drawn(tone, size / 2).square(size).plate(size * 0.27, p.chipFill)
         }
     }
 }
@@ -330,65 +356,15 @@ struct RunTile: View {
 /// The task map; a plain bar when the card has one to `bar` height, five cells when there's neither.
 struct RunMeter: View {
     var card: RunCardModel, height: CGFloat, gap: CGFloat, carets = true, bar: CGFloat? = nil
+    @Environment(\.palette) private var p
 
     var body: some View {
         if !card.segments.isEmpty {
-            RunTaskMap(card.segments.map { RunMapBlock($0) }, height: height, gap: gap, carets: carets)
+            p.taskMap(card.segments.map { RunMapBlock($0) }, height: height, gap: gap, carets: carets)
         } else if let bar, let progress = card.bar {
-            RunProgressBar(done: progress.done, inFlight: progress.inFlight, height: bar)
+            p.progress(progress.done, inFlight: progress.inFlight, height: bar)
         } else if let hero = card.hero {
-            CellMeter(card.tone == .warn ? .tight : .plenty, cells: Int((hero.fraction.unit * 5).rounded()), height: height)
+            p.meter(card.tone == .warn ? .tight : .plenty, cells: Int((hero.fraction.unit * 5).rounded()), height: height)
         }
     }
-}
-
-/// "62%" or "7/9", in the state's colour when something's wrong.
-private struct RunFigure: View {
-    var card: RunCardModel, size: CGFloat
-    @Environment(\.palette) private var p
-
-    var body: some View {
-        if let hero = card.hero {
-            HStack(alignment: .firstTextBaseline, spacing: 1) {
-                Text(hero.number).font(.number(size, .bold))
-                Text(hero.unit).font(.number((size * 0.72).rounded())).opacity(0.7)
-            }
-            .foregroundStyle(card.tone == .alert || card.tone == .warn ? p.run(card.hue) : p.ink).lineLimit(1).fixedSize()
-        }
-    }
-}
-
-/// "asks" in rose, "quiet 18m" or the pause's clock in amber, "your turn", else the time left or spent.
-private struct RunStateWord: View {
-    var card: RunCardModel
-    @Environment(\.palette) private var p
-
-    var body: some View {
-        let c = card, font = Font.caption.semibold.digits
-        Group {
-            if c.needsInput {
-                Text("asks").set(font, p.rose)
-            } else if c.glyph == .stale {
-                Text(c.page?.status.key.lowercased() ?? "quiet").set(font, p.amber)
-            } else if let limit = c.page?.limit {
-                HStack(spacing: 3) {
-                    Image(systemName: "pause.fill").font(.system(size: 8, weight: .bold))
-                    // "10:30 AM" → "10:30": the column has no room for the meridiem.
-                    Text(limit.pause.replacingOccurrences(of: " AM", with: "").replacingOccurrences(of: " PM", with: "")).font(font)
-                }
-                .foregroundStyle(p.amber)
-            } else if let flag = c.compactFlag {
-                Text(flag).set(font, flag == "waiting" ? p.muted : p.run(c.hue))
-            } else if let side = c.hero?.side {
-                Text(side).set(.caption.medium.digits, c.hero?.hourglass == true ? p.ink(0.75) : p.muted)
-            }
-        }
-        .lineLimit(1).fixedSize()
-    }
-}
-
-/// The "›" that says a line opens.
-private struct RunOpens: View {
-    @Environment(\.palette) private var p
-    var body: some View { Image(systemName: "chevron.right").font(.caption2.bold).foregroundStyle(p.muted2).accessibilityHidden(true) }
 }

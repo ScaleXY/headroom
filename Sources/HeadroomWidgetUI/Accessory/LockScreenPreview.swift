@@ -7,11 +7,12 @@ public struct LockScreenPreview: View {
     var feed: WidgetFeed, now: Date
     public init(feed: WidgetFeed, now: Date) { self.feed = feed; self.now = now }
 
+    public static let wallpaper = [rgb(0.10, 0.13, 0.31), rgb(0.23, 0.16, 0.36), rgb(0.06, 0.18, 0.27)]
+
     public var body: some View {
         let focus = feed.focus, second = feed.providers.first { $0.hasReading && $0.key != focus?.key }
         ZStack {
-            LinearGradient([Color(red: 0.10, green: 0.13, blue: 0.31), Color(red: 0.23, green: 0.16, blue: 0.36),
-                            Color(red: 0.06, green: 0.18, blue: 0.27)], from: .topLeading, to: .bottomTrailing)
+            LinearGradient(Self.wallpaper, from: .topLeading, to: .bottomTrailing)
             VStack(spacing: 0) {
                 Text(now, format: .dateTime.weekday(.wide).day().month(.wide)).set(15, .semibold, .white.opacity(0.85)).padding(.top, 44)
                 Text(now, format: .dateTime.hour(.defaultDigits(amPM: .omitted)).minute())

@@ -35,43 +35,29 @@ extension WidgetProvider {
     }
 }
 
-/// A limit's name, what's left of it and a thin bar: "5-hour · resets 12:12 PM  58%".
-public struct LimitBar: View {
-    var line: LimitLine
-    /// The short name alone.
-    var compact: Bool
-    var dim: Bool
-    @Environment(\.palette) private var p
-
-    public init(_ line: LimitLine, compact: Bool = false, dim: Bool = false) { self.line = line; self.compact = compact; self.dim = dim }
-
-    public var body: some View {
-        let tone = line.warning.map { p.tone($0).text } ?? p.ink(0.78), percent = Int((max(0, line.left) * 100).rounded())
-        VStack(spacing: 3) {
+@MainActor
+extension Palette {
+    /// A limit's name (the short one alone when `compact`), what's left of it and a thin bar: "5-hour · resets 12:12 PM  58%".
+    public func limit(_ line: LimitLine, compact: Bool = false, dim: Bool = false) -> some View {
+        let tone = line.warning.map { tone($0).text } ?? ink(0.78)
+        return VStack(spacing: 3) {
             HStack(spacing: 4) {
                 if compact {
-                    Text(line.short).foregroundStyle(p.muted)
+                    Text(line.short).foregroundStyle(muted)
                 } else {
-                    let name = Text(line.name).foregroundStyle(p.ink(0.85))
+                    let name = Text(line.name).foregroundStyle(ink(0.85))
                     ViewThatFits(in: .horizontal) {
-                        (name + Text(line.detail.map { " · \($0)" } ?? "").foregroundStyle(p.muted)).fixedSize()
+                        (name + Text(line.detail.map { " · \($0)" } ?? "").foregroundStyle(muted)).fixedSize()
                         name
                     }
                 }
                 Spacer(minLength: 2)
-                Text("\(percent)%").fontWeight(.bold).monospacedDigit().foregroundStyle(line.warning == nil ? p.ink : tone)
+                Text(line.left.percent).fontWeight(.bold).monospacedDigit().foregroundStyle(line.warning == nil ? ink : tone)
             }
-            .font(.system(size: 9.5, weight: .semibold)).lineLimit(1)
-            GeometryReader { g in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(p.ink(0.14))
-                    Capsule().fill(tone).frame(width: line.left <= 0 ? 0 : max(3.5, g.size.width * min(line.left, 1))).widgetAccentable()
-                }
-            }
-            .frame(height: 3.5)
-            .opacity(dim ? 0.5 : 1)
+            .font(.fixed(9.5, .semibold)).lineLimit(1)
+            thinBar(line.left, tone, track: ink(0.14), least: 3.5).frame(height: 3.5).opacity(dim ? 0.5 : 1)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(line.name), \(percent) percent left" + (line.detail.map { ", \($0)" } ?? ""))
+        .accessibilityLabel("\(line.name), \(line.left.percent.dropLast()) percent left" + (line.detail.map { ", \($0)" } ?? ""))
     }
 }

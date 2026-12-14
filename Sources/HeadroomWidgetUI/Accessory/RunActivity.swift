@@ -53,7 +53,7 @@ public struct RunActivityState: Codable, Hashable, Sendable {
         let card = presenter.card(d), declared = d.hasDeclaredTasks || d.mirrored, agents = d.counts.total
         func share(_ plan: Double, _ count: Int) -> Double? { declared ? plan : agents > 0 ? Double(count) / Double(agents) : nil }
         return RunActivityState(
-            title: card.title, stateText: card.stateText, mark: RunMark(card.glyph), hue: RunHue(card.tone, glyph: card.glyph),
+            title: card.title, stateText: card.stateText, mark: RunMark(card.glyph), hue: card.hue,
             provider: card.provider, figure: declared ? card.headline : presenter.shortFigure(d),
             done: share(d.progress.done, d.counts.finished), inFlight: share(d.progress.inFlight, d.counts.running),
             detail: declared ? card.counts ?? (agents > 0 ? d.counts.line : nil) : card.headline,
@@ -102,7 +102,7 @@ public struct RunActivityView: View {
         case .watch:
             HStack(spacing: 8) {
                 ring(4).square(36)
-                VStack(alignment: .leading, spacing: 0) {
+                Column(0) {
                     Text(state.figure).set(.number(17), .white)
                     Text(state.stateText).line(11, p.run(state.hue == .neutral ? .quiet : state.hue))
                 }
@@ -112,11 +112,20 @@ public struct RunActivityView: View {
                 ring(3).square(28)
                 Text(state.figure).font(.number(17))
             }
-        case .center: Text(state.title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-        case .trailing: RunStateCapsule(state.stateText, hue: state.hue, compact: true).frame(maxWidth: 150, alignment: .trailing)
+        case .center: Text(state.title).font(.fixed(13, .semibold)).lineLimit(1)
+        case .trailing:
+            // The state as a tinted capsule with a dot.
+            let strong = state.hue != .neutral
+            HStack(spacing: 5) {
+                Circle().fill(color).square(6)
+                Text(state.stateText).line(11, .semibold, color)
+            }
+            .padding(.leading, 7).padding(.trailing, 8).padding(.vertical, 3)
+            .plate(Capsule(), color.opacity(strong ? 0.13 : 0.08), edge: color.opacity(strong ? 0.32 : 0.18))
+            .frame(maxWidth: 150, alignment: .trailing)
         case .bottom:
             // The question's first line when there is one, then the map or bar, the counts and the finish.
-            VStack(alignment: .leading, spacing: 6) {
+            Column(6) {
                 question
                 progress(7)
                 HStack(spacing: 8) {
@@ -125,7 +134,7 @@ public struct RunActivityView: View {
                     if let finish = state.finishText(copy) { Text("Done \(finish)").line(.number(11), p.muted) }
                 }
             }
-        case .compactLeading: RunMarkView(state.mark, color, size: 16)
+        case .compactLeading: state.mark.drawn(color, 16)
         case .compactTrailing: Text(state.figure).line(.number(14), figureColor(.white)).frame(maxWidth: 64)
         case .minimal: ring(2.5)
         }
@@ -134,8 +143,8 @@ public struct RunActivityView: View {
     /// Done so far (finished agents for a run with no plan), tinted by the state.
     private func ring(_ width: CGFloat) -> some View {
         ZStack {
-            Ring(state.done ?? 0, Tone(top: color, bottom: color, glow: .clear, text: color), width: width)
-            RunMarkView(state.mark, color, size: 9)
+            p.ring(state.done ?? 0, Tone(top: color, bottom: color, glow: .clear, text: color), width: width)
+            state.mark.drawn(color, 9)
         }
     }
 
@@ -143,9 +152,9 @@ public struct RunActivityView: View {
     @ViewBuilder
     private func progress(_ height: CGFloat) -> some View {
         if let blocks = state.blocks, !blocks.isEmpty {
-            RunTaskMap(blocks, height: height)
+            p.taskMap(blocks, height: height)
         } else if let done = state.done {
-            RunProgressBar(done: done, inFlight: state.inFlight ?? 0, height: height)
+            p.progress(done, inFlight: state.inFlight ?? 0, height: height)
         }
     }
 
@@ -154,7 +163,7 @@ public struct RunActivityView: View {
     private var question: some View {
         if let text = state.question {
             HStack(alignment: .firstTextBaseline, spacing: 5) {
-                Image(systemName: "questionmark.bubble.fill").font(.system(size: 11, weight: .semibold)).foregroundStyle(p.rose)
+                Icon("questionmark.bubble.fill", .fixed(11, .semibold), p.rose)
                 Text(text).line(12, p.ink).privacySensitive()
             }
         }
@@ -166,14 +175,14 @@ public struct RunActivityView: View {
     /// was updated.
     private var lockScreen: some View {
         let finish = state.finishAt.flatMap { $0 > now && state.live ? copy.when($0) : nil }
-        return VStack(alignment: .leading, spacing: 10) {
+        return Column(10) {
             HStack(spacing: 8) {
-                if let provider = state.provider { BrandTile(provider, 22) } else { RunMarkView(state.mark, color, size: 16) }
+                if let provider = state.provider { p.tile(provider, 22) } else { state.mark.drawn(color, 16) }
                 ActivityTitle(title: state.title, subtitle: state.subtitle)
                 Spacer(minLength: 6)
                 VStack(alignment: .trailing, spacing: 0) {
                     Text(finish ?? state.figure).line(.number(24), figureColor(p.ink)).minimumScaleFactor(0.7)
-                    Caps(finish != nil ? "done by" : state.blocks == nil && state.done == nil ? "finished" : "done")
+                    p.caps(finish != nil ? "done by" : state.blocks == nil && state.done == nil ? "finished" : "done")
                 }
             }
             HStack(spacing: 10) {
@@ -184,7 +193,7 @@ public struct RunActivityView: View {
                 if state.question != nil {
                     question
                 } else {
-                    RunMarkView(state.mark, color, size: 10)
+                    state.mark.drawn(color, 10)
                     Text(state.stateText).line(12, state.hue == .neutral || state.hue == .quiet ? p.muted : color)
                 }
                 Spacer(minLength: 4)
@@ -194,7 +203,7 @@ public struct RunActivityView: View {
                 RunUpdatedText(updatedAt: state.updatedAt, now: now)
                 Text(" · " + state.subtitle).lineLimit(1)
             }
-            .font(.system(size: 10, weight: .medium)).foregroundStyle(p.muted2)
+            .font(.fixed(10, .medium)).foregroundStyle(p.muted2)
         }
         .padding(14)
     }

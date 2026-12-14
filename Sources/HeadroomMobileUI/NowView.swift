@@ -33,7 +33,7 @@ struct NowView: View {
                             }
                             .padding(.top, 8)
                         } label: {
-                            Text("Not signed in on any Mac, or hidden (\(inactive.count))").font(.footnote.semibold).foregroundStyle(.secondary)
+                            Text("Not signed in on any Mac, or hidden (\(inactive.count))").set(.footnote.semibold, .secondary)
                         }
                         .padding(.horizontal, 4)
                     }
@@ -51,8 +51,8 @@ struct NowView: View {
         let when = TimeFormat.freshness(since: account.updatedAt, now: model.reader.now)
         let seen = (when == "now" ? "Seen just now" : "Last seen \(when) ago") + (account.projected ? " · renewed since" : "")
         return HStack(spacing: 12) {
-            BrandTile(account.provider, 24)
-            VStack(alignment: .leading, spacing: 2) {
+            p.tile(account.provider, 24)
+            Column(2) {
                 Text(account.label).line(.subheadline.semibold, p.ink)
                 Text(seen).set(.caption, p.muted)
             }

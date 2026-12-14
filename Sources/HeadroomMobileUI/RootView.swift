@@ -34,6 +34,7 @@ public struct HeadroomRootView: View {
     @SceneStorage("section") private var section: MobileSection = .now
     @SceneStorage("sidebar.account") private var sidebarAccount: String?
     @State private var path: [String] = []
+    @Environment(\.palette) private var p
     /// A link to open at launch (UI tests and screenshots pass `-HeadroomOpen <url>`).
     var launchURL: URL?
 
@@ -120,11 +121,11 @@ public struct HeadroomRootView: View {
 
     private func row(_ account: MergedAccount) -> some View {
         HStack(spacing: 10) {
-            BrandTile(account.provider, 22)
-            VStack(alignment: .leading, spacing: 1) {
+            p.tile(account.provider, 22)
+            Column(1) {
                 Text(account.label).font(.subheadline.semibold).lineLimit(1)
                 if let w = model.reader.feed.account(account.id)?.week {
-                    Text("\(w.left.percent) left · \(w.state.word)").font(.caption).foregroundStyle(.secondary)
+                    Text("\(w.left.percent) left · \(w.state.word)").set(.caption, .secondary)
                 }
             }
         }

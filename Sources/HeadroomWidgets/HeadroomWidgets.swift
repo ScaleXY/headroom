@@ -65,8 +65,8 @@ struct SessionWidget: Widget {
 @MainActor
 private func configuration(_ kind: HeadroomWidgetKind) -> some WidgetConfiguration {
     StaticConfiguration(kind: kind.kind, provider: FeedProvider()) { EntryView(kind: kind, entry: $0) }
-        .configurationDisplayName(kind.title)
-        .description(kind.summary)
+        .configurationDisplayName(kind.gallery.title)
+        .description(kind.gallery.summary)
         .supportedFamilies(kind.families)
         .contentMarginsDisabled()
 }
