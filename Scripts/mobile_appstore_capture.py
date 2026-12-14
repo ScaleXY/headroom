@@ -31,95 +31,79 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 BUILD = ROOT / "build/appstore-mobile"
 RAW = BUILD / "raw"
-PROJECT = ROOT / "Mobile/HeadroomScreenshots.xcodeproj"
-DD = {"ios": BUILD / "dd-ios", "watch": BUILD / "dd-watch"}
-SCHEME = {"ios": "HeadroomScreenshots", "watch": "HeadroomWatchScreenshots"}
-UNSIGNED = ["CODE_SIGN_IDENTITY=-", "CODE_SIGN_STYLE=Manual", "DEVELOPMENT_TEAM=", "HEADROOM_CLOUDKIT=NO"]
+# For each kind of device: the scheme, the platform, and the screenshot flow with the seconds it takes to reach 9:41.
+KINDS = {
+    "ios": ("HeadroomScreenshots", "iOS Simulator", "HeadroomScreenshotUITests/ScreenshotTests", 40),
+    "watch": ("HeadroomWatchScreenshots", "watchOS Simulator", "HeadroomWatchScreenshotUITests/WatchCaptureTests/testScreenshots", 45),
+}
 
-# One simulator per App Store size. `size` is the screenshot in pixels, upright.
+# One simulator per App Store size; the previews record the Duo's outer `display`, by its size in pixels.
 DEVICES = {
-    "iphone": dict(type="iPhone-18-Pro", kind="ios", size=(1206, 2622)),
-    "duo": dict(type="iPhone-Duo", kind="ios", size=(1398, 2034), display=(1398, 2034)),
-    "ipad": dict(type="iPad-Pro-13-inch-M5-12GB", kind="ios", size=(2752, 2064), landscape=True),
-    "watch-ultra-4": dict(type="Apple-Watch-Ultra-4-49mm", kind="watch", size=(422, 514)),
-    "watch-series-12": dict(type="Apple-Watch-Series-12-46mm", kind="watch", size=(416, 496)),
-    "watch-series-9": dict(type="Apple-Watch-Series-9-45mm", kind="watch", size=(396, 484)),
+    "iphone": dict(type="iPhone-18-Pro"),
+    "duo": dict(type="iPhone-Duo", display=(1398, 2034)),
+    "ipad": dict(type="iPad-Pro-13-inch-M5-12GB", landscape=True),
+    "watch-ultra-4": dict(type="Apple-Watch-Ultra-4-49mm"),
+    "watch-series-12": dict(type="Apple-Watch-Series-12-46mm"),
+    "watch-series-9": dict(type="Apple-Watch-Series-9-45mm"),
     # Series 6 can't run watchOS 27; SE 3 (44 mm) has the same 368 x 448 screen.
-    "watch-se-3": dict(type="Apple-Watch-SE-3-44mm", kind="watch", size=(368, 448)),
+    "watch-se-3": dict(type="Apple-Watch-SE-3-44mm"),
 }
 PREVIEWS = ["Pace", "Session", "Activity"]
+
+
+def kind_of(key):
+    return "watch" if key.startswith("watch") else "ios"
 
 
 def log(*a):
     print(time.strftime("%H:%M:%S"), *a, flush=True)
 
 
-def run(cmd, check=True, quiet=True, **kw):
-    out = subprocess.DEVNULL if quiet else None
-    return subprocess.run(cmd, check=check, stdout=kw.pop("stdout", out), stderr=kw.pop("stderr", out), **kw)
+def simctl(*args, **kw):
+    subprocess.run(["xcrun", "simctl", *args], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kw)
 
 
-def simctl_json(*what):
-    return json.loads(subprocess.check_output(["xcrun", "simctl", "list", "-j", *what]))
+def simctl_output(*args):
+    return subprocess.check_output(["xcrun", "simctl", *args], text=True)
+
+
+def simulators():
+    """Every simulator, with the runtime it belongs to."""
+    return [{**d, "runtime": runtime} for runtime, devices in json.loads(simctl_output("list", "-j", "devices"))["devices"].items() for d in devices]
 
 
 # MARK: Simulators
 
-def runtime_for(type_id):
-    """The newest available runtime that supports this device type."""
-    best = None
-    for r in simctl_json("runtimes")["runtimes"]:
-        if not r.get("isAvailable"):
-            continue
-        if any(d["identifier"] == type_id for d in r.get("supportedDeviceTypes", [])):
-            v = tuple(int(x) for x in r["version"].split("."))
-            if best is None or v > best[0]:
-                best = (v, r["identifier"], r["name"])
-    if not best:
-        sys.exit(f"No simulator runtime supports {type_id}. Install it in Xcode → Settings → Components.")
-    return best[1], best[2]
-
-
 def device_for(key):
-    spec = DEVICES[key]
-    type_id = "com.apple.CoreSimulator.SimDeviceType." + spec["type"]
-    runtime, runtime_name = runtime_for(type_id)
+    """This size's simulator on the newest available runtime that supports it, made if it's not there yet."""
+    type_id = "com.apple.CoreSimulator.SimDeviceType." + DEVICES[key]["type"]
+    runtimes = [r for r in json.loads(simctl_output("list", "-j", "runtimes"))["runtimes"] if r.get("isAvailable")
+                and any(d["identifier"] == type_id for d in r.get("supportedDeviceTypes", []))]
+    if not runtimes:
+        sys.exit(f"No simulator runtime supports {type_id}. Install it in Xcode → Settings → Components.")
+    runtime = max(runtimes, key=lambda r: [int(x) for x in r["version"].split(".")])
     name = f"Headroom Capture {key}"
-    for rid, devs in simctl_json("devices")["devices"].items():
-        for d in devs:
-            if d["name"] == name and rid == runtime and d.get("isAvailable"):
-                return d["udid"], runtime_name, False
-    udid = subprocess.check_output(["xcrun", "simctl", "create", name, type_id, runtime], text=True).strip()
-    return udid, runtime_name, True
-
-
-def booted(udid):
-    for devs in simctl_json("devices")["devices"].values():
-        for d in devs:
-            if d["udid"] == udid:
-                return d["state"] == "Booted"
-    return False
+    for d in simulators():
+        if d["name"] == name and d["runtime"] == runtime["identifier"] and d.get("isAvailable"):
+            return d["udid"], runtime["name"]
+    return simctl_output("create", name, type_id, runtime["identifier"]).strip(), runtime["name"] + " (new)"
 
 
 def boot(udid, tz=None):
-    env = dict(os.environ)
-    if tz:
-        env["SIMCTL_CHILD_TZ"] = tz
-    run(["xcrun", "simctl", "boot", udid], check=False, env=env)
-    run(["xcrun", "simctl", "bootstatus", udid, "-b"], check=False)
+    simctl("boot", udid, env={**os.environ, **({"SIMCTL_CHILD_TZ": tz} if tz else {})})
+    simctl("bootstatus", udid, "-b")
 
 
 def shutdown(udid):
-    if booted(udid):
-        run(["xcrun", "simctl", "shutdown", udid], check=False)
+    if any(d["udid"] == udid and d["state"] == "Booted" for d in simulators()):
+        simctl("shutdown", udid)
 
 
 def configure(udid):
     """US English and 12-hour time, so the status bar reads 9:41 and times read 1:53 PM."""
     boot(udid)
-    for args in (["AppleLocale", "-string", "en_US"], ["AKLastLocale", "-string", "en_US"],
-                 ["AppleICUForce24HourTime", "-bool", "NO"], ["AppleLanguages", "-array", "en"]):
-        run(["xcrun", "simctl", "spawn", udid, "defaults", "write", "-g", *args], check=False)
+    for setting in ("AppleLocale -string en_US", "AKLastLocale -string en_US", "AppleICUForce24HourTime -bool NO", "AppleLanguages -array en"):
+        simctl("spawn", udid, "defaults", "write", "-g", *setting.split())
     shutdown(udid)
 
 
@@ -131,12 +115,12 @@ def zone_reading(hour, minute, lead):
         offset -= 24 * 60
     if offset < -12 * 60:
         offset += 24 * 60
-    return "GMT%s%02d%02d" % ("-" if offset < 0 else "+", abs(offset) // 60, abs(offset) % 60)
+    return "GMT%s%02d%02d" % ("-" if offset < 0 else "+", *divmod(abs(offset), 60))
 
 
 def fresh_boot(key, udid, lead):
     """Reboots in a zone where it's 9:41 `lead` seconds from now; pins full signal and battery."""
-    ios = DEVICES[key]["kind"] == "ios"
+    ios = kind_of(key) == "ios"
     shutdown(udid)
     tz = zone_reading(9, 41, lead + (20 if ios else 0))
     if ios:
@@ -147,77 +131,70 @@ def fresh_boot(key, udid, lead):
         shutdown(udid)
     boot(udid, tz)
     if ios:
-        run(["xcrun", "simctl", "ui", udid, "appearance", "dark"], check=False)
-        run(["xcrun", "simctl", "status_bar", udid, "override", "--dataNetwork", "wifi", "--wifiMode", "active",
-             "--wifiBars", "3", "--cellularMode", "active", "--cellularBars", "4", "--batteryState", "discharging",
-             "--batteryLevel", "100", "--operatorName", ""], check=False)
+        simctl("ui", udid, "appearance", "dark")
+        simctl("status_bar", udid, "override", "--dataNetwork", "wifi", "--wifiMode", "active", "--wifiBars", "3", "--cellularMode", "active",
+               "--cellularBars", "4", "--batteryState", "discharging", "--batteryLevel", "100", "--operatorName", "")
     time.sleep(4)
     return tz
 
 
-def display_id(udid, size):
-    """The framebuffer of the given pixel size (the Duo's outer display), for recordVideo."""
-    out = subprocess.check_output(["xcrun", "simctl", "io", udid, "enumerate"], text=True)
-    for block in out.split("Port:"):
+def display_args(udid, size):
+    """Points recordVideo at the framebuffer of the given pixel size (the Duo's outer display)."""
+    for block in simctl_output("io", udid, "enumerate").split("Port:"):
         m = re.search(r"UUID: (\S+)", block)
         if m and f"Default width: {size[0]}" in block and f"Default height: {size[1]}" in block:
-            return m.group(1)
-    return None
+            return [f"--display={m.group(1)}"]
+    return []
 
 
 # MARK: Tests
 
+def xcodebuild(action, kind, destination, *args, logfile, **kw):
+    """Runs one of the screenshot schemes into a log, and says whether it worked."""
+    with open(logfile, "w") as f:
+        return subprocess.run(["xcodebuild", action, "-project", str(ROOT / "Mobile/HeadroomScreenshots.xcodeproj"), "-scheme", KINDS[kind][0],
+                               "-destination", destination, "-derivedDataPath", str(BUILD / f"dd-{kind}"), *args],
+                              stdout=f, stderr=subprocess.STDOUT, **kw).returncode == 0
+
+
 def build(kinds):
     log("Generating Mobile/HeadroomScreenshots.xcodeproj")
-    run(["xcodegen", "generate", "--spec", "screenshots.yml"], cwd=ROOT / "Mobile")
+    subprocess.run(["xcodegen", "generate", "--spec", "screenshots.yml"], cwd=ROOT / "Mobile", check=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for kind in kinds:
-        platform = "iOS Simulator" if kind == "ios" else "watchOS Simulator"
-        log(f"Building {SCHEME[kind]} for the {platform}")
+        scheme, platform, *_ = KINDS[kind]
+        log(f"Building {scheme} for the {platform}")
         logfile = BUILD / f"build-{kind}.log"
-        with open(logfile, "w") as f:
-            r = subprocess.run(["xcodebuild", "build-for-testing", "-project", str(PROJECT), "-scheme", SCHEME[kind],
-                                "-destination", f"generic/platform={platform}", "-derivedDataPath", str(DD[kind]), *UNSIGNED],
-                               stdout=f, stderr=subprocess.STDOUT)
-        if r.returncode:
+        if not xcodebuild("build-for-testing", kind, f"generic/platform={platform}", "CODE_SIGN_IDENTITY=-", "CODE_SIGN_STYLE=Manual",
+                          "DEVELOPMENT_TEAM=", "HEADROOM_CLOUDKIT=NO", logfile=logfile):
             sys.exit(f"Build failed; see {logfile}")
 
 
 def xctest(key, udid, only, env, logname):
-    kind = DEVICES[key]["kind"]
-    full_env = dict(os.environ)
-    full_env.update({f"TEST_RUNNER_{k}": v for k, v in env.items()})
     logfile = RAW / key / f"{logname}.log"
-    with open(logfile, "w") as f:
-        r = subprocess.run(["xcodebuild", "test-without-building", "-project", str(PROJECT), "-scheme", SCHEME[kind],
-                            "-destination", f"platform={'iOS' if kind == 'ios' else 'watchOS'} Simulator,id={udid}",
-                            "-derivedDataPath", str(DD[kind]), f"-only-testing:{only}"],
-                           stdout=f, stderr=subprocess.STDOUT, env=full_env)
-    if r.returncode:
+    if not xcodebuild("test-without-building", kind_of(key), f"platform={KINDS[kind_of(key)][1]},id={udid}", f"-only-testing:{only}",
+                      logfile=logfile, env={**os.environ, **{f"TEST_RUNNER_{k}": v for k, v in env.items()}}):
         raise RuntimeError(f"{key}: {only} failed; see {logfile}")
 
 
 def screenshots(key, udid):
-    kind = DEVICES[key]["kind"]
     out = RAW / key / "screens"
     out.mkdir(parents=True, exist_ok=True)
     for f in out.glob("*.png"):
         f.unlink()
-    tz = fresh_boot(key, udid, lead=40 if kind == "ios" else 45)
-    only = ("HeadroomScreenshotUITests/ScreenshotTests" if kind == "ios"
-            else "HeadroomWatchScreenshotUITests/WatchCaptureTests/testScreenshots")
+    *_, flow, lead = KINDS[kind_of(key)]
+    tz = fresh_boot(key, udid, lead)
     log(f"{key}: screenshots ({tz})")
-    xctest(key, udid, only, {"HR_SHOT_DIR": str(out), "HR_TZ": tz}, "screenshots")
+    xctest(key, udid, flow, {"HR_SHOT_DIR": str(out), "HR_TZ": tz}, "screenshots")
     log(f"{key}: {len(list(out.glob('*.png')))} screenshots")
 
 
 class Recorder:
     """`simctl io recordVideo` in the background, started and stopped around one flow."""
 
-    def __init__(self, udid, path, display=None):
-        cmd = ["xcrun", "simctl", "io", udid, "recordVideo", "--codec=h264", "--force"]
-        if display:
-            cmd.append(f"--display={display}")
-        self.proc = subprocess.Popen(cmd + [str(path)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    def __init__(self, udid, path, display):
+        self.proc = subprocess.Popen(["xcrun", "simctl", "io", udid, "recordVideo", "--codec=h264", "--force", *display, str(path)],
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         self.started = None
         self.ready = threading.Event()
         threading.Thread(target=self._watch, daemon=True).start()
@@ -243,13 +220,12 @@ def previews(key, udid):
     spec = DEVICES[key]
     out = RAW / key / "previews"
     out.mkdir(parents=True, exist_ok=True)
-    display = display_id(udid, spec["display"]) if spec.get("display") else None
+    display = display_args(udid, spec["display"]) if "display" in spec else []
     for name in PREVIEWS:
         marks = out / f"{name}.marks"
         marks.unlink(missing_ok=True)
         tz = fresh_boot(key, udid, lead=55)
-        if display:
-            display = display_id(udid, spec["display"]) or display
+        display = display and display_args(udid, spec["display"]) or display
         log(f"{key}: preview {name} ({tz})")
         rec = Recorder(udid, out / f"{name}.mov", display)
         try:
@@ -259,21 +235,20 @@ def previews(key, udid):
             time.sleep(1)
             rec.stop()
         m = dict(line.split() for line in marks.read_text().splitlines() if line.strip())
-        info = {"recordingStarted": rec.started, "start": float(m["start"]), "end": float(m["end"]),
-                "landscape": bool(spec.get("landscape"))}
+        info = {"recordingStarted": rec.started, "start": float(m["start"]), "end": float(m["end"]), "landscape": "landscape" in spec}
         (out / f"{name}.json").write_text(json.dumps(info, indent=2))
         log(f"{key}: preview {name}: {info['end'] - info['start']:.1f} s")
 
 
 def capture(key, do_shots, do_previews):
-    udid, runtime, created = device_for(key)
+    udid, runtime = device_for(key)
     (RAW / key).mkdir(parents=True, exist_ok=True)
-    log(f"{key}: {udid} on {runtime}{' (new)' if created else ''}")
+    log(f"{key}: {udid} on {runtime}")
     configure(udid)
     try:
         if do_shots:
             screenshots(key, udid)
-        if do_previews and DEVICES[key]["kind"] == "ios":
+        if do_previews and kind_of(key) == "ios":
             previews(key, udid)
     finally:
         shutdown(udid)
@@ -282,9 +257,8 @@ def capture(key, do_shots, do_previews):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--only", help="comma-separated devices: " + ", ".join(DEVICES))
-    parser.add_argument("--skip-build", action="store_true")
-    parser.add_argument("--no-screenshots", action="store_true")
-    parser.add_argument("--no-previews", action="store_true")
+    for flag in ("--skip-build", "--no-screenshots", "--no-previews"):
+        parser.add_argument(flag, action="store_true")
     parser.add_argument("--previews", help="comma-separated previews to record: " + ", ".join(PREVIEWS))
     args = parser.parse_args()
     keys = args.only.split(",") if args.only else list(DEVICES)
@@ -294,14 +268,12 @@ def main():
         if k not in DEVICES:
             sys.exit(f"Unknown device {k}")
     BUILD.mkdir(parents=True, exist_ok=True)
-    kinds = sorted({DEVICES[k]["kind"] for k in keys})
-    if not args.skip_build:
-        build(kinds)
-    failures = []
     # The phones and the iPad run side by side, then the watches.
-    for group in ([k for k in keys if DEVICES[k]["kind"] == "ios"], [k for k in keys if DEVICES[k]["kind"] == "watch"]):
-        if not group:
-            continue
+    groups = {kind: group for kind in KINDS if (group := [k for k in keys if kind_of(k) == kind])}
+    if not args.skip_build:
+        build(groups)
+    failures = []
+    for group in groups.values():
         with ThreadPoolExecutor(len(group)) as pool:
             futures = {k: pool.submit(capture, k, not args.no_screenshots, not args.no_previews) for k in group}
             for k, f in futures.items():
