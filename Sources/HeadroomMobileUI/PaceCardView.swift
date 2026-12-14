@@ -40,7 +40,7 @@ struct PaceCardView: View {
             }
             if let verdict = card.verdict {
                 Column(3) {
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Line(10) {
                         Text(verdict.primary).set(.subheadline.medium, p.ink).wraps()
                         Spacer(minLength: 0)
                         if !verdict.multipleText.isEmpty {
@@ -57,8 +57,8 @@ struct PaceCardView: View {
             if full, !card.rows.isEmpty { VStack(spacing: 8) { Each(card.rows) { _, row in detail(row) } } }
         }
         .padding(16)
-        .signatureCard(account.provider, state: card.meter?.state ?? card.verdict?.state)
-        .accessibilityElement(children: .combine)
+        .signatureCard(p, account.provider, state: card.meter?.state ?? card.verdict?.state)
+        .together()
         .accessibilityLabel(spoken(card))
     }
 

@@ -2,78 +2,131 @@ import HeadroomKit
 import HeadroomWidgetUI
 import SwiftUI
 
-/// A run's own page, opened from the runs list, in the style Settings picks, as the Mac draws it.
+/// A run's own page, pushed from the list. It follows the synced run as it changes, and its menu
+/// switches the page style for every run.
+struct RunPageScreen: View {
+    var model: MobileModel
+    var id: String
+    /// As stored: a value this version doesn't know checks nothing in the menu, and reads as a briefing.
+    @AppStorage(RunStyleKeys.page) private var stored = RunPageStyle.briefing.rawValue
+    @Environment(\.palette) private var p
+
+    var body: some View {
+        let style = RunPageStyle(rawValue: stored) ?? .briefing
+        let card = RunsPresenter(here: model.reader.now).card(id, in: model.reader.runs)
+        ScrollView {
+            if let card {
+                RunPageView(card: card, style: style).padding(16).animation(.snappy, value: stored)
+            } else {
+                ContentUnavailableView("This run isn't synced anymore", systemImage: "checklist",
+                                       description: Text("Its Mac stopped sharing it, or it finished more than a day ago."))
+                    .padding(.top, 80)
+            }
+        }
+        .background(p.pageBackground)
+        .navigationTitle(card?.live == false ? "Finished run" : "Run")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .toolbar {
+            ToolbarItem {
+                Menu {
+                    Picker("Page style", selection: $stored) {
+                        ForEach(RunPageStyle.allCases, id: \.self) { Label($0.title, systemImage: symbol($0)).tag($0.rawValue) }
+                    }
+                } label: {
+                    Label("Page style", systemImage: symbol(style))
+                }
+            }
+        }
+        .refreshable { await model.reader.reload() }
+    }
+
+    private func symbol(_ style: RunPageStyle) -> String { style == .lanes ? "chart.bar.xaxis" : "text.alignleft" }
+}
+
+/// The run's card, in the style Settings picks, as the Mac draws it.
 ///
 /// Briefing: one status line (or the question, while it asks), the percent beside its facts, the
 /// task meter with a diamond under each must-have, the limit as one amber line, then the open
 /// tasks under their parents. Lanes: the same header, then the run as a time chart, a lane per
 /// open task, with now, the limit's pause and the forecast finish on one axis. A finished run, or
 /// one synced without its tasks' times, reads as a Briefing.
-public struct RunPageView: View {
+struct RunPageView: View {
     var card: RunCardModel, style: RunPageStyle
     @Environment(\.palette) private var p
     @ScaledMetric(relativeTo: .largeTitle) private var heroSize: CGFloat = 44
-    @ScaledMetric(relativeTo: .footnote) private var indent: CGFloat = 16
 
-    public init(card: RunCardModel, style: RunPageStyle) { self.card = card; self.style = style }
-
-    public var body: some View {
-        let c = card, page = c.page, limit = page?.limit
-        Column(14) {
-            header
-            if c.live {
-                if let q = c.question { question(q) } else if let status = page?.status { statusLine(status) }
-                if style == .lanes, let page, let lanes = page.lanes, !lanes.lanes.isEmpty {
-                    if let hero = c.hero { summary(hero, mustHaves: page.facts.first(where: \.mustHave)) }
-                    RunLanesChart(lanes: lanes, page: page)
-                } else {
-                    if let hero = c.hero { briefing(hero, facts: page?.facts ?? []) }
-                    // The task map with a caret under each must-have; a plain bar without a map.
-                    RunMeter(card: c, height: 11, gap: 3, bar: 8)
-                    if let limit { limitLine(limit) }
-                }
-                if let warning = c.warning, limit == nil {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill").font(.caption)
-                        Text(warning).font(.caption.medium).wraps()
+    var body: some View {
+        let c = card, asks = c.needsInput
+        // Every card the presenter makes has both.
+        if let page = c.page, let hero = c.hero {
+            Column(14) {
+                HStack(alignment: .top, spacing: 11) {
+                    p.runTile(c, 30)
+                    Column(2) {
+                        Text(c.title).set(.headline, p.ink).lineLimit(3).wraps()
+                        Text(c.subtitle).set(.caption, p.muted).lineLimit(2)
                     }
-                    .foregroundStyle(p.amber)
-                    .inset(10, 7)
-                    .fullWidth()
-                    .plate(9, p.amber.opacity(p.dark ? 0.10 : 0.09), edge: p.amber.opacity(0.28))
+                    Spacer(minLength: 0)
                 }
-            } else {
-                Column(8) {
-                    if let status = page?.status { statusLine(status) }
-                    if let facts = page?.facts, !facts.isEmpty { factsLine(facts) }
+                .together()
+                .accessibilityAddTraits(.isHeader)
+                if c.live {
+                    if let q = c.question { question(q) } else { statusLine(page.status) }
+                    if style == .lanes, let lanes = page.lanes, !lanes.lanes.isEmpty {
+                        // The percent with its counts beside it, and the must-haves on the right.
+                        Line(8) {
+                            figure(hero, 28, unit: 14, tracking: -0.8, spacing: 1)
+                            Text(counts(hero)).line(.footnote.digits, p.muted)
+                            Spacer(minLength: 4)
+                            if let must = page.facts.first(where: \.mustHave) { value(must).fixedSize().accessibilityLabel("Must-haves \(must.value)") }
+                        }
+                        RunLanesChart(lanes: lanes, page: page)
+                    } else {
+                        briefing(hero, facts: page.facts)
+                        // The task map with a caret under each must-have; a plain bar without a map.
+                        p.runMeter(c, height: 11, gap: 3, bar: 8)
+                        if let limit = page.limit { limitLine(limit) }
+                    }
+                    // The limit's own line says more: the presenter leaves the warning out beside one.
+                    if let warning = c.warning {
+                        Line(8) {
+                            Image(systemName: "exclamationmark.triangle.fill").font(.caption)
+                            Text(warning).font(.caption.medium).wraps()
+                        }
+                        .foregroundStyle(p.amber)
+                        .inset(10, 7)
+                        .fullWidth()
+                        .plate(9, p.amber.opacity(p.dark ? 0.10 : 0.09), edge: p.amber.opacity(0.28))
+                    }
+                } else {
+                    Column(8) {
+                        statusLine(page.status)
+                        // "56m · 598K tokens · ~$3.83".
+                        if !page.facts.isEmpty {
+                            page.facts.enumerated().reduce(Text("")) { line, f in
+                                line + Text(f.offset > 0 ? " · " : "").foregroundStyle(p.muted2)
+                                    + p.said(f.element.value, f.element.label == "Tokens" ? " tokens" : "", p.ink(0.9))
+                            }
+                            .font(.footnote.digits)
+                        }
+                    }
+                    if let time = c.receipt?.time, time.total > 0 { timeSplit(time) }
+                    if let secondary = c.verdict?.secondary { Text(secondary).set(.footnote, p.muted).wraps() }
                 }
-                if let time = c.receipt?.time, time.total > 0 { timeSplit(time) }
-                if let secondary = c.verdict?.secondary { Text(secondary).set(.footnote, p.muted).wraps() }
+                tasks(page)
             }
-            if let page { tasks(page) }
+            .padding(16)
+            .fullWidth()
+            .plate(22, p.cardSolid, edge: asks ? p.rose.opacity(0.45) : p.groupBorder, width: asks ? 1 : 0.5)
         }
-        .padding(16)
-        .fullWidth()
-        .plate(22, p.cardSolid, edge: c.needsInput ? p.rose.opacity(0.45) : p.groupBorder, width: c.needsInput ? 1 : 0.5)
-    }
-
-    private var header: some View {
-        HStack(alignment: .top, spacing: 11) {
-            RunTile(card: card, size: 30)
-            Column(2) {
-                Text(card.title).set(.headline, p.ink).lineLimit(3).wraps()
-                Text(card.subtitle).set(.caption, p.muted).lineLimit(2)
-            }
-            Spacer(minLength: 0)
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
     }
 
     /// A glowing dot (live) or the outcome's glyph (finished), the key in the state's colour, and what it's about.
     private func statusLine(_ status: RunStatusModel) -> some View {
         let tone = p.run(card.hue)
-        return HStack(alignment: .firstTextBaseline, spacing: 7) {
+        return Line(7) {
             Group {
                 if card.live {
                     Circle().fill(tone).square(7).shadow(color: card.settled ? .clear : tone, radius: 4)
@@ -82,9 +135,9 @@ public struct RunPageView: View {
                 }
             }
             .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
-            (Text(status.key).set(.subheadline.semibold, tone) + Text(status.detail.map { " · " + $0 } ?? "").set(.subheadline, p.muted)).lineLimit(2)
+            p.said(status.key, status.detail.map { " · " + $0 } ?? "", tone).font(.subheadline).lineLimit(2)
         }
-        .accessibilityElement(children: .combine)
+        .together()
     }
 
     /// What the run is asking, at the top of its card, in the 5-hour panel's grammar: a rose wash, the
@@ -100,9 +153,7 @@ public struct RunPageView: View {
             }
             Text(q.text).set(.subheadline.medium, p.ink).lineLimit(8).wraps()
             // Answers are given in the session on the Mac, so they read as text, not buttons.
-            if !q.options.isEmpty {
-                (Text("Offered: ").set(.footnote, p.muted) + Text(q.options.joined(separator: " · ")).set(.footnote.semibold, p.ink(0.8))).wraps()
-            }
+            if !q.options.isEmpty { p.said(q.options.joined(separator: " · "), "", p.ink(0.8), before: "Offered: ").font(.footnote).wraps() }
             if named { Label("Answer it in the session on your Mac", systemImage: "laptopcomputer").font(.caption).foregroundStyle(p.muted) }
         }
         .padding(12)
@@ -110,7 +161,7 @@ public struct RunPageView: View {
         .plate(14, p.rose.opacity(0.10), edge: p.rose.opacity(0.26))
     }
 
-    // MARK: Briefing
+    // MARK: How far along
 
     /// The percent with its unit raised and its label under; the facts beside it as a label · value grid.
     private func briefing(_ hero: RunHeroModel, facts: [RunFactModel]) -> some View {
@@ -132,11 +183,11 @@ public struct RunPageView: View {
                 .fixedSize()
             }
         }
-        .accessibilityElement(children: .combine)
+        .together()
     }
 
     private func figure(_ hero: RunHeroModel, _ size: CGFloat, unit: CGFloat, tracking: CGFloat, spacing: CGFloat) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: spacing) {
+        Line(spacing) {
             Text(hero.number).tracking(tracking).set(.number(size, .bold), p.ink)
             Text(hero.unit).set(unit, .semibold, p.ink(0.85))
         }
@@ -158,7 +209,7 @@ public struct RunPageView: View {
     /// "Pauses 10:30 AM at the 5-hour limit · resumes 11:20 AM", with the forecast's reasoning under it.
     private func limitLine(_ limit: RunLimitModel) -> some View {
         Column(4) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Line(8) {
                 Image(systemName: "pause.fill").font(.caption2.bold)
                 (Text("Pauses \(limit.pause)").font(.footnote.semibold.digits) + Text(" at the 5-hour limit").font(.footnote)
                     + Text(" · resumes \(limit.resume)").set(.footnote.digits, p.amber.opacity(0.7))).wraps()
@@ -169,79 +220,7 @@ public struct RunPageView: View {
         .inset(11, 8)
         .fullWidth()
         .plate(11, p.amber.opacity(p.dark ? 0.09 : 0.08), edge: p.amber.opacity(p.dark ? 0.3 : 0.34))
-        .accessibilityElement(children: .combine)
-    }
-
-    /// "56m · 598K tokens · ~$3.83".
-    private func factsLine(_ facts: [RunFactModel]) -> some View {
-        facts.enumerated().reduce(Text("")) { line, fact in
-            line + Text(fact.offset > 0 ? " · " : "").foregroundStyle(p.muted2)
-                + Text(fact.element.value).fontWeight(.semibold).foregroundStyle(p.ink(0.9))
-                + Text(fact.element.label == "Tokens" ? " tokens" : "").foregroundStyle(p.muted)
-        }
-        .font(.footnote.digits)
-    }
-
-    // MARK: Lanes
-
-    /// The percent with its counts beside it, and the must-haves on the right.
-    private func summary(_ hero: RunHeroModel, mustHaves: RunFactModel?) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            figure(hero, 28, unit: 14, tracking: -0.8, spacing: 1)
-            Text(counts(hero)).line(.footnote.digits, p.muted)
-            Spacer(minLength: 4)
-            if let mustHaves { value(mustHaves).fixedSize().accessibilityLabel("Must-haves \(mustHaves.value)") }
-        }
-    }
-
-    // MARK: Tasks
-
-    /// "OPEN TASKS · 4" with how many are done on the right, then each group's title and its rows.
-    @ViewBuilder private func tasks(_ page: RunPageModel) -> some View {
-        // A run synced without names has no rows to group: its counts line stands in.
-        let counts = page.groups.isEmpty ? card.rows.filter { $0.kind == .counts } : []
-        if !page.groups.isEmpty || page.doneCount > 0 || !counts.isEmpty {
-            Column(0) {
-                HStack(alignment: .firstTextBaseline) {
-                    p.caps(page.groups.contains { $0.id != "~done" } ? "\(page.groupsTitle) · \(page.openCount)" : card.rowsTitle, 10)
-                    Spacer()
-                    if page.doneCount > 0 { Text("\(page.doneCount) done").set(.caption.semibold.digits, p.muted) }
-                }
-                .padding(.bottom, 4)
-                ForEach(page.groups) { g in
-                    if let title = g.title {
-                        Text(title).line(.caption.semibold, g.id == "~done" ? p.muted : p.muted2).padding(.top, 8).padding(.bottom, 1)
-                    }
-                    ForEach(g.rows) { row($0) }
-                }
-                ForEach(counts) { row($0) }
-                if page.moreOpen > 0 { Text("and \(page.moreOpen) more").set(.footnote, p.muted).padding(.leading, 17).padding(.top, 4) }
-            }
-        }
-    }
-
-    /// One row under a card: a task, or a summary line ("and 3 more", "4 finished", the counts).
-    private func row(_ row: RunRowModel) -> some View {
-        let summary = row.kind != .task
-        return HStack(alignment: .firstTextBaseline, spacing: 7) {
-            RunMark(row.glyph).drawn(summary ? p.muted2 : row.glyph == .done ? p.muted : p.run(row.hue))
-                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
-            Column(1) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(row.title).set(summary ? .footnote : .footnote.semibold, summary || row.quiet ? p.muted : p.ink).lineLimit(summary ? 2 : 1)
-                    if let marker = row.marker {
-                        let critical = marker == "critical"
-                        Text(marker.uppercased()).tracking(0.5).set(8, .bold, critical ? p.ink(0.8) : p.muted)
-                            .inset(5, 2).plate(4, (critical ? p.ink : p.muted).opacity(0.12)).fixedSize()
-                    }
-                }
-                if let detail = row.detail { Text(detail).set(.caption, p.run(row.hue(row.detailTone))).lineLimit(2) }
-            }
-            Spacer(minLength: 6)
-            if let steps = row.steps { Text(steps).set(.caption.semibold.digits, p.ink(row.quiet ? 0.45 : 0.7)).fixedSize() }
-        }
-        .padding(.leading, CGFloat(row.depth) * indent)
-        .padding(.vertical, 5)
+        .together()
     }
 
     /// Where a finished run's time went: working, waiting on you, waiting on a limit, idle.
@@ -253,7 +232,7 @@ public struct RunPageView: View {
                 HStack(spacing: 2) {
                     Each(parts) { _, part in
                         RoundedRectangle(cornerRadius: 2).fill(part.2)
-                            .frame(width: max(3, (g.size.width - CGFloat(parts.count - 1) * 2) * part.1 / max(time.total, 1)))
+                            .frame(width: max(3, (g.size.width - CGFloat(parts.count - 1) * 2) * part.1 / time.total))
                     }
                 }
             }
@@ -267,7 +246,52 @@ public struct RunPageView: View {
                 }
             }
         }
-        .accessibilityElement(children: .combine)
+        .together()
+    }
+
+    // MARK: Tasks
+
+    /// "OPEN TASKS · 4" with how many are done on the right, then each group's title and its rows.
+    @ViewBuilder private func tasks(_ page: RunPageModel) -> some View {
+        // A run synced without names has no rows to group: its counts line (`card.rows`) stands in.
+        if !page.groups.isEmpty || page.doneCount > 0 || !card.rows.isEmpty {
+            Column(0) {
+                Line {
+                    p.caps(page.groups.isEmpty ? card.rowsTitle : "\(page.groupsTitle) · \(page.openCount)", 10)
+                    Spacer()
+                    if page.doneCount > 0 { Text("\(page.doneCount) done").set(.caption.semibold.digits, p.muted) }
+                }
+                .padding(.bottom, 4)
+                ForEach(page.groups) { g in
+                    if let title = g.title { Text(title).line(.caption.semibold, p.muted2).padding(.top, 8).padding(.bottom, 1) }
+                    ForEach(g.rows, content: row)
+                }
+                ForEach(card.rows, content: row)
+                if page.moreOpen > 0 { Text("and \(page.moreOpen) more").set(.footnote, p.muted).padding(.leading, 17).padding(.top, 4) }
+            }
+        }
+    }
+
+    /// One row under a card: a task, or the counts line.
+    private func row(_ row: RunRowModel) -> some View {
+        let summary = row.kind != .task
+        return Line(7) {
+            RunMark(row.glyph).drawn(summary ? p.muted2 : row.glyph == .done ? p.muted : p.run(row.hue)).alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
+            Column(1) {
+                Line(6) {
+                    Text(row.title).set(summary ? .footnote : .footnote.semibold, summary || row.quiet ? p.muted : p.ink).lineLimit(summary ? 2 : 1)
+                    if let marker = row.marker {
+                        let critical = marker == "critical"
+                        Text(marker.uppercased()).tracking(0.5).set(8, .bold, critical ? p.ink(0.8) : p.muted)
+                            .inset(5, 2).plate(4, (critical ? p.ink : p.muted).opacity(0.12)).fixedSize()
+                    }
+                }
+                if let detail = row.detail { Text(detail).set(.caption, p.run(row.hue(row.detailTone))).lineLimit(2) }
+            }
+            Spacer(minLength: 6)
+            if let steps = row.steps { Text(steps).set(.caption.semibold.digits, p.ink(row.quiet ? 0.45 : 0.7)).fixedSize() }
+        }
+        .padding(.vertical, 5)
     }
 }
 
@@ -429,7 +453,8 @@ private struct RunLanesChart: View {
     }
 
     private var legend: some View {
-        FlowRow(spacing: 14, lineSpacing: 4) {
+        func fact(_ label: String) -> String? { page.facts.first { $0.label == label }?.value }
+        return FlowRow(spacing: 14, lineSpacing: 4) {
             if let limit = page.limit {
                 HStack(spacing: 5) {
                     Image(systemName: "pause.fill").font(.fixed(9, .bold))
@@ -437,15 +462,12 @@ private struct RunLanesChart: View {
                 }
                 .foregroundStyle(p.amber)
             }
-            if let done = fact("Done") { said("Done ", done) } else if let working = fact("Working") { said("", working, " working") }
-            if let tokens = fact("Tokens") { said("", tokens, " tokens") }
+            Group {
+                if let done = fact("Done") { p.said(done, before: "Done ") } else if let working = fact("Working") { p.said(working, " working") }
+                if let tokens = fact("Tokens") { p.said(tokens, " tokens") }
+            }
+            .font(.caption.digits)
         }
-    }
-
-    private func fact(_ label: String) -> String? { page.facts.first { $0.label == label }?.value }
-
-    private func said(_ before: String, _ value: String, _ after: String = "") -> some View {
-        (Text(before).foregroundStyle(p.muted) + Text(value).fontWeight(.semibold).foregroundStyle(p.ink) + Text(after).foregroundStyle(p.muted)).font(.caption.digits)
     }
 
     private var spoken: String {

@@ -13,36 +13,27 @@ struct NowView: View {
     @Environment(\.palette) private var p
 
     var body: some View {
-        ScrollView {
+        let inactive = model.hiddenOrInactive
+        Screen(title: "Limits", model: model, empty: .current(model), maxWidth: .infinity) {
             VStack(spacing: 14) {
-                if let state = EmptyState.current(model) {
-                    EmptyStateView(model: model, state: state)
-                } else {
-                    banners
-                    RunsSection(model: model)
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14, alignment: .top), count: columns), spacing: 14) {
-                        ForEach(model.orderedAccounts) { account in
-                            NavigationLink(value: account.id) { PaceCardView(model: model, account: account) }.buttonStyle(.plain)
-                        }
-                    }
-                    let inactive = model.hiddenOrInactive
-                    if !inactive.isEmpty {
-                        DisclosureGroup(isExpanded: $showInactive) {
-                            VStack(spacing: 10) {
-                                ForEach(inactive) { a in NavigationLink(value: a.id) { row(a) }.buttonStyle(.plain) }
-                            }
-                            .padding(.top, 8)
-                        } label: {
-                            Text("Not signed in on any Mac, or hidden (\(inactive.count))").set(.footnote.semibold, .secondary)
-                        }
-                        .padding(.horizontal, 4)
+                banners
+                RunsSection(page: RunsPresenter(here: model.reader.now).page(model.reader.runs), model: model)
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14, alignment: .top), count: columns), spacing: 14) {
+                    ForEach(model.orderedAccounts) { account in
+                        NavigationLink(value: account.id) { PaceCardView(model: model, account: account) }.buttonStyle(.plain)
                     }
                 }
+                if !inactive.isEmpty {
+                    DisclosureGroup(isExpanded: $showInactive) {
+                        VStack(spacing: 10) { ForEach(inactive) { a in NavigationLink(value: a.id) { row(a) }.buttonStyle(.plain) } }
+                            .padding(.top, 8)
+                    } label: {
+                        Text("Not signed in on any Mac, or hidden (\(inactive.count))").set(.footnote.semibold, .secondary)
+                    }
+                    .padding(.horizontal, 4)
+                }
             }
-            .padding(16)
         }
-        .background(p.pageBackground)
-        .navigationTitle("Limits")
         .refreshable { await model.reader.reload() }
     }
 

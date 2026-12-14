@@ -13,21 +13,9 @@ struct ActivityView: View {
     @SceneStorage("activity.range") private var range = ActivityRange.day
     /// The "Include cached reads" switch.
     @SceneStorage("activity.mode") private var mode = ActivityMode.all
-    @Environment(\.palette) private var p
 
     var body: some View {
-        ScrollView {
-            Group {
-                if let state = EmptyState.current(model) {
-                    EmptyStateView(model: model, state: state)
-                } else {
-                    ActivityTabContent(model: model, range: $range, mode: $mode)
-                }
-            }
-            .readableColumn()
-        }
-        .background(p.pageBackground)
-        .navigationTitle("Activity")
+        Screen(title: "Activity", model: model, empty: .current(model)) { ActivityTabContent(model: model, range: $range, mode: $mode) }
     }
 }
 
@@ -47,11 +35,8 @@ struct ActivityTabContent: View {
         // Gemini has limits but no token logs: it keeps Past weeks, not Activity.
         let priced = accounts.filter(\.provider.hasActivity)
         Column(14) {
-            HStack(alignment: .center, spacing: 12) {
-                Column(1) {
-                    Text(heading.title).set(.headline, p.ink)
-                    if !heading.since.isEmpty { Text(heading.since).set(.caption, p.muted) }
-                }
+            HStack(spacing: 12) {
+                p.titled(heading.title, .headline, heading.since.isEmpty ? nil : heading.since, gap: 1)
                 Spacer(minLength: 0)
                 rangeControl
             }
@@ -106,7 +91,7 @@ struct ActivityTabContent: View {
         // "$218.19" → "$218" and a smaller ".19"; amounts without cents ("$12.3K") stay whole.
         let cents = money.wholeMatch(of: /.*(\.\d\d)/)?.1 ?? ""
         return Column(0) {
-            HStack(alignment: .center) {
+            HStack {
                 Text(summary.eyebrow.uppercased()).tracking(1.1).line(10, .semibold, p.muted).minimumScaleFactor(0.8)
                 Spacer(minLength: 8)
                 Toggle("Include cached reads", isOn: Binding { mode.includesCachedReads } set: { mode = $0 ? .all : .newOnly }).toggleStyle(InkSwitchStyle())
@@ -145,7 +130,7 @@ struct ActivityTabContent: View {
             }
         }
         .inset(16, 14)
-        .signatureCard(nil)
+        .signatureCard(p)
     }
 
     private func legend(_ slice: ActivitySummaryModel.Slice) -> some View {
@@ -156,7 +141,7 @@ struct ActivityTabContent: View {
             Text("\(Text(cost).foregroundStyle(p.ink))\(Text(" " + slice.share.percent).foregroundStyle(p.ink(0.55)))")
                 .font(.caption.semibold.digits).lineLimit(1).minimumScaleFactor(0.8)
         }
-        .accessibilityElement(children: .combine)
+        .together()
     }
 }
 
@@ -207,19 +192,19 @@ private struct ActivityCard: View {
                                 RoundedRectangle(cornerRadius: 2).fill(tone(part)).square(7)
                                 Text(part.label).line(.caption2.medium, p.muted)
                             }
-                            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                            Line(3) {
                                 Text(NumberFormat.tokens(part.tokens)).set(.number(15, .bold), p.ink)
                                 Text(NumberFormat.percent(part.share)).set(.caption2.medium.digits, p.ink(0.5))
                             }
                             .lineLimit(1).minimumScaleFactor(0.8)
                         }
                         .fullWidth()
-                        .accessibilityElement(children: .combine)
+                        .together()
                     }
                 }
             }
             if let rows = card.breakdown[.model], !rows.isEmpty {
-                Rectangle().fill(p.separator).frame(height: 0.5)
+                Hairline(p)
                 VStack(spacing: 8) {
                     HStack {
                         Text("By model").set(.caption.semibold, p.muted)
@@ -236,14 +221,14 @@ private struct ActivityCard: View {
                                 .frame(minWidth: 58, alignment: .trailing)
                             Text(row.share.percent).set(.caption.medium.digits, p.ink(0.5)).frame(width: 32, alignment: .trailing)
                         }
-                        .accessibilityElement(children: .combine)
+                        .together()
                     }
                 }
             }
             if let note = card.footnote { Text(note).set(.caption, p.muted2) }
         }
         .padding(16)
-        .signatureCard(account.provider)
+        .signatureCard(p, account.provider)
         .onChange(of: range) { selected = nil }
     }
 

@@ -14,7 +14,7 @@ struct AccountDetailView: View {
         if let account = model.reader.snapshot.account(accountID) {
             // This account's entry in the widget feed (burn rates, charts).
             let provider = model.reader.feed.account(account.id)
-            ScrollView {
+            Screen(title: account.provider.displayName, model: model, empty: nil) {
                 Column(16) {
                     PaceCardView(model: model, account: account, full: true)
                     if let setTracking = model.setTracking, let session = provider?.session, !session.isIdle {
@@ -31,10 +31,7 @@ struct AccountDetailView: View {
                     PastWeeks(accounts: [account], now: model.reader.now, spacing: 10) { $0.provider.displayName }
                     Toggle("Hide from Limits", isOn: model.prefs.hides(account.id)).padding(14).plate(16, p.cardSolid)
                 }
-                .readableColumn()
             }
-            .background(p.pageBackground)
-            .navigationTitle(account.provider.displayName)
         } else {
             ContentUnavailableView("Account not found", systemImage: "person.crop.circle.badge.questionmark",
                                    description: Text("It may have been removed from iCloud by its Mac."))
@@ -75,7 +72,7 @@ struct PastWeeks: View {
         let weeks = accounts.map { ($0, model($0)) }.filter { !$0.1.collecting }
         if !weeks.isEmpty {
             Column(spacing) {
-                HStack(alignment: .firstTextBaseline) {
+                Line {
                     Text("Past weeks").set(.headline, p.ink)
                     Spacer()
                     Text("used by each renewal").set(.caption.medium, p.muted)
@@ -97,7 +94,7 @@ struct PastWeeks: View {
 
     /// ‖ hit 5-hour limit · ✦ early reset · ran out (hours early) · projected.
     private var legend: some View {
-        FlowRow(spacing: 12, lineSpacing: 6, keys: true) {
+        FlowRow(spacing: 12, lineSpacing: 6) {
             key("hit 5-hour limit") { pause(p.ink(0.5)) }
             key("early reset") { sparkle(9) }
             key("ran out (hours early)") { RoundedRectangle(cornerRadius: 2).fill(p.rose).frame(width: 12, height: 6) }
@@ -113,6 +110,7 @@ struct PastWeeks: View {
             mark()
             Text(text)
         }
+        .fixedSize()
     }
 
     /// One account's renewal weeks (redesign §5): each a column of 8 meter cells, lit for the share
@@ -141,7 +139,7 @@ struct PastWeeks: View {
             }
         }
         .padding(14)
-        .signatureCard(model.provider)
+        .signatureCard(p, model.provider)
     }
 
     private func chip(_ dot: PastWeeksModel.ChipDot, _ text: String) -> some View {

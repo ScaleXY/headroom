@@ -16,6 +16,12 @@ import SwiftUI
         model.orderedAccounts.first.map { PaceCardView(model: model, account: $0, full: true) }
     }
 
+    /// The runs on Now in one list style, and a run's own page.
+    public static func runs(_ page: RunsPageModel, _ style: RunsListStyle) -> some View {
+        RunsSection(page: page, model: MobileModel(live: nil), pinned: style, showFinished: true)
+    }
+    public static func run(_ card: RunCardModel, _ style: RunPageStyle) -> some View { RunPageView(card: card, style: style) }
+
     /// The Activity tab for a range, with cached reads counted or not.
     /// `selection` selects those bars on every card, to show the span chip.
     public static func activity(_ model: MobileModel, range: ActivityRange, mode: ActivityMode, selection: Range<Int>? = nil) -> some View {

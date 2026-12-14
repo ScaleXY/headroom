@@ -132,7 +132,7 @@ struct LimitsKeysRow: View {
     @Environment(\.palette) private var p
 
     var body: some View {
-        FlowRow(spacing: 12, lineSpacing: 4, keys: true) {
+        FlowRow(spacing: 12, lineSpacing: 4) {
             Each(keys) { i, key in
                 HStack(spacing: 6) {
                     switch key.mark {
@@ -144,8 +144,9 @@ struct LimitsKeysRow: View {
                     Text(key.text).tracking(0.2).line(11, .semibold, p.ink)
                 }
                 .opacity(i == 0 ? 1 : 0.62)
+                .fixedSize()
             }
         }
-        .accessibilityElement(children: .combine)
+        .together()
     }
 }
