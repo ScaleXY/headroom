@@ -6,32 +6,25 @@ import Testing
 @Suite struct LimitUseTests {
     let now = Date(timeIntervalSince1970: 1_790_000_000)
 
-    func reading(active: Bool) -> LimitReading {
-        LimitReading(provider: .claude, fetchedAt: now, source: .api, plan: nil, windows: [
-            LimitWindow(id: LimitWindow.weeklyID(), kind: .weekly, used: 0.4, resetsAt: now.addingTimeInterval(86400), duration: 7 * 86400),
-            LimitWindow(id: LimitWindow.modelID("Fable"), kind: .modelWeekly, label: "Fable", used: 0.5, resetsAt: now.addingTimeInterval(86400),
-                        duration: 7 * 86400, isActive: active),
-        ])
+    /// What each reading of the limit on Fable says, after the ones before it.
+    func inUse(_ readings: [(minutes: Double, active: Bool, logs: Set<String>)]) -> [Bool?] {
+        var memory: [String: LimitUse.Memory] = [:]
+        return readings.map { r in
+            let windows = [LimitWindow.weeklyID(): nil, LimitWindow.modelID("Fable"): "Fable"].map { id, label in
+                LimitWindow(id: id, kind: label == nil ? .weekly : .modelWeekly, label: label, used: 0.5, resetsAt: now.addingTimeInterval(86400),
+                            duration: 7 * 86400, isActive: r.active)
+            }
+            return LimitUse.settle(LimitReading(provider: .claude, fetchedAt: now, source: .api, plan: nil, windows: windows), recentModels: r.logs,
+                                   memory: &memory, now: now.addingTimeInterval(r.minutes * 60)).modelCaps.first?.isActive
+        }
     }
-    func inUse(_ r: LimitReading) -> Bool? { r.modelCaps.first?.isActive }
 
     @Test func labelsMatchLogModels() {
-        #expect(LimitUse.matches(label: "Fable", model: "claude-fable-5-2"))
-        #expect(LimitUse.matches(label: "Sonnet 5.5", model: "claude-sonnet-5-5"))
-        #expect(!LimitUse.matches(label: "Fable", model: "claude-opus-5-5"))
-        #expect(!LimitUse.matches(label: "", model: "claude-opus-5-5"))
+        let pairs = [("Fable", "claude-fable-5-2"), ("Sonnet 5.5", "claude-sonnet-5-5"), ("Fable", "claude-opus-5-5"), ("", "claude-opus-5-5")]
+        #expect(pairs.map { LimitUse.matches(label: $0, model: $1) } == [true, true, false, false])
     }
 
-    @Test func aFlickerIsRememberedForHalfAnHour() {
-        var memory: [String: LimitUse.Memory] = [:]
-        #expect(inUse(LimitUse.settle(reading(active: true), recentModels: [], memory: &memory, now: now)) == true)
-        #expect(inUse(LimitUse.settle(reading(active: false), recentModels: [], memory: &memory, now: now.addingTimeInterval(20 * 60))) == true)
-        #expect(inUse(LimitUse.settle(reading(active: false), recentModels: [], memory: &memory, now: now.addingTimeInterval(31 * 60))) == false)
-    }
+    @Test func aFlickerIsRememberedForHalfAnHour() { #expect(inUse([(0, true, []), (20, false, []), (31, false, [])]) == [true, true, false]) }
 
-    @Test func theLogsCountAsUse() {
-        var memory: [String: LimitUse.Memory] = [:]
-        #expect(inUse(LimitUse.settle(reading(active: false), recentModels: ["claude-opus-5-5"], memory: &memory, now: now)) == false)
-        #expect(inUse(LimitUse.settle(reading(active: false), recentModels: ["claude-fable-5-2"], memory: &memory, now: now)) == true)
-    }
+    @Test func theLogsCountAsUse() { #expect(inUse([(0, false, ["claude-opus-5-5"]), (0, false, ["claude-fable-5-2"])]) == [false, true]) }
 }
