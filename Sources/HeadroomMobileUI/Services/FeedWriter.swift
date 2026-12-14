@@ -16,7 +16,7 @@ public final class FeedWriter {
     public init() {}
 
     public func write(_ feed: WidgetFeed, foreground: Bool) {
-        guard outbox.write(feed) else { return }
+        guard outbox.write(feed).new else { return }
         let look = Look(feed)
         // Tokens and cost, no colors: nothing in an activity kind is urgent.
         let activity = Look(figures: feed.providers.flatMap { [Int($0.tokens24h / 10_000), Int($0.cost24hUSD)] })

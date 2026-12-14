@@ -97,7 +97,7 @@ struct PastWeeks: View {
 
     /// ‖ hit 5-hour limit · ✦ early reset · ran out (hours early) · projected.
     private var legend: some View {
-        FlowRow(spacing: 12, lineSpacing: 6) {
+        FlowRow(spacing: 12, lineSpacing: 6, keys: true) {
             key("hit 5-hour limit") { pause(p.ink(0.5)) }
             key("early reset") { sparkle(9) }
             key("ran out (hours early)") { RoundedRectangle(cornerRadius: 2).fill(p.rose).frame(width: 12, height: 6) }

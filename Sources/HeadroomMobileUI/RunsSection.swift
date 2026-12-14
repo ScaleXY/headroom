@@ -73,14 +73,16 @@ public struct RunsSectionContent: View {
 private struct RunPageScreen: View {
     var model: MobileModel
     var id: String
-    @AppStorage(RunStyleKeys.page) private var style = RunPageStyle.briefing
+    /// As stored: a value this version doesn't know checks nothing in the menu, and reads as a briefing.
+    @AppStorage(RunStyleKeys.page) private var stored = RunPageStyle.briefing.rawValue
     @Environment(\.palette) private var p
 
     var body: some View {
+        let style = RunPageStyle(rawValue: stored) ?? .briefing
         let card = RunsPresenter(here: model.reader.now).card(id, in: model.reader.runs)
         ScrollView {
             if let card {
-                RunPageView(card: card, style: style).padding(16).animation(.snappy, value: style)
+                RunPageView(card: card, style: style).padding(16).animation(.snappy, value: stored)
             } else {
                 ContentUnavailableView("This run isn't synced anymore", systemImage: "checklist",
                                        description: Text("Its Mac stopped sharing it, or it finished more than a day ago."))
@@ -95,8 +97,8 @@ private struct RunPageScreen: View {
         .toolbar {
             ToolbarItem {
                 Menu {
-                    Picker("Page style", selection: $style) {
-                        ForEach(RunPageStyle.allCases, id: \.self) { Label($0.title, systemImage: symbol($0)).tag($0) }
+                    Picker("Page style", selection: $stored) {
+                        ForEach(RunPageStyle.allCases, id: \.self) { Label($0.title, systemImage: symbol($0)).tag($0.rawValue) }
                     }
                 } label: {
                     Label("Page style", systemImage: symbol(style))

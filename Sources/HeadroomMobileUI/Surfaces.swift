@@ -68,20 +68,24 @@ struct Note: View {
 /// lines at the same width, so the height it reports is the height it draws.
 struct FlowRow: Layout {
     var spacing: CGFloat, lineSpacing: CGFloat = 5
+    /// A chart's keys: each child at its ideal size however wide that is, centered in its line, and the row as wide as it's offered.
+    var keys = false
 
-    /// Each child's origin and the total size, for children laid out within `width`.
-    private func arrange(_ subviews: Subviews, width: CGFloat) -> (origins: [CGPoint], size: CGSize) {
-        var origins: [CGPoint] = []
+    /// Each child's frame and the total size, for children laid out within `width`.
+    private func arrange(_ subviews: Subviews, width: CGFloat) -> (frames: [CGRect], size: CGSize) {
+        var frames: [CGRect] = [], first = 0
         var x: CGFloat = 0, y: CGFloat = 0, line: CGFloat = 0, widest: CGFloat = 0
+        func center() { if keys { for i in first..<frames.count { frames[i].origin.y += (line - frames[i].height) / 2 } } }
         for s in subviews {
-            let size = s.sizeThatFits(ProposedViewSize(width: width.isFinite ? width : nil, height: nil))
-            if x > 0, x + size.width > width { y += line + lineSpacing; x = 0; line = 0 }
-            origins.append(CGPoint(x, y))
+            let size = s.sizeThatFits(ProposedViewSize(width: keys || !width.isFinite ? nil : width, height: nil))
+            if x > 0, x + size.width > width { center(); first = frames.count; y += line + lineSpacing; x = 0; line = 0 }
+            frames.append(CGRect(origin: CGPoint(x, y), size: size))
             x += size.width + spacing
             line = max(line, size.height)
             widest = max(widest, x - spacing)
         }
-        return (origins, CGSize(width: min(widest, width), height: y + line))
+        center()
+        return (frames, CGSize(width: keys && width.isFinite ? width : min(widest, width), height: y + line))
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -89,9 +93,9 @@ struct FlowRow: Layout {
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        for (s, o) in zip(subviews, arrange(subviews, width: proposal.width ?? bounds.width).origins) {
-            s.place(at: CGPoint(bounds.minX + o.x, bounds.minY + o.y),
-                    proposal: ProposedViewSize(width: proposal.width.map { min($0, bounds.width) }, height: nil))
+        for (s, f) in zip(subviews, arrange(subviews, width: proposal.width ?? bounds.width).frames) {
+            s.place(at: CGPoint(bounds.minX + f.minX, bounds.minY + f.minY),
+                    proposal: keys ? ProposedViewSize(f.size) : ProposedViewSize(width: proposal.width.map { min($0, bounds.width) }, height: nil))
         }
     }
 }

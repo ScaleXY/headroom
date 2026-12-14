@@ -132,7 +132,7 @@ struct LimitsKeysRow: View {
     @Environment(\.palette) private var p
 
     var body: some View {
-        FlowRow(spacing: 12, lineSpacing: 4) {
+        FlowRow(spacing: 12, lineSpacing: 4, keys: true) {
             Each(keys) { i, key in
                 HStack(spacing: 6) {
                     switch key.mark {
