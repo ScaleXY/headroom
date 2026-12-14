@@ -75,10 +75,10 @@ func statusJSON(components: [(String, String)], indicator: String = "none") -> D
         let previous = LimitReading(provider: .gemini, fetchedAt: t0, source: .cliUsage, windows: [])
         var m = FaultMachine(lastGood: previous)
         m.recordFailure(.offline, at: t0.addingTimeInterval(60))
-        m.updateLastGoodPlan(PlanCatalog.gemini(.pro))
+        m.lastGood?.plan = PlanCatalog.gemini(.pro)
         #expect(m.lastGood?.plan?.pill == "PRO")
         #expect(m.fault == .offline)
-        m.updateLastGoodPlan(nil)
+        m.lastGood?.plan = nil
         #expect(m.lastGood == previous)
     }
 

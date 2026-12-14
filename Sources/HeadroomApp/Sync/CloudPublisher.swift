@@ -69,18 +69,14 @@ final class CloudPublisher {
         guard !isRunning else { return }
         self.model = model
         status = .starting
-        if let reason = await SyncCapability.check() {
-            status = .unavailable(reason)
-            return
-        }
+        if let reason = await SyncCapability.check() { return status = .unavailable(reason) }
         let opened: SyncStore
         do {
             let url = PlistStore<Int>.standardDirectory().appendingPathComponent("Sync/Headroom.store")
             opened = SyncStore(container: try SyncContainer.make(.file(url), cloudKit: true))
         } catch {
             syncLog.error("sync store failed to open: \(String(describing: error), privacy: .public)")
-            status = .failed("Couldn't open the sync store.")
-            return
+            return status = .failed("Couldn't open the sync store.")
         }
         store = opened
         observe()
@@ -99,7 +95,7 @@ final class CloudPublisher {
         store = nil
         pending.cancel()
         dedupe.cancel()
-        heartbeat?.invalidate(); heartbeat = nil
+        heartbeat.stop()
         for o in observers { NotificationCenter.default.removeObserver(o); NSWorkspace.shared.notificationCenter.removeObserver(o) }
         observers.removeAll()
         remote.stop()
@@ -193,9 +189,8 @@ final class CloudPublisher {
         do {
             for item in livePayloads(model, now: now) {
                 let key = key("live", item.provider, item.accountKey)
-                guard let data = unpublished(item.payload, key) else { continue }
                 // Accounts no longer signed in here are written once (backfill), then left as they were.
-                if !item.current, published[key] != nil { continue }
+                guard let data = unpublished(item.payload, key), item.current || published[key] == nil else { continue }
                 let urgent = looks[key] != item.look
                 if !force, !urgent, now.timeIntervalSince(lastLiveWrite) < Self.liveInterval { liveDeferred = true; continue }
                 try await store.upsertLive(deviceID: deviceID, provider: item.provider, accountKey: item.accountKey, payload: item.payload, now: now)
@@ -332,9 +327,8 @@ final class CloudPublisher {
         return model.history.accounts.compactMap { hkey, acct in
             guard let (p, key) = syncAccount(hkey) else { return nil }
             let isCurrent = current[p] == key
-            let machine = model.faults[p]
-            let reading = isCurrent ? machine?.lastGood : nil
-            let fault = isCurrent ? machine?.fault : nil
+            let machine = isCurrent ? model.faults[p] : nil
+            let reading = machine?.lastGood, fault = machine?.fault
             let payload = PayloadBuilder.live(reading: reading, history: acct, fault: fault, faultAt: machine?.lastFailureAt,
                                               isCurrent: isCurrent, email: reading?.accountEmail)
             let level = SessionStatus(window: reading?.session, now: now, policy: policy)?.level.rawValue ?? -1
@@ -350,22 +344,16 @@ final class CloudPublisher {
     private func activityPayloads(_ model: AppModel, now: Date) -> [ActivityDayKey: ActivityDayPayload] {
         let since = Int32(ActivitySlot.slot(for: now.addingTimeInterval(-Double(Self.activityDays) * 86400)))
         let current = currentAccounts(model)
-        var merged: [String: (provider: Provider, accountKey: String, slot: ActivitySlot)] = [:]
         // The bucket store also splits by project; projects are summed away here.
-        for s in model.buckets.allSlots where s.key.slot >= since {
-            let p = s.key.provider, number = Int(s.key.slot), c = s.totals.cost
-            let start = Date(timeIntervalSince1970: TimeInterval(number * ActivitySlot.seconds))
-            let key = model.timeline.account(p, at: start) ?? current[p] ?? syncKey(p, nil)
-            let empty = ActivitySlot(slot: number, model: s.model, tokens: .zero, micros: 0, unpricedTokens: 0, classMicros: [0, 0, 0, 0])
-            func add(to slot: inout ActivitySlot) {
-                slot.tokens += s.totals.tokens
-                slot.micros += s.totals.micros
-                slot.unpricedTokens += s.totals.unpricedTokens
-                slot.classMicros = zip(slot.classMicros, [c.input, c.cacheWrite, c.cacheRead, c.output]).map(+)
-            }
-            add(to: &merged["\(p.rawValue)|\(key)|\(number)|\(s.model)", default: (p, key, empty)].slot)
-        }
-        return PayloadBuilder.activityDays(Array(merged.values))
+        let byModel = Dictionary(model.buckets.allSlots.filter { $0.key.slot >= since }.map { s in
+            ("\(s.key.provider.rawValue)|\(s.key.slot)|\(s.model)", (p: s.key.provider, slot: Int(s.key.slot), model: s.model, totals: s.totals))
+        }, uniquingKeysWith: { ($0.p, $0.slot, $0.model, $0.totals + $1.totals) })
+        return PayloadBuilder.activityDays(byModel.values.map { p, number, name, t in
+            let start = Date(timeIntervalSince1970: TimeInterval(number * ActivitySlot.seconds)), c = t.cost
+            return (p, model.timeline.account(p, at: start) ?? current[p] ?? syncKey(p, nil),
+                    ActivitySlot(slot: number, model: name, tokens: t.tokens, micros: t.micros, unpricedTokens: t.unpricedTokens,
+                                 classMicros: [c.input, c.cacheWrite, c.cacheRead, c.output]))
+        })
     }
 
     /// The first UTC day whose activity is kept, as `floor(epochSeconds / 86400)`.

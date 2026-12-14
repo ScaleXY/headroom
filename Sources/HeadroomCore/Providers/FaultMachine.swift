@@ -17,7 +17,7 @@ public struct FaultMachine: Sendable, Hashable {
 
     private var readFault: Fault?
     private var statusFault: Fault?
-    public private(set) var lastGood: LimitReading?
+    public var lastGood: LimitReading?
     public private(set) var lastFailureAt: Date?
     private(set) var failureStreak = 0
 
@@ -31,10 +31,6 @@ public struct FaultMachine: Sendable, Hashable {
         readFault = nil
         failureStreak = 0
         lastFailureAt = nil
-    }
-
-    public mutating func updateLastGoodPlan(_ plan: PlanInfo?) {
-        lastGood?.plan = plan
     }
 
     /// Records a failed read. `fallback` (e.g. the `/usage` text) replaces the last good reading

@@ -167,7 +167,7 @@ final class StatusItemController: NSObject {
         ]
         items += AwakeMode.allCases.map { mode in
             // At least one assertion stays on.
-            MenuAction(mode.title, state: modes.contains(mode) ? .on : .off, enabled: modes != [mode], tip: "\(mode.help) (caffeinate \(mode.flag))") {
+            MenuAction(mode.title, state: modes.contains(mode) ? .on : .off, enabled: modes != [mode], tip: "\(mode.words.help) (caffeinate \(mode.words.flag))") {
                 self.toggleAwakeMode(mode)
             }
         }

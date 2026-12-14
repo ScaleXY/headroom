@@ -4,11 +4,9 @@ import Foundation
 enum AwakeMode: String, CaseIterable, Sendable {
     case display, idle, disk, system, user
 
-    var flag: String { words.flag }
     var title: String { words.title }
-    var help: String { words.help }
 
-    private var words: (flag: String, title: String, help: String) {
+    var words: (flag: String, title: String, help: String) {
         switch self {
         case .display: ("-d", "Display sleep", "Keeps the display from sleeping.")
         case .idle: ("-i", "Idle sleep", "Keeps the Mac from sleeping when idle. This is caffeinate's default.")
@@ -73,7 +71,7 @@ final class Caffeinate {
         if let left, left <= 0 { return save(on: false) }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/caffeinate")
-        process.arguments = AwakeMode.allCases.filter(modes.contains).map(\.flag)
+        process.arguments = AwakeMode.allCases.filter(modes.contains).map(\.words.flag)
             + (left.map { ["-t", String(max(1, Int($0.rounded(.up))))] } ?? []) + ["-w", String(getpid())]
         process.terminationHandler = { [weak self] p in
             DispatchQueue.main.async {

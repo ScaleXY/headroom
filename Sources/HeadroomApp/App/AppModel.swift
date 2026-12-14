@@ -32,7 +32,6 @@ final class AppModel {
     private(set) var buckets = UsageBuckets()
     private(set) var serviceStatus: [Provider: ServiceStatus] = [:]
     private(set) var firstScanDone = false
-    private(set) var scanProgress: String?
     var popoverOpen = false { didSet { if popoverOpen { popoverOpened() } } }
 
     /// Called on the main actor whenever anything visible changed.
@@ -71,12 +70,10 @@ final class AppModel {
     private var tasks: TaskTracker?
     /// The limits and spend runs are read against, rebuilt with the snapshot.
     private(set) var limitInputs = TaskLimitInputs()
-    private var quietAfter: TimeInterval
 
     init(settings: AppSettings) {
         self.settings = settings
         geminiPlan = settings.geminiPlan
-        quietAfter = settings.runQuietAfter
         notifier = Notifier(settings: settings)
         let persisted = store.load() ?? PersistedState()
         history = persisted.history
@@ -89,7 +86,7 @@ final class AppModel {
         scheduler = AdaptiveScheduler(enabled: settings.enabledProviders, statusChecksEnabled: settings.statusChecks)
         refresher = ClaudeRefresher(lastRun: persisted.claudeRefreshLastRun) { [resolver] in await resolver.path(for: .claude) }
         for p in Provider.allCases { faults[p] = FaultMachine(lastGood: persisted.lastGood[p.rawValue]) }
-        faults[.gemini]?.updateLastGoodPlan(PlanCatalog.gemini(geminiPlan))
+        faults[.gemini]?.lastGood?.plan = PlanCatalog.gemini(geminiPlan)
         notifier.openRun = { [weak self] id in
             // The tracker's runs, else the feed on disk (tracking may have been turned off since).
             let run = self?.taskRuns.first { $0.id == id } ?? TasksFile.read(from: TasksFile.url())?.run(id)
@@ -112,7 +109,10 @@ final class AppModel {
         Task { [weak self] in
             var online = true
             for await path in NWPathMonitor() {
-                if path.status == .satisfied, !online { self?.pathSatisfied() }
+                if path.status == .satisfied, !online, let self {
+                    scheduler.refreshNow(Set(faults.filter { $0.value.retryPolicy?.onPathSatisfied == true }.keys))
+                    tick()
+                }
                 online = path.status == .satisfied
             }
         }
@@ -147,7 +147,7 @@ final class AppModel {
     func settingsChanged() {
         if geminiPlan != settings.geminiPlan {
             geminiPlan = settings.geminiPlan
-            faults[.gemini]?.updateLastGoodPlan(PlanCatalog.gemini(geminiPlan))
+            faults[.gemini]?.lastGood?.plan = PlanCatalog.gemini(geminiPlan)
             // The plan is the user's word, not Google's: a correction applies to this week too.
             history.forgetPlanThisWindow(for: .gemini)
         }
@@ -170,35 +170,31 @@ final class AppModel {
             publisher.stop()
         }
         if firstScanDone { updateTaskTracking() }
-        if settings.runQuietAfter != quietAfter {
-            quietAfter = settings.runQuietAfter
-            tasks?.refresh()
-        }
         changed()
     }
 
-    /// Starts or stops the transcript observer and `tasks.json` writer to match the setting.
+    /// Starts or stops the transcript observer and `tasks.json` writer to match the setting. One
+    /// that's running folds again: when a run reads as quiet is a setting too.
     private func updateTaskTracking() {
-        if settings.taskTracking, tasks == nil {
-            let t = TaskTracker(settings: settings, notifier: notifier) { [weak self] in self?.limitInputs ?? TaskLimitInputs() }
-            t.onChange = { [weak self] in
-                self?.onChange?()
-                self?.publisher.update()
-            }
-            tasks = t
-            t.start()
-        } else if !settings.taskTracking, let t = tasks {
-            t.stop()
+        guard settings.taskTracking else {
+            tasks?.stop()
             tasks = nil
+            return
         }
+        if let tasks { return tasks.refresh() }
+        let t = TaskTracker(settings: settings, notifier: notifier) { [weak self] in self?.limitInputs ?? TaskLimitInputs() }
+        t.onChange = { [weak self] in
+            self?.onChange?()
+            self?.publisher.update()
+        }
+        tasks = t
+        t.start()
     }
 
     private func firstScan() async {
-        scanProgress = "Reading local logs…"
         changed()
         await fullScan()
         firstScanDone = true
-        scanProgress = nil
         await absorbPassiveCodex()
         changed()
         saveSoon()
@@ -340,7 +336,7 @@ final class AppModel {
     func refreshNow() {
         guard readyToRead else { return }
         scheduler.refreshNow()
-        if settings.statusChecks { for p in settings.enabledProviders { checkStatus(p) } }
+        settings.enabledProviders.forEach(checkStatus)
         // `headroom --refresh` waits for a new generated_at: write once the fresh reads land
         // (or after 8 s, so the CLI never waits its full 10 s for nothing).
         pendingRefreshWrite = true
@@ -460,11 +456,6 @@ final class AppModel {
         }
     }
 
-    private func pathSatisfied() {
-        scheduler.refreshNow(Set(faults.filter { $0.value.retryPolicy?.onPathSatisfied == true }.keys))
-        tick()
-    }
-
     private func startObservers() {
         let workspace = NSWorkspace.shared.notificationCenter, system = DistributedNotificationCenter.default()
         workspace.observe(NSWorkspace.willSleepNotification) { [weak self] in
@@ -503,22 +494,14 @@ final class AppModel {
 
     /// While a countdown is visible (session warning, blocked) or the popover is open, redraw once a minute.
     private func armMinuteTimer() {
-        guard popoverOpen || menuBarHasCountdown() else {
-            minuteTimer?.invalidate()
-            minuteTimer = nil
-            return
-        }
-        minuteTimer = minuteTimer ?? .onMain(every: 60, tolerance: 10) { [weak self] in
+        let p = presenter(now: Date())
+        let counting = popoverOpen || paceInputs().compactMap { p.menuBar($0)?.model }.contains { $0.session != nil || $0.blockedCountdown != nil }
+        minuteTimer.run(while: counting, .onMain(every: 60, tolerance: 10) { [weak self] in
             self?.onChange?()
             self?.writeSnapshot()
             self?.notify()
             self?.armMinuteTimer()
-        }
-    }
-
-    private func menuBarHasCountdown() -> Bool {
-        let p = presenter(now: Date())
-        return paceInputs().compactMap { p.menuBar($0)?.model }.contains { $0.session != nil || $0.blockedCountdown != nil }
+        })
     }
 
     // MARK: Presentation input
@@ -568,7 +551,7 @@ final class AppModel {
 
     /// Footer line: all good, or the outage.
     var footer: FooterModel {
-        if let scan = scanProgress { return FooterModel(text: scan, status: .stale) }
+        if readyToRead, !firstScanDone { return FooterModel(text: "Reading local logs…", status: .stale) }
         let outages = serviceStatus.filter { settings.enabledProviders.contains($0.key) && $0.value.isOutage }
         if let (p, s) = outages.min(by: { $0.key < $1.key }) {
             return FooterModel(text: s.description ?? "\(p.displayName) outage", status: .error)
@@ -640,6 +623,19 @@ extension NotificationCenter {
     @discardableResult
     func observe(_ name: Notification.Name, _ body: @escaping @MainActor () -> Void) -> NSObjectProtocol {
         addObserver(forName: name, object: nil, queue: .main) { _ in MainActor.assumeIsolated(body) }
+    }
+}
+
+extension Timer? {
+    /// Starts the timer unless it's already running, or stops it.
+    @MainActor
+    mutating func run(while wanted: Bool, _ timer: @autoclosure () -> Timer) {
+        if !wanted { stop() } else if self == nil { self = timer() }
+    }
+
+    mutating func stop() {
+        self?.invalidate()
+        self = nil
     }
 }
 

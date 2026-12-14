@@ -24,6 +24,7 @@ enum ScanChild {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let output = dir.appendingPathComponent(".scan-out.plist")
         try? FileManager.default.removeItem(at: output)
+        defer { try? FileManager.default.removeItem(at: output) }
         let process = Process()
         process.executableURL = exe
         process.arguments = ["--scan-logs", stateURL.path, output.path]
@@ -32,10 +33,7 @@ enum ScanChild {
             process.terminationHandler = { p in cont.resume(returning: p.terminationStatus == 0) }
             do { try process.run() } catch { cont.resume(returning: false) }
         }
-        guard ok, let state = PlistStore<IngestState>(url: output).load() else {
-            try? FileManager.default.removeItem(at: output)
-            return nil
-        }
+        guard ok, let state = PlistStore<IngestState>(url: output).load() else { return nil }
         _ = rename(output.path, stateURL.path)
         return state
     }
