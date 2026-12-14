@@ -37,7 +37,7 @@ import Testing
         // The header counts every settled run of the day: listed, past the cap, or folded short.
         #expect(today.runs == todays.count && today.runs == today.cards.count + today.more + today.short.count)
         #expect(today.outcomes.done + today.outcomes.failed + today.outcomes.left + today.outcomes.closed == today.runs)
-        #expect(abs(today.worked - todays.reduce(0) { $0 + RunsPresenter.worked($1) }) < 1e-6)
+        #expect(abs(today.worked - todays.reduce(0) { $0 + p.card($1).worked }) < 1e-6)
         #expect(today.summary.hasPrefix("\(today.runs) runs · "))
         #expect(yesterday.cards.map(\.id) == [Demo.failedRun(now: now).id])
         // The receipt agrees with today's header.

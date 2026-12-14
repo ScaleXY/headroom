@@ -116,17 +116,21 @@ private func run(_ id: String = "r", title: String? = nil, project: String? = ni
             node("stale", .running, stale: true), node("fail", .failed, failure: "tests broke"),
             node("ask", .waiting, wait: .input, waitNote: "Which branch?"), node("done2", .done),
         ])
-        let rows = presenter.rows(r, expanded: false).rows
-        #expect(rows.map(\.id) == ["ask", "fail", "stale", "run", "plan", "~finished"])
+        // What syncs: pressing work first, the finished rows folded.
+        let synced = presenter.digestRows(r, cap: 30)
+        #expect(synced.rows.map(\.title) == ["ask", "fail", "stale", "run", "plan"] && synced.finished == 2)
+        // The page lists the same, with what failed apart from what's open.
+        let page = presenter.pageModel(r), rows = page.groups.flatMap(\.rows)
+        #expect(rows.map(\.id) == ["ask", "stale", "run", "plan", "fail"])
         #expect(rows[0].detail == "Which branch?" && rows[0].detailTone == .alert && rows[0].glyph == .needsInput)
-        #expect(rows[1].detail == "tests broke" && rows[1].glyph == .failed)
-        #expect(rows[2].detail == "Quiet for 20m" && rows[2].glyph == .stale)
-        #expect(rows[3].detail == "halfway")
-        #expect(rows.last?.title == "2 finished" && rows.last?.kind == .finished(count: 2, expanded: false))
-        // Expanded: the finished rows come back, last, and the summary hides them again.
-        let open = presenter.rows(r, expanded: true).rows
-        #expect(open.map(\.id) == ["ask", "fail", "stale", "run", "plan", "done1", "done2", "~finished"])
-        #expect(open.last?.title == "Hide 2 finished")
+        #expect(rows[4].detail == "tests broke" && rows[4].glyph == .failed)
+        #expect(rows[1].detail == "Quiet for 20m" && rows[1].glyph == .stale)
+        #expect(rows[2].detail == "halfway")
+        #expect(page.doneCount == 2 && !page.showDone)
+        // Opened: the finished rows come back, last.
+        let open = presenter.pageModel(r, showDone: true)
+        #expect(open.groups.flatMap(\.rows).map(\.id) == ["ask", "stale", "run", "plan", "fail", "done1", "done2"])
+        #expect(open.showDone && open.groups.last?.title == "Done")
     }
 
     @Test func threeLevelsThenRolledUp() {
@@ -138,12 +142,15 @@ private func run(_ id: String = "r", title: String? = nil, project: String? = ni
             node("a/b/c/e", .waiting, parent: "a/b/c", depth: 3, title: "Pick a name", wait: .input, waitNote: "Two options"),
             node("a/b/c/e/f", .planned, parent: "a/b/c/e", depth: 4),
         ])
-        let rows = presenter.rows(r, expanded: false).rows
-        #expect(rows.map(\.id) == ["a", "a/b", "a/b/c"])
+        let rows = presenter.digestRows(r, cap: 30).rows
+        #expect(rows.map(\.title) == ["a", "a/b", "a/b/c"])
         #expect(rows.map(\.depth) == [0, 1, 2])
-        // Its three tasks beneath, one finished; the one that needs you speaks for the row.
-        #expect(rows[2].steps == "1/3")
-        #expect(rows[2].detail == "Pick a name: Two options" && rows[2].detailTone == .alert)
+        // Its three tasks beneath, one finished.
+        #expect(rows[2].steps == TaskSteps(done: 1, total: 3))
+        // On this Mac's page the one that needs you speaks for itself, under its parents.
+        let first = presenter.pageModel(r).groups[0]
+        #expect(first.title == "a/b › a/b/c" && first.rows[0].title == "Pick a name")
+        #expect(first.rows[0].detail == "Two options" && first.rows[0].detailTone == .alert)
     }
 
     @Test func aParentWithAFailureBeneathStaysOpen() {
@@ -151,18 +158,19 @@ private func run(_ id: String = "r", title: String? = nil, project: String? = ni
             node("p", .done, leaf: false), node("p/ok", .done, parent: "p", depth: 1),
             node("p/bench", .failed, parent: "p", depth: 1, importance: .optional, failure: "host down"),
         ])
-        let rows = presenter.rows(r, expanded: false).rows
-        #expect(rows.map(\.id) == ["p", "p/bench", "~finished"])
+        let synced = presenter.digestRows(r, cap: 30)
+        #expect(synced.rows.map(\.title) == ["p", "p/bench"] && synced.finished == 1)
         // A failed optional task is quiet: amber is only for time and limits.
-        #expect(rows[1].marker == "optional" && rows[1].detailTone == .quiet)
+        let row = presenter.pageModel(r).groups.flatMap(\.rows)
+        #expect(row.map(\.id) == ["p/bench"] && row[0].marker == "optional" && row[0].detailTone == .quiet)
     }
 
     @Test func unconfirmedOnlyWhereAPlanExpectsAReport() {
-        let declared = presenter.rows(run(nodes: [node("a", .running), node("b", .done, confirmed: false)]), expanded: true).rows
+        let declared = presenter.pageModel(run(nodes: [node("a", .running), node("b", .done, confirmed: false)]), showDone: true).groups.flatMap(\.rows)
         #expect(declared.first { $0.id == "b" }?.detail == "unconfirmed")
-        let observed = presenter.rows(run(declared: false, nodes: [node("~a", .running, declared: false), node("~b", .done, declared: false, confirmed: false)]),
-                                      expanded: true).rows
-        #expect(observed.first { $0.id == "~b" }?.detail == nil)
+        let observed = presenter.pageModel(run(declared: false, nodes: [node("~a", .running, declared: false), node("~b", .done, declared: false, confirmed: false)]),
+                                           showDone: true).groups.flatMap(\.rows)
+        #expect(observed.contains { $0.id == "~b" } && observed.first { $0.id == "~b" }?.detail == nil)
     }
 
     @Test func aThousandNodesStayCheapAndCapped() {
@@ -178,18 +186,21 @@ private func run(_ id: String = "r", title: String? = nil, project: String? = ni
         // on a free core for several times what the card costs (about 10 ms in a debug build).
         let took = (0..<5).map { _ in clock.measure { card = presenter.card(r) } }.min()!
         #expect(took < .milliseconds(250))
-        let rows = card!.rows
-        #expect(rows.count == RunsPresenter.rowCap + 2)
-        #expect(rows[0].id == "~c" && rows[1].glyph == .failed)
-        // 1 coordinator + 24 failed + 50 running shown or counted; the 929 done fold into one row.
-        #expect(rows[RunsPresenter.rowCap].kind == .more(75 - RunsPresenter.rowCap))
-        #expect(rows.last?.kind == .finished(count: 929, expanded: false))
+        let synced = presenter.digestRows(r, cap: 10)
+        #expect(synced.rows.count == 10)
+        #expect(synced.rows[0].title == "~c" && synced.rows[1].state == .failed)
+        // 1 coordinator + 24 failed + 50 running shown or counted; the 929 done fold into a count.
+        #expect(synced.more == 75 - 10 && synced.finished == 929)
+        let page = card!.page!
+        #expect(page.groups.flatMap(\.rows).count == RunView.rowCap + 3)
+        #expect(page.openCount == 51 && page.moreOpen == 51 - RunView.rowCap && page.doneCount == 929)
+        #expect(page.groups.last?.title == "Didn't finish · 24")
         #expect(card!.headline == "953 of 1004 agents finished")
     }
 
-    @Test func compactedAgentsGetARow() {
-        let rows = presenter.rows(run(declared: false, nodes: [node("~a", .running, declared: false)], earlier: 912), expanded: false).rows
-        #expect(rows.last?.title == "+ 912 finished earlier" && rows.last?.kind == .earlier(912))
+    @Test func compactedAgentsAreCountedAsDone() {
+        let page = presenter.pageModel(run(declared: false, nodes: [node("~a", .running, declared: false)], earlier: 912))
+        #expect(page.doneCount == 912 && page.openCount == 1)
     }
 }
 
@@ -211,11 +222,11 @@ private func run(_ id: String = "r", title: String? = nil, project: String? = ni
         let r = run("x", nodes: [node("a", .running), node("b", .done)])
         let closed = presenter.page([r]).live[0]
         let open = presenter.page([r], expanded: ["x"]).live[0]
-        #expect(closed.expandable && !closed.expanded && open.expanded)
-        #expect(closed.rows.map(\.id) == ["a", "~finished"] && open.rows.map(\.id) == ["a", "b", "~finished"])
-        #expect(open.rows.last?.toggles == true)
+        #expect(closed.page?.doneCount == 1 && closed.page?.showDone == false && open.page?.showDone == true)
+        #expect(closed.page?.groups.flatMap(\.rows).map(\.id) == ["a"] && open.page?.groups.flatMap(\.rows).map(\.id) == ["a", "b"])
+        #expect(open.page?.listsDone == true)
         // Nothing finished: nothing to expand.
-        #expect(!presenter.page([run("y", nodes: [node("a", .running)])], expanded: ["y"]).live[0].expandable)
+        #expect(presenter.page([run("y", nodes: [node("a", .running)])], expanded: ["y"]).live[0].page?.showDone == false)
     }
 
     @Test func menuBarFollowsTheMostPressingLiveRun() {

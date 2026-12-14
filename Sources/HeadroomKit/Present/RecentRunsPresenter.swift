@@ -34,13 +34,12 @@ public struct RunRecord: Codable, Sendable, Hashable, Identifiable {
 
     /// The summary of a finished run, titled as its card was.
     public init(_ r: TaskRun) {
-        let (tasks, note) = RunsPresenter.receiptTasks(r)
-        let p = RunsPresenter(now: r.updatedAt)
+        let p = RunsPresenter(now: r.updatedAt), v = RunView(p, r), (tasks, note) = v.tally
         self.init(id: r.id, title: p.label(r), project: r.project, harness: r.harness,
                   startedAt: r.startedAt, endedAt: r.updatedAt, state: r.state, abandoned: r.abandoned, hidden: r.hidden, tokens: r.tokens,
                   tokensByModel: r.tokensByModel, time: r.time, tasks: tasks, tasksNote: note)
         if r.left { left = true }
-        if r.hasDeclaredTasks { percent = p.shownPercent(r) }
+        percent = v.percent
     }
 
     /// Seconds worked; a record with no split falls back to the time the run was open.

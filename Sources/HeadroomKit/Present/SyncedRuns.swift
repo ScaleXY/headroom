@@ -218,6 +218,8 @@ public struct RunDigest: Sendable, Hashable, Identifiable {
     /// A turn that did enough work to say so ended (`RunWords.alertTurnEnded`).
     public var turnWorthTelling: Bool { yourTurn && (turnSeconds ?? 0) >= RunsPresenter.turnAlertWork }
     public var includesNames: Bool { rows != nil }
+    /// There's a plan to measure against: the agent's, or the session's own list.
+    var planned: Bool { hasDeclaredTasks || mirrored }
     public var attention: TaskAttention { left ? .done : TaskAttention(run: state, waitReason: waitReason, stale: stale) }
 }
 
@@ -228,363 +230,68 @@ public struct RunAlertCopy: Sendable, Hashable {
 }
 
 extension RunsPresenter {
-    /// The rows a Mac syncs when it includes task names: the first `cap` of what its Runs tab
-    /// lists (pressing work first, finished work folded), how many more there were, and how many
-    /// finished rows the "N finished" line stands for.
+    /// The rows a Mac syncs when it includes task names: the first `cap` of its tasks, pressing
+    /// work first at every level (by the most pressing thing beneath each row) and work deeper than
+    /// `maxDepth` rolled into its ancestor; how many more there were; and how many finished rows,
+    /// left out, the "N done" line stands for. Linear in the nodes apart from sorting siblings.
     public func digestRows(_ r: TaskRun, cap: Int) -> (rows: [RunDigest.Row], more: Int, finished: Int) {
-        let l = layout(r, expanded: false)
-        let rows = l.visible.prefix(cap).map { v -> RunDigest.Row in
-            let n = r.nodes[v.node]
-            var steps = n.leaf ? n.steps : nil
-            if steps == nil, v.depth == Self.maxDepth {
-                let rolled = descendants(v.node, r.nodes, l.children)
-                if !rolled.isEmpty { steps = TaskSteps(done: rolled.filter(\.state.isTerminal).count, total: rolled.count) }
+        let nodes = r.nodes, index = Dictionary(nodes.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { $1 })
+        var children = [[Int]](repeating: [], count: nodes.count), roots: [Int] = []
+        for (i, n) in nodes.enumerated() {
+            if let p = n.parent.flatMap({ index[$0] }), p != i { children[p].append(i) } else { roots.append(i) }
+        }
+        // Most pressing attention in each subtree; depth-first order puts children after parents.
+        var beneath = nodes.map(\.attention)
+        for i in nodes.indices.reversed() { for c in children[i] { beneath[i] = min(beneath[i], beneath[c]) } }
+
+        func subtree(_ i: Int, depth: Int = 0, to limit: Int = .max) -> [Int] {
+            [i] + (depth < limit ? children[i].flatMap { subtree($0, depth: depth + 1, to: limit) } : [])
+        }
+        var visible: [(node: Int, depth: Int)] = [], finished = 0
+        func visit(_ siblings: [Int], _ depth: Int) {
+            for i in siblings.sorted(by: { (beneath[$0], $0) < (beneath[$1], $1) }) {
+                if beneath[i] == .done { finished += subtree(i, depth: depth, to: Self.maxDepth).count; continue }
+                visible.append((i, depth))
+                if depth < Self.maxDepth { visit(children[i], depth + 1) }
             }
-            return RunDigest.Row(title: n.title, state: n.replacedBy != nil ? .skipped : n.state, waitReason: n.waitReason, stale: n.stale, depth: v.depth, steps: steps,
-                                 importance: n.importance, quiet: !n.counted || n.state == .skipped || n.state == .cancelled,
+        }
+        visit(roots, 0)
+        let rows = visible.prefix(cap).map { i, depth -> RunDigest.Row in
+            let n = nodes[i]
+            var steps = n.leaf ? n.steps : nil
+            if steps == nil, depth == Self.maxDepth, case let rolled = subtree(i).dropFirst(), !rolled.isEmpty {
+                steps = TaskSteps(done: rolled.count { nodes[$0].state.isTerminal }, total: rolled.count)
+            }
+            return RunDigest.Row(title: n.title, state: n.replacedBy != nil ? .skipped : n.state, waitReason: n.waitReason, stale: n.stale, depth: depth,
+                                 steps: steps, importance: n.importance, quiet: !n.counted || n.state == .skipped || n.state == .cancelled,
                                  startedAt: n.startedAt, endedAt: n.endedAt, lastActivityAt: n.lastActivityAt,
                                  estimate: n.state.isTerminal ? nil : n.progress.estimate)
         }
-        return (rows, max(0, l.visible.count - cap), l.finished)
+        return (rows, max(0, visible.count - cap), finished)
     }
-
-    /// Synced runs as the Runs section shows them: live ones in the order given (most pressing
-    /// first), then the last day's finished ones, newest first. A run whose Mac went quiet stays
-    /// with the live ones, marked as last seen. `expanded` cards list every row synced.
-    public func page(_ digests: [RunDigest]) -> RunsPageModel { page(digests, expanded: []) }
-
-    /// The same, with `expanded` cards listing every synced row. (No default here: `page([])`
-    /// must keep meaning the Mac's own runs.)
-    public func page(_ digests: [RunDigest], expanded: Set<String>) -> RunsPageModel {
-        let shown = digests.filter { now.timeIntervalSince($0.updatedAt) < Self.recentWindow }
-        let live = shown.filter { !$0.isSettled }
-        let finished = shown.filter(\.isSettled).sorted { ($0.updatedAt, $1.id) > ($1.updatedAt, $0.id) }
-        let recent = Array(finished.prefix(Self.recentCap))
-        var counts: [String: Int] = [:]
-        for d in live + recent { counts[baseTitle(d), default: 0] += 1 }
-        func make(_ d: RunDigest) -> RunCardModel { card(d, expanded: expanded.contains(d.id), sayStart: (counts[baseTitle(d)] ?? 0) > 1) }
-        return RunsPageModel(live: live.map(make), recent: recent.map(make), moreRecent: finished.count - recent.count)
-    }
-
-    /// The Mac's card for a synced run. Without names the title is what ran it ("Claude Code
-    /// session"), the Mac goes in the subtitle, and the rows are
-    /// one line of counts; notes, failure reasons and evidence never sync, so rows say only their
-    /// state's plain words.
-    public func card(_ d: RunDigest, expanded: Bool = false, sayStart: Bool = false) -> RunCardModel {
-        let declared = d.planned
-        let quiet = d.lastSeen != nil && !d.isSettled
-        var (glyph, tone) = Self.look(asRun(d))
-        if quiet { (glyph, tone) = (.stopped, .quiet) }
-        let built = rows(d, expanded: expanded)
-        var card = RunCardModel(id: d.id, title: displayTitle(d, sayStart: sayStart), subtitle: subtitle(d, place: [d.mac]), stateText: stateText(d), glyph: glyph,
-                            tone: tone, live: !d.isSettled, declared: declared, needsInput: d.needsInput,
-                            provider: TaskLimits.provider(named: d.harness), bar: declared ? d.progress : nil,
-                            // One number, the best guess of how far along it is, as the Mac shows it.
-                            headline: declared ? "\(headlinePercent(d))%" : Self.agentsHeadline(d.counts.finished, d.counts.total),
-                            warning: quiet ? nil : d.warning, rows: built.rows, expandable: built.expandable, expanded: expanded && built.expandable,
-                            segments: syncedSegments(d), counts: syncedCounts(d, quiet: quiet),
-                            question: syncedQuestion(d), timeline: quiet ? nil : syncedTimeline(d), receipt: syncedReceipt(d))
-        card.hero = syncedHero(d, quiet: quiet)
-        card.verdict = syncedVerdict(d, timeline: card.timeline != nil)
-        card.rowsTitle = Self.rowsTitle(d)
-        card.page = syncedPage(d, card: card)
-        card.phase = Self.phase(d)
-        card.worked = Self.worked(d)
-        card.cost = d.cost
-        card.percent = declared ? headlinePercent(d) : nil
-        card.updatedAt = d.updatedAt
-        card.line = syncedRow(d, card: card)
-        card.lead = syncedLead(d, card: card)
-        return card
-    }
-
-    /// Seconds worked: the Mac's figure, else the receipt's split, else the time open.
-    public static func worked(_ d: RunDigest) -> Double {
-        if let w = d.workingSeconds { return w }
-        if let t = d.receipt?.time, t.total > 0 { return t.working }
-        return d.receipt?.seconds ?? max(0, d.updatedAt.timeIntervalSince(d.startedAt))
-    }
-
-    func syncedRow(_ d: RunDigest, card c: RunCardModel) -> RunLineModel {
-        let open = d.counts.total - d.counts.finished
-        switch Self.phase(d) {
-        case .asks:
-            return RunLineModel(key: "Asks you", keyTone: .alert, detail: d.question.map { "“\($0.text)”" } ?? "Answer it on \(d.mac)", figure: figure(c))
-        case .yourTurn:
-            let detail = [open > 0 ? "\(open) open" : nil, d.mustHaves.total > 0 && d.mustHaves.done == d.mustHaves.total ? RunWords.mustHavesDone : nil]
-                .compactMap { $0 }.joined(separator: " · ")
-            return RunLineModel(key: RunWords.yourTurn(since: since(d.updatedAt)), detail: detail.isEmpty ? nil : detail,
-                                figure: figure(c), time: Self.worked(d) >= 60 ? Self.duration(Self.worked(d)) : nil)
-        case .working:
-            let status = c.page?.status
-            let tone: RunTone = d.lastSeen != nil ? .quiet : d.stale || d.waitReason == .limit ? .warn : d.state == .running ? .progress : .neutral
-            return RunLineModel(key: status?.key ?? c.stateText, keyTone: tone, detail: status?.detail, figure: figure(c), time: c.hero?.side)
-        case .settled:
-            var parts: [String] = []
-            if d.left || d.abandoned { if open > 0 { parts.append("\(open) open") } }
-            else if d.counts.total > 0 { parts.append("\(d.counts.total) \(!d.planned ? "agents" : d.mirrored ? "steps" : "tasks")") }
-            if Self.worked(d) >= 60 { parts.append(RunWords.working(Self.duration(Self.worked(d)))) }
-            return RunLineModel(key: c.stateText, keyTone: settledTone(c), detail: parts.isEmpty ? nil : parts.joined(separator: " · "),
-                                figure: d.cost.map { NumberFormat.dollars($0, style: .precise) },
-                                time: clock(d.updatedAt))
-        }
-    }
-
-    func syncedLead(_ d: RunDigest, card c: RunCardModel) -> RunLeadModel? {
-        switch Self.phase(d) {
-        case .settled: return nil
-        case .asks: return RunLeadModel(badge: "Asks you", tone: .alert)
-        case .yourTurn:
-            var since = since(d.updatedAt) + " ago"
-            if let t = d.turnSeconds, t >= 60 { since += " · worked \(Self.duration(t)) this turn" }
-            let open = (d.rows ?? []).filter { !$0.state.isTerminal }
-            let rows = open.prefix(3).enumerated().map { i, row -> RunRowModel in
-                let node = TaskNode(id: "\(i)", title: row.title, state: row.state, waitReason: row.waitReason, importance: row.importance)
-                let (glyph, tone) = Self.look(node)
-                let yours = row.state == .waiting && row.waitReason == .you
-                return RunRowModel(id: "\(i)", glyph: glyph, tone: tone, title: row.title,
-                                   marker: yours ? RunWords.yours.lowercased() : row.importance == .normal ? nil : row.importance.rawValue)
-            }
-            let n = d.counts.total - d.counts.finished
-            return RunLeadModel(badge: RunWords.yourTurn, tone: .neutral, since: since, rows: rows, rowsTitle: n > 0 ? "What's left · \(n)" : nil)
-        case .working:
-            let tone: RunTone = d.lastSeen != nil ? .quiet : d.stale || d.waitReason == .limit ? .warn : .progress
-            return RunLeadModel(badge: c.page?.status.key ?? c.stateText, tone: tone, note: c.verdict?.primary)
-        }
-    }
-
-    /// The hero as the Mac's card has it: the percent (or agents finished) and the time left as
-    /// a clock, else the time spent.
-    func syncedHero(_ d: RunDigest, quiet: Bool) -> RunHeroModel {
-        let declared = d.planned
-        var side: String?, caption: String?, hourglass = false
-        if d.isSettled || d.yourTurn {
-            let w = Self.worked(d)
-            if w >= 60 { side = Self.duration(w); caption = d.isSettled ? "working" : "working so far" }
-        } else if declared, !quiet, d.state == .running, !d.stale, let finish = d.limit?.finishAt ?? d.finishAt, finish > now {
-            let low = d.limit?.finishAt == nil ? d.finishLow : nil, high = d.limit?.finishAt == nil ? d.finishHigh : nil
-            side = "~" + TimeFormat.compact(finish.timeIntervalSince(now))
-            if let low, let high, clock(low) != clock(high) { caption = "done " + Self.clockRange(clock(low), clock(high)) } else { caption = "done ~" + clock(finish) }
-            hourglass = true
-        } else if let w = d.workingSeconds, w >= 60, !quiet {
-            side = Self.duration(w); caption = "working"
-        }
-        var h = Self.hero(percent: declared ? headlinePercent(d) : nil, counts: syncedCounts(d, quiet: quiet),
-                          agents: (d.counts.finished, d.counts.total), running: quiet || d.state.isTerminal ? 0 : d.counts.running)
-        (h.side, h.sideCaption, h.hourglass) = (side, caption, hourglass)
-        return h
-    }
-
-    /// The sentence under the badge, from what the Mac shared: what's running when names are on.
-    func syncedVerdict(_ d: RunDigest, timeline: Bool) -> RunVerdictModel {
-        let noun = d.mirrored ? "steps" : "tasks"
-        let open = d.counts.total - d.counts.finished
-        var primary: String?
-        if d.abandoned {
-            primary = open > 0 ? "Closed with \(RunWords.tasks(open)) open." : "Closed."
-        } else if let seen = d.lastSeen, !d.isSettled {
-            primary = "\(d.mac) stopped syncing \(TimeFormat.freshness(since: seen, now: now)) ago, so this may be out of date."
-        } else {
-            switch d.state {
-            case .running where d.stale: primary = "No activity for \(since(d.updatedAt))."
-            case .running:
-                let running = (d.rows ?? []).filter { $0.state == .running }
-                if let first = running.first {
-                    primary = "Working on \(first.title)" + (running.count > 1 ? " and \(running.count - 1) more." : ".")
-                } else if d.counts.running > 0 {
-                    primary = RunWords.tasks(d.counts.running) + " running."
-                }
-            case .waiting:
-                switch d.waitReason ?? .dependency {
-                case .input: primary = nil
-                case .limit: primary = timeline ? nil : d.warning
-                case .dependency, .you: primary = RunWords.waitingOnTask + "."
-                }
-            case .stopped where d.left: primary = "\(RunWords.tasks(open)) left open when the session ended. Resume it on \(d.mac)."
-            case .stopped: primary = "The agent ended its turn with \(RunWords.tasks(open)) open. Reply on \(d.mac) to go on."
-            case .done:
-                let opt = d.receipt?.optionalFailed ?? 0
-                primary = opt > 0 ? "Everything that counts is done; \(opt) optional \(opt == 1 ? "task" : "tasks") failed."
-                    : d.planned ? (d.counts.total == 1 ? "Done." : "All \(d.counts.total) \(noun) done.") : "Every agent finished."
-            case .partial, .failed:
-                primary = d.counts.failed > 0 ? RunWords.tasks(d.counts.failed) + " failed." : RunWords.partial + "."
-            }
-        }
-        var secondary: [String] = []
-        if !d.state.isTerminal {
-            if d.mirrored { secondary.append(RunWords.fromSessionPlan) }
-            if d.mustHaves.total > 0 { secondary.append("must-haves \(d.mustHaves.done) of \(d.mustHaves.total)") }
-        }
-        let s = secondary.joined(separator: " · ")
-        return RunVerdictModel(primary: primary, secondary: s.isEmpty ? nil : s.prefix(1).uppercased() + s.dropFirst())
-    }
-
-    /// The Mac's state words; "Mac last seen 2h ago" once its Mac went quiet mid-run.
-    public func stateText(_ d: RunDigest) -> String {
-        if d.abandoned { return RunWords.closed }
-        if let seen = d.lastSeen, !d.isSettled {
-            let age = TimeFormat.freshness(since: seen, now: now)
-            return RunWords.macLastSeen(age == "now" ? "1m" : age)
-        }
-        return stateText(asRun(d))
-    }
-
-    /// The fields the Mac's state words read, so both say exactly the same.
-    func asRun(_ d: RunDigest) -> TaskRun {
-        TaskRun(id: d.id, title: d.id, harness: d.harness, startedAt: d.startedAt, updatedAt: d.updatedAt, state: d.state, waitReason: d.waitReason,
-                stale: d.stale, progress: d.progress, mustHaves: d.mustHaves, etaSeconds: d.etaSeconds, tokens: d.tokens, warning: d.warning,
-                hasDeclaredTasks: d.hasDeclaredTasks, abandoned: d.abandoned, mirrored: d.mirrored, left: d.left)
-    }
-
-    /// Named rows as the Mac lists them (capped, then "and N more", "N finished", "finished
-    /// earlier"), or the counts line. Expanded, every synced row shows.
-    func rows(_ d: RunDigest, expanded: Bool = false) -> (rows: [RunRowModel], expandable: Bool) {
-        guard let synced = d.rows else {
-            guard d.counts.total > 0 else { return ([], false) }
-            let worst: (RunGlyph, RunTone) =
-                d.counts.needsInput > 0 && d.lastSeen == nil ? (.needsInput, .alert)
-                : d.counts.failed > 0 ? (.failed, .alert)
-                : d.counts.running > 0 && d.lastSeen == nil ? (.running, .progress)
-                : (.done, .quiet)
-            return ([RunRowModel(id: "~counts", kind: .counts, glyph: worst.0, tone: worst.1, title: d.counts.line)], false)
-        }
-        let expandable = synced.count > Self.rowCap
-        let cap = expanded && expandable ? synced.count : Self.rowCap
-        var out = synced.prefix(cap).enumerated().map { i, row -> RunRowModel in
-            let node = TaskNode(id: "\(i)", title: row.title, depth: row.depth, state: row.state, waitReason: row.waitReason, stale: row.stale,
-                                importance: row.importance)
-            let (glyph, tone) = Self.look(node)
-            // Notes don't sync: a row that needs looking at says so in its state's plain words.
-            var detail: String?, detailTone = RunTone.quiet
-            if [.waiting, .failed, .partial].contains(row.state) { (detail, detailTone) = note(node, limitWarning: d.warning) }
-            return RunRowModel(id: "\(i)", glyph: glyph, tone: row.quiet && tone != .alert ? .quiet : tone, depth: min(row.depth, Self.maxDepth),
-                               title: row.title, marker: row.importance == .normal ? nil : row.importance.rawValue,
-                               steps: row.steps.map { "\($0.done)/\($0.total)" }, detail: detail, detailTone: detailTone, quiet: row.quiet)
-        }
-        let more = synced.count - min(synced.count, cap) + d.moreRows
-        if more > 0 { out.append(RunRowModel(id: "~more", kind: .more(more), glyph: .more, tone: .quiet, title: "and \(more) more")) }
-        if d.finishedRows > 0 {
-            out.append(RunRowModel(id: "~finished", kind: .finished(count: d.finishedRows, expanded: false), glyph: .done, tone: .quiet,
-                                   title: "\(d.finishedRows) finished"))
-        }
-        if d.finishedEarlier > 0 {
-            out.append(RunRowModel(id: "~earlier", kind: .earlier(d.finishedEarlier), glyph: .done, tone: .quiet, title: "+ \(d.finishedEarlier) finished earlier"))
-        }
-        return (out, expandable)
-    }
-
-    // MARK: Second-pass card fields
-
-    /// The task map: each synced block toned as the Mac tones a row in the same state.
-    func syncedSegments(_ d: RunDigest) -> [RunSegment] {
-        d.segments.map { s in
-            let node = TaskNode(id: "", title: "", state: s.state, waitReason: s.waitReason, stale: s.stale, importance: s.importance)
-            var tone = Self.look(node).1
-            if d.lastSeen != nil, !s.state.isTerminal { tone = .quiet }
-            return RunSegment(weight: s.weight, fill: min(max(s.fill, 0), 1), tone: tone, critical: s.importance == .critical)
-        }
-    }
-
-    /// "5 of 11 tasks · 3 running" beside the percent (steps for a plan read off the harness).
-    func syncedCounts(_ d: RunDigest, quiet: Bool) -> String? {
-        guard d.planned, d.counts.total > 0 else { return nil }
-        let noun = d.mirrored ? (d.counts.total == 1 ? "step" : "steps") : (d.counts.total == 1 ? "task" : "tasks")
-        var s = "\(d.counts.done) of \(d.counts.total) \(noun)"
-        if !quiet, !d.state.isTerminal, d.counts.running > 0 { s += " · \(d.counts.running) running" }
-        return s
-    }
-
-    /// The question, while the run needs you: its wording when the Mac shares it, else where to answer.
-    func syncedQuestion(_ d: RunDigest) -> RunQuestionModel? {
-        guard d.needsInput else { return nil }
-        guard let q = d.question, !q.text.isEmpty else { return RunQuestionModel(asker: "", text: "Answer it on \(d.mac)") }
-        return RunQuestionModel(asker: q.asker.map { "\($0) is asking" } ?? "The agent is asking", text: q.text, options: q.options)
-    }
-
-    /// Working until the window runs out, paused until it resets, then working to the finish.
-    func syncedTimeline(_ d: RunDigest) -> RunTimelineModel? {
-        guard !d.state.isTerminal, let l = d.limit, let pauseAt = l.pauseAt, let resumeAt = l.resumeAt, resumeAt > now else { return nil }
-        let pause = max(pauseAt, now), resume = max(resumeAt, pause)
-        let finish = l.finishAt ?? d.finishAt
-        var note: [String] = []
-        if let share = l.share, share > 0 { note.append("Using \(Int((share * 100).rounded()))% of what \(l.provider.displayName) is spending now") }
-        if let need = l.tokensNeeded, let room = l.roomTokens {
-            note.append("needs about \(NumberFormat.tokens(need)) more tokens, the window has room for \(NumberFormat.tokens(room))")
-        }
-        // Already paused: the window ran out before now, so there's no time to give for it.
-        return RunTimelineModel(pause: pauseAt > now ? shortClock(pause) : nil, resume: shortClock(resume), finish: finish.map { "~" + shortClock($0) },
-                                note: note.isEmpty ? nil : note.joined(separator: " · "))
-    }
-
-    /// How long, how much, how it went and where the time went, once a run is finished.
-    func syncedReceipt(_ d: RunDigest) -> RunReceiptModel? {
-        guard d.isSettled, let r = d.receipt else { return nil }
-        let c = d.counts
-        // Counts leave out what doesn't count toward the run; the receipt names failed optional work too.
-        let optional = d.hasDeclaredTasks ? r.optionalFailed : 0
-        let total = c.total + optional
-        var note = [!d.hasDeclaredTasks ? (total == 1 ? "agent" : "agents") : d.mirrored ? (total == 1 ? "step" : "steps") : (total == 1 ? "task" : "tasks")]
-        if c.failed > 0 { note.append("\(c.failed) failed") }
-        if optional > 0 { note.append("\(optional) optional failed") }
-        var foot: [String] = []
-        if r.scopeChanges > 0 { foot.append("Plan changed \(r.scopeChanges) time\(r.scopeChanges == 1 ? "" : "s") after it started") }
-        if r.retries > 0 { foot.append("\(r.retries) retr\(r.retries == 1 ? "y" : "ies")") }
-        return RunReceiptModel(duration: Self.duration(Self.worked(d)), open: Self.duration(r.seconds), tokens: NumberFormat.tokens(d.tokens),
-                               cost: d.cost.map { "about " + NumberFormat.dollars($0) },
-                               tasks: "\(d.hasDeclaredTasks ? c.done : c.finished) of \(total)", tasksNote: note.joined(separator: " · "),
-                               time: r.time, footnote: foot.isEmpty ? nil : foot.joined(separator: " · "))
-    }
-
-    /// The headline percent, as the Mac's card has it: the best guess of how far along the run is
-    /// (`progress.estimate`), rounded down, and never 100 before the run is done.
-    func headlinePercent(_ d: RunDigest) -> Int {
-        let p = percent(d.progress.estimate)
-        return d.state == .done ? p : min(p, 99)
-    }
-
-    /// "42%" for a declared run, "7/9" agents otherwise: the compact figure for the watch and
-    /// the Live Activity.
-    public func shortFigure(_ d: RunDigest) -> String {
-        d.planned ? "\(headlinePercent(d))%" : "\(d.counts.finished)/\(d.counts.total)"
-    }
-
-    /// The line under a compact title: the Mac it runs on.
-    public func source(_ d: RunDigest) -> String { d.mac }
-
-    // MARK: Alerts
 
     /// A run on a Mac that now waits for an answer: the question when the Mac shares it, else
     /// where to answer it. Either way it says which Mac.
     public func needsInputAlert(_ d: RunDigest) -> RunAlertCopy {
-        let body = d.question.map(\.text).flatMap { $0.isEmpty ? nil : "On \(d.mac): " + $0 } ?? "Answer it on \(d.mac)"
-        return RunAlertCopy(title: RunWords.alertNeedsInput(baseTitle(d)), body: body)
+        RunAlertCopy(title: RunWords.alertNeedsInput(RunView(self, d).title), body: d.question?.text.nonEmpty.map { "On \(d.mac): " + $0 } ?? "Answer it on \(d.mac)")
     }
 
     /// A run that finished, failed or finished with failures.
     public func finishedAlert(_ d: RunDigest) -> RunAlertCopy {
-        let title = switch d.state {
-        case .failed: RunWords.alertFailed(baseTitle(d))
-        case .partial: RunWords.alertPartial(baseTitle(d))
-        default: RunWords.alertFinished(baseTitle(d))
-        }
-        return RunAlertCopy(title: title, body: facts(d))
+        let words = d.state == .failed ? RunWords.alertFailed : d.state == .partial ? RunWords.alertPartial : RunWords.alertFinished
+        return RunAlertCopy(title: words(RunView(self, d).title), body: alertBody(d))
     }
 
     /// A run whose agent ended a turn of real work with tasks still open.
     public func turnEndedAlert(_ d: RunDigest) -> RunAlertCopy {
-        RunAlertCopy(title: RunWords.alertTurnEnded(baseTitle(d), after: Self.duration(d.turnSeconds ?? 0)), body: facts(d))
+        RunAlertCopy(title: RunWords.alertTurnEnded(RunView(self, d).title, after: Self.duration(d.turnSeconds ?? 0)), body: alertBody(d))
     }
 
     /// "On MacBook Pro. 46% done · must-haves 1 of 2 · 2.31M tokens".
-    func facts(_ d: RunDigest) -> String {
-        var facts: [String] = []
-        if d.hasDeclaredTasks {
-            facts.append("\(headlinePercent(d))% done")
-            if d.mustHaves.total > 0 { facts.append("must-haves \(d.mustHaves.done) of \(d.mustHaves.total)") }
-        } else if d.counts.total > 0 {
-            facts.append(d.counts.line)
-        }
-        if d.tokens > 0 { facts.append("\(NumberFormat.tokens(d.tokens)) tokens") }
-        return facts.isEmpty ? "On \(d.mac)." : "On \(d.mac). " + facts.joined(separator: " · ")
+    private func alertBody(_ d: RunDigest) -> String {
+        let facts = [RunView(self, d).percent.map { "\($0)% done" } ?? d.counts.line,
+                     d.planned && d.mustHaves.total > 0 ? "must-haves \(d.mustHaves.done) of \(d.mustHaves.total)" : "",
+                     d.tokens > 0 ? "\(NumberFormat.tokens(d.tokens)) tokens" : ""].filter { !$0.isEmpty }
+        return (["On \(d.mac)."] + (facts.isEmpty ? [] : [facts.joined(separator: " · ")])).joined(separator: " ")
     }
 }

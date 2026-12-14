@@ -54,13 +54,17 @@ extension RunDigest {
     @Test(arguments: 0..<7)
     func withNamesTheRowsAreTheMacsWithoutTheirNotes(_ i: Int) {
         let r = Self.runs()[i]
-        let mac = presenter.card(r).rows
-        let phone = presenter.card(digest(r, names: true)).rows
-        #expect(phone.map(\.title) == mac.map(\.title))
-        #expect(phone.map(\.glyph) == mac.map(\.glyph))
-        #expect(phone.map(\.depth) == mac.map(\.depth))
-        #expect(phone.map(\.steps) == mac.map(\.steps))
-        #expect(phone.map(\.marker) == mac.map(\.marker))
+        let d = digest(r, names: true), wire = d.rows ?? []
+        let mac = presenter.pageModel(r, showDone: true).groups.flatMap(\.rows)
+        let phone = presenter.card(d).page?.groups.flatMap(\.rows) ?? []
+        // Each row is one of the Mac's tasks, at most two levels deep, and every one that isn't a row
+        // is counted; the ones the Mac's page lists too look the same there.
+        #expect(wire.count + d.moreRows + d.finishedRows == r.nodes.count { $0.depth <= RunsPresenter.maxDepth })
+        #expect(wire.allSatisfy { row in row.depth <= RunsPresenter.maxDepth && r.nodes.contains { $0.title == row.title && $0.depth == row.depth } })
+        for row in phone {
+            guard let same = mac.first(where: { $0.title == row.title }), r.nodes.count(where: { $0.title == row.title }) == 1 else { continue }
+            #expect(row.glyph == same.glyph && row.steps == same.steps && row.marker == same.marker)
+        }
         let notes = r.nodes.flatMap { [$0.note, $0.waitNote, $0.failure, $0.evidence].compactMap { $0 } }
         for detail in phone.compactMap(\.detail) { #expect(!notes.contains(detail)) }
     }
@@ -101,8 +105,8 @@ extension RunDigest {
     @Test func observedCountsIncludeCompactedAgents() {
         let r = Demo.largeRun(now: now)
         let counts = RunCounts.of(r)
-        let mac = presenter.agentCounts(r)
-        #expect(counts.finished == mac.finished && counts.total == mac.total)
+        let earlier = r.finishedEarlier ?? 0
+        #expect(earlier > 0 && counts.finished == r.nodes.count { $0.state.isTerminal } + earlier && counts.total == r.nodes.count + earlier)
     }
 
     @Test func runsWithTheSameTitleSayWhenTheyStarted() {
@@ -167,12 +171,12 @@ extension RunDigest {
         var d = digest(Demo.declaredRun(now: now), names: false)
         d.limit = TaskLimitOutlook(provider: .claude, pauseAt: now.addingTimeInterval(30 * 60), resumeAt: now.addingTimeInterval(80 * 60),
                                    finishAt: now.addingTimeInterval(105 * 60), tokensNeeded: 1_100_000, roomTokens: 600_000, share: 0.62)
-        let t = try #require(presenter.card(d).timeline)
+        let t = try #require(presenter.card(d).page?.limit)
         #expect([t.pause, t.resume, t.finish] == ["8:30 AM", "9:20 AM", "~9:45 AM"])
         #expect(t.note == "Using 62% of what Claude is spending now · needs about 1.1M more tokens, the window has room for 600K")
         // No pause in sight: no timeline.
         d.limit?.pauseAt = nil
-        #expect(presenter.card(d).timeline == nil)
+        #expect(presenter.card(d).page?.limit == nil)
     }
 
     @Test func aFinishedRunGetsAReceipt() throws {
@@ -193,17 +197,14 @@ extension RunDigest {
         #expect(r.time.total == 102 * 60)
     }
 
-    @Test func tappingACardListsEveryRowItsMacSynced() {
+    @Test func aPageCountsEveryRowItsMacSynced() throws {
         let d = digest(Demo.largeRun(now: now), names: true)
-        let closed = presenter.card(d)
-        #expect(closed.expandable && !closed.expanded)
-        #expect(closed.rows.filter { $0.kind == .task }.count == RunsPresenter.rowCap)
-        #expect(closed.rows.contains { if case .more = $0.kind { true } else { false } })
-        let open = presenter.page([d], expanded: [d.id]).live[0]
-        #expect(open.expanded)
-        #expect(open.rows.filter { $0.kind == .task }.count == d.rows?.count)
+        let page = try #require(presenter.card(d).page), rows = try #require(d.rows)
+        let listed = page.groups.filter { $0.id != "~failed" }.flatMap(\.rows).count
+        #expect(listed <= RunView.rowCap && page.moreOpen > 0)
+        #expect(page.openCount == rows.count { !$0.state.isTerminal } + d.moreRows && page.openCount == listed + page.moreOpen)
         // A short plan has nothing more to show.
-        #expect(!presenter.card(digest(Demo.inputRun(now: now), names: true)).expandable)
+        #expect(presenter.card(digest(Demo.inputRun(now: now), names: true)).page?.moreOpen == 0)
     }
 
     @Test func theHeadlineIsTheEstimateAndNever100BeforeItsDone() {
@@ -280,7 +281,7 @@ extension RunDigest {
         let phone = try #require(card.page)
         #expect(phone.status.key == mac.status.key)
         #expect(phone.groups.map(\.title) == ["Port the checkout endpoints › Rewrite the routes", "Other"])
-        let open = card.rows.filter { $0.kind == .task && $0.glyph != .done }.map(\.title)
+        let open = try #require(digest(r, names: true).rows).filter { $0.state != .done }.map(\.title)
         // The parents head the groups; the rows under them are the leaves.
         #expect(Set(phone.groups.flatMap(\.rows).map(\.title)) == Set(open).subtracting(["Port the checkout endpoints", "Rewrite the routes"]))
         #expect(phone.groups.flatMap(\.rows).first { $0.title == "Refunds" }?.steps == "1/3")
