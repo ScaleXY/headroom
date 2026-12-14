@@ -11,8 +11,9 @@ enum PrivacyPromise {
 
 struct MobileSettingsView: View {
     var model: MobileModel
-    @AppStorage(RunStyleKeys.list) private var listStyle = RunsListStyle.ledger
-    @AppStorage(RunStyleKeys.page) private var pageStyle = RunPageStyle.briefing
+    // Kept as stored: a value this version doesn't know leaves its picker unset, and reads as the first style.
+    @AppStorage(RunStyleKeys.list) private var listStyle = RunsListStyle.ledger.rawValue
+    @AppStorage(RunStyleKeys.page) private var pageStyle = RunPageStyle.briefing.rawValue
 
     var body: some View {
         @Bindable var prefs = model.prefs
@@ -30,9 +31,9 @@ struct MobileSettingsView: View {
                 Toggle("When a run stops with work left", isOn: $prefs.notifyRunStopped)
                 Toggle("When a run finishes", isOn: $prefs.notifyRunFinished)
             }
-            section("Runs layout", "\(listStyle.words.detail) \(pageStyle.detail) Lanes needs the Mac to share task names; a finished run always reads as a briefing.") {
-                Picker("List", selection: $listStyle) { ForEach(RunsListStyle.allCases, id: \.self) { Text($0.words.title).tag($0) } }
-                Picker("Run page", selection: $pageStyle) { ForEach(RunPageStyle.allCases, id: \.self) { Text($0.title).tag($0) } }
+            section("Runs layout", "\((RunsListStyle(rawValue: listStyle) ?? .ledger).words.detail) \((RunPageStyle(rawValue: pageStyle) ?? .briefing).detail) Lanes needs the Mac to share task names; a finished run always reads as a briefing.") {
+                Picker("List", selection: $listStyle) { ForEach(RunsListStyle.allCases, id: \.self) { Text($0.words.title).tag($0.rawValue) } }
+                Picker("Run page", selection: $pageStyle) { ForEach(RunPageStyle.allCases, id: \.self) { Text($0.title).tag($0.rawValue) } }
             }
             if model.setTracking != nil {
                 section("Live Activity", "Shows the 5-hour session on the Lock Screen and in the Dynamic Island when you open Headroom during one. Countdowns stay exact; the rest updates as your Mac syncs. A live agent run gets its own, started when you open Headroom and ended when the run finishes or its Mac goes quiet.") {

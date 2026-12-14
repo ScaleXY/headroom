@@ -44,7 +44,7 @@ public final class WatchModel {
 
     /// Leaves the current feed for the complications and asks them to redraw when it changed.
     private func publish() {
-        guard outbox.write(feed) else { return }
+        guard outbox.write(feed).written else { return }
         #if canImport(WidgetKit)
         WidgetCenter.shared.reloadAllTimelines()
         #endif
