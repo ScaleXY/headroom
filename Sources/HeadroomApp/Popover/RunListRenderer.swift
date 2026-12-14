@@ -162,7 +162,7 @@ private extension Canvas {
             // The last line's end, roughly: the mark sits after a one-line title, else at the right.
             let lastW = title.height > Self.titleLine + 1 ? 0 : Text(m.title, F.sf(13, 600), t.ink, kern: -0.05).width
             let mx = lastW > 0 ? tx + lastW + 6 : edge - (figure.map { $0.width + 10 } ?? 0) - 16
-            CanvasControlView.drawSymbol("desktopcomputer", in: CGRect(x: mx, y: firstMid - 5.5, width: 14, height: 11), color: t.muted, weight: .medium, ctx: ctx)
+            symbol("desktopcomputer", t.muted, in: CGRect(x: mx, y: firstMid - 5.5, width: 14, height: 11), weight: .medium)
         }
         figure?.draw(x: edge, capCenter: firstMid, align: .right, in: ctx)
         // The second line: the key in its colour, what's going on, the time on the right.

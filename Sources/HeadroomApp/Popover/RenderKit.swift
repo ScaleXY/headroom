@@ -12,6 +12,10 @@ struct HitRegion {
         case tab(Int)
         case activityMode(Int)
         case activityRange(Int)
+        /// A provider's card: right-clicked, it shares.
+        case card(Provider)
+        /// An Activity card's chart, `count` bars across: a press selects from them.
+        case bars(count: Int)
         /// The × on an Activity card's span chip: back to the whole range.
         case clearSelection
         case update
@@ -52,16 +56,97 @@ final class RenderOutput {
     }
 }
 
+/// Something that draws in one theme into one context: a card, the drawn windows, the stage beside them, a share image.
+@MainActor
+protocol Painter {
+    associatedtype Target
+    var t: Theme { get }
+    var ctx: Target { get }
+    /// Where the verbs below draw. Nil while measuring: they do nothing.
+    var pen: CGContext? { get }
+}
+
+extension Painter where Target == CGContext {
+    var pen: CGContext? { ctx }
+}
+
+extension Painter {
+    func draw(_ text: Text, x: CGFloat, baseline: CGFloat, align: NSTextAlignment = .left) {
+        if let pen { text.draw(x: x, baseline: baseline, align: align, in: pen) }
+    }
+
+    func draw(_ text: Text, x: CGFloat, mid: CGFloat, align: NSTextAlignment = .left) {
+        if let pen { text.draw(x: x, capCenter: mid, align: align, in: pen) }
+    }
+
+    func draw(_ block: TextBlock?, x: CGFloat, top: CGFloat) {
+        if let pen { block?.draw(x: x, top: top, in: pen) }
+    }
+
+    /// One run of text in `color` (ink unless told otherwise), its capitals centered on `mid`.
+    func text(_ s: String, _ font: NSFont, _ color: NSColor? = nil, x: CGFloat, mid: CGFloat, _ align: NSTextAlignment = .left, kern: CGFloat = 0) {
+        if pen != nil { draw(Text(s, font, color ?? t.ink, kern: kern), x: x, mid: mid, align: align) }
+    }
+
+    func text(_ s: String, _ font: NSFont, _ color: NSColor? = nil, x: CGFloat, baseline: CGFloat, _ align: NSTextAlignment = .left,
+              kern: CGFloat = 0) {
+        if pen != nil { draw(Text(s, font, color ?? t.ink, kern: kern), x: x, baseline: baseline, align: align) }
+    }
+
+    /// One run in a line box `line` tall from `top`, as CSS sets it.
+    func text(_ s: String, _ font: NSFont, _ color: NSColor? = nil, x: CGFloat, top: CGFloat, line: CGFloat, _ align: NSTextAlignment = .left,
+              kern: CGFloat = 0) {
+        text(s, font, color, x: x, baseline: baseline(top: top, font: font, lineHeight: line), align, kern: kern)
+    }
+
+    /// An SF Symbol, tinted, at its own aspect inside `rect`.
+    func symbol(_ name: String, _ color: NSColor, in rect: CGRect, weight: NSFont.Weight = .semibold) {
+        let config = NSImage.SymbolConfiguration(pointSize: rect.height, weight: weight).applying(.init(paletteColors: [color]))
+        guard let pen, let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(config) else { return }
+        let s = image.size, k = min(rect.width / max(s.width, 1), rect.height / max(s.height, 1))
+        drawing(in: NSGraphicsContext(cgContext: pen, flipped: true)) {
+            image.draw(in: CGRect(rect.midX - s.width * k / 2, rect.midY - s.height * k / 2, s.width * k, s.height * k), from: .zero,
+                       operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        }
+    }
+
+    /// Status dot with a soft halo (freshness and footer).
+    func dot(_ color: NSColor, x: CGFloat, mid: CGFloat) {
+        for (r, alpha) in [(6, 0.16), (3, 1)] as [(CGFloat, CGFloat)] { pen?.fill(circle(CGPoint(x: x, y: mid), r), color.fade(alpha)) }
+    }
+
+    func tile(_ p: Provider, in rect: CGRect, shadow: Bool = true) {
+        if let pen { BrandMark.drawTile(p, in: rect, theme: t, ctx: pen, shadow: shadow) }
+    }
+
+    /// A segmented control (CSS `.sg`): a recessed track with a raised selected segment.
+    func segmentTrack(_ r: CGRect) {
+        pen?.fill(rounded(r, 10), t.segmentTrack)
+        if t.isDark { pen?.innerStroke(rounded(r, 10), t.segmentTrackBorder, width: 0.5) }
+    }
+
+    func raisedSegment(_ r: CGRect) {
+        pen?.fill(rounded(r, 8), t.hex(0x2E2F34, 0xFFFFFF), shadow: black(t.isDark ? 0.35 : 0.12), blur: 3, dy: 1)
+        pen?.fillVertical(rounded(r, 8), t.segmentOnTop, t.segmentOnBottom)
+    }
+
+    /// Draws `body` faded as one, or as it is.
+    func dimmed(_ alpha: CGFloat?, _ body: () -> Void) {
+        if let alpha, let pen { pen.layer(alpha: alpha, body) } else { body() }
+    }
+}
+
 /// One render pass over a card. While measuring, `ctx` is nil: every drawing call does nothing, so the
 /// code that draws a card is also the code that measures it. Pieces lay themselves out from the cursor
 /// (`x`, `y`, `w`: the content's left edge, the next free line, and the width) and move `y` past themselves.
 @MainActor
-final class Canvas {
+final class Canvas: Painter {
     let ctx: CGContext?
     let t: Theme
     let out: RenderOutput?
     var x: CGFloat, y: CGFloat, w: CGFloat
     var right: CGFloat { x + w }
+    var pen: CGContext? { ctx }
 
     init(_ ctx: CGContext?, _ t: Theme, _ out: RenderOutput? = nil, x: CGFloat = 0, y: CGFloat = 0, w: CGFloat = 0) {
         (self.ctx, self.t, self.out, self.x, self.y, self.w) = (ctx, t, out, x, y, w)
@@ -81,7 +166,7 @@ final class Canvas {
         // region needs the height first.
         if ctx == nil, region == nil || out == nil { return pass(nil, out) }
         let h = pass(nil, nil)
-        let rect = CGRect(x: origin.x, y: origin.y, width: width, height: h)
+        let rect = CGRect(origin.x, origin.y, width, h)
         if var region {
             region.rect = rect
             out?.regions.append(region)
@@ -91,19 +176,7 @@ final class Canvas {
         return h
     }
 
-    func draw(_ text: Text, x: CGFloat, mid: CGFloat, align: NSTextAlignment = .left) {
-        if let ctx { text.draw(x: x, capCenter: mid, align: align, in: ctx) }
-    }
-
-    func draw(_ text: Text, x: CGFloat, baseline: CGFloat, align: NSTextAlignment = .left) {
-        if let ctx { text.draw(x: x, baseline: baseline, align: align, in: ctx) }
-    }
-
-    func draw(_ block: TextBlock?, x: CGFloat, top: CGFloat) {
-        if let ctx { block?.draw(x: x, top: top, in: ctx) }
-    }
-
-    /// One line of text, its cap height centered on `mid`.
+    /// The run cards' order: the kerning before the place, `align` by name.
     func text(_ s: String, _ font: NSFont, _ color: NSColor, kern: CGFloat = 0, x: CGFloat, mid: CGFloat, align: NSTextAlignment = .left) {
         if ctx != nil { draw(Text(s, font, color, kern: kern), x: x, mid: mid, align: align) }
     }
@@ -114,209 +187,13 @@ final class Canvas {
 
     /// A section's heading over its card: the title on the left, what it sums to on the right.
     func sectionTitle(_ title: String, right: Text) {
-        text(title, F.sf(15, 650), t.ink, kern: -0.15, x: x + 3, mid: y + 14)
+        text(title, F.sf(15, 650), x: x + 3, mid: y + 14, kern: -0.15)
         draw(right, x: self.right - 3, mid: y + 14, align: .right)
     }
 
     /// A dot `d` across from `x`, centered on `mid`; `glow` haloes it in its own color.
     func dot(x: CGFloat, mid: CGFloat, d: CGFloat, _ color: NSColor, glow: CGFloat? = nil) {
-        ctx?.fill(oval(CGRect(x: x, y: mid - d / 2, width: d, height: d)), color, shadow: glow == nil ? nil : color, blur: glow ?? 0)
-    }
-}
-
-extension F {
-    /// SF with tabular figures, for numbers that change in place.
-    static func tab(_ size: CGFloat, _ css: Int = 400) -> NSFont { sf(size, css, tabular: true) }
-}
-
-// MARK: - Text
-
-/// CSS-like vertical metrics for SF: baseline for a line box of `lineHeight` starting at `top`.
-func baseline(top: CGFloat, font: NSFont, lineHeight: CGFloat? = nil) -> CGFloat {
-    let content = font.ascender - font.descender // descender is negative
-    let lh = lineHeight ?? content
-    return top + (lh - content) / 2 + font.ascender
-}
-
-/// The longest `s` cut with an ellipsis that `fits`.
-private func cut(_ s: String, fits: (String) -> Bool) -> String {
-    let chars = Array(s)
-    func cut(_ n: Int) -> String { String(chars[..<n]).trimmingCharacters(in: .whitespaces) + "…" }
-    var lo = 0, hi = chars.count
-    while lo < hi {
-        let mid = (lo + hi + 1) / 2
-        if fits(cut(mid)) { lo = mid } else { hi = mid - 1 }
-    }
-    return cut(lo)
-}
-
-extension Text {
-    /// `s` in one line, cut with an ellipsis to fit `width`.
-    init(_ s: String, _ font: NSFont, _ color: NSColor, kern: CGFloat = 0, fit width: CGFloat) {
-        self.init(s, font, color, kern: kern)
-        if self.width > width { self = Text(cut(s) { Text($0, font, color, kern: kern).width <= width }, font, color, kern: kern) }
-    }
-
-    /// The first of `candidates` that fits `width`, else the last.
-    static func first(_ candidates: [String], font: NSFont, fitting width: CGFloat) -> String {
-        candidates.first { Text($0, font, .black).width <= width } ?? candidates.last ?? ""
-    }
-
-    /// Shortens `s` two characters at a time, with an ellipsis, until it fits `width` or is down to `minimum` characters.
-    static func shorten(_ s: String, font: NSFont, width: CGFloat, minimum: Int = 4) -> String {
-        var t = s
-        while Text(t, font, .black).width > width, t.count > minimum { t = String(t.dropLast(2)) + "…" }
-        return t
-    }
-}
-
-/// Wrapped paragraph (Core Text frame) with a fixed line height.
-struct TextBlock {
-    let string: NSAttributedString
-    let lineHeight: CGFloat
-    private let lines: [CTLine]
-
-    /// `lines` caps the paragraph: the last line it may have is cut with an ellipsis.
-    init(_ s: String, _ font: NSFont, _ color: NSColor, width: CGFloat, lineHeight: CGFloat, kern: CGFloat = 0, lines: Int? = nil) {
-        func block(_ s: String) -> TextBlock { TextBlock(Text(s, font, color, kern: kern).string, width: width, lineHeight: lineHeight) }
-        let whole = block(s), limit = lines.map { lineHeight * CGFloat($0) + 0.5 } ?? .infinity
-        self = whole.height > limit ? block(cut(s) { block($0).height <= limit }) : whole
-    }
-
-    /// Mixed runs (a command in mono, say). Line height is applied over the whole string.
-    init(_ s: NSAttributedString, width: CGFloat, lineHeight: CGFloat) {
-        let para = NSMutableParagraphStyle()
-        para.minimumLineHeight = lineHeight
-        para.maximumLineHeight = lineHeight
-        para.lineBreakMode = .byWordWrapping
-        let m = NSMutableAttributedString(attributedString: s)
-        m.addAttribute(.paragraphStyle, value: para, range: NSRange(location: 0, length: m.length))
-        string = m
-        self.lineHeight = lineHeight
-        let setter = CTFramesetterCreateWithAttributedString(string)
-        let path = CGPath(rect: CGRect(x: 0, y: 0, width: width, height: 10_000), transform: nil)
-        lines = (CTFrameGetLines(CTFramesetterCreateFrame(setter, CFRange(location: 0, length: 0), path, nil)) as? [CTLine]) ?? []
-    }
-
-    var height: CGFloat { CGFloat(max(lines.count, 1)) * lineHeight }
-
-    func draw(x: CGFloat, top: CGFloat, in ctx: CGContext) {
-        // Nothing to draw, and asking an empty string for an attribute raises.
-        guard string.length > 0, let font = string.attribute(.font, at: 0, effectiveRange: nil) as? NSFont else { return }
-        for (i, line) in lines.enumerated() {
-            ctx.draw(line, x: x, baseline: baseline(top: top + CGFloat(i) * lineHeight, font: font, lineHeight: lineHeight))
-        }
-    }
-}
-
-// MARK: - Paths and painting
-
-func oval(_ r: CGRect) -> CGPath { CGPath(ellipseIn: r, transform: nil) }
-
-/// A circle of radius `r` around `c`.
-func circle(_ c: CGPoint, _ r: CGFloat) -> CGPath { oval(CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)) }
-
-func line(_ x1: CGFloat, _ y1: CGFloat, _ x2: CGFloat, _ y2: CGFloat) -> CGPath { polyline([(x1, y1), (x2, y2)]) }
-
-/// Straight segments through `points`.
-func polyline(_ points: [(x: CGFloat, y: CGFloat)], closed: Bool = false) -> CGPath {
-    let p = CGMutablePath()
-    p.addLines(between: points.map { CGPoint(x: $0.x, y: $0.y) })
-    if closed { p.closeSubpath() }
-    return p
-}
-
-/// Where items of `widths` go when they flow left to right, `gap` apart, wrapping at `width`: each one's x and line.
-func flow(_ widths: [CGFloat], gap: CGFloat, width: CGFloat) -> [(x: CGFloat, line: Int)] {
-    var x: CGFloat = 0, line = 0
-    return widths.map { w in
-        if x > 0, x + w > width { x = 0; line += 1 }
-        defer { x += w + gap }
-        return (x, line)
-    }
-}
-
-/// Widths for `weights` (shares of the whole) across `avail`, `gap` apart: each gets `minimum` and its share of what's
-/// left, or an equal part when there isn't room for the minimums.
-func shareWidths(_ weights: [Double], avail total: CGFloat, gap: CGFloat, minimum: CGFloat) -> [CGFloat] {
-    let n = CGFloat(weights.count)
-    let avail = total - gap * (n - 1)
-    let spare = max(0, avail - minimum * n)
-    return weights.map { avail > minimum * n ? minimum + CGFloat($0) * spare : avail / n }
-}
-
-extension CGContext {
-    /// The part of `path` that `nudged` (the same shape, moved a point) leaves uncovered: a lit or shaded edge
-    /// (CSS `inset 0 1px 0 color`).
-    func fillEdge(_ path: CGPath, outside nudged: CGPath, _ color: NSColor) {
-        clipped(to: path) {
-            let ring = CGMutablePath()
-            ring.addPath(path)
-            ring.addPath(nudged)
-            addPath(ring)
-            setFillColor(color.cgColor)
-            fillPath(using: .evenOdd)
-        }
-    }
-
-    /// A 0.75 pt light line along the top of `path`, the shape of `rect` (a lit pill or cell).
-    func topLight(_ path: CGPath, _ r: CGRect, _ color: NSColor) {
-        clipped(to: path) { fill(CGRect(x: r.minX, y: r.minY, width: r.width, height: 0.75), color) }
-    }
-
-    /// CSS `inset 0 dy blur color` shadow inside `path`.
-    func innerShadow(_ path: CGPath, color: NSColor, blur: CGFloat, dy: CGFloat) {
-        clipped(to: path) {
-            let ring = CGMutablePath()
-            ring.addRect(path.boundingBox.insetBy(dx: -40, dy: -40))
-            ring.addPath(path)
-            // Flipped view: CG shadow offsets are in base space (y up), so negate.
-            setShadow(offset: CGSize(width: 0, height: -dy), blur: blur, color: color.cgColor)
-            addPath(ring)
-            setFillColor(color.withAlphaComponent(1).cgColor)
-            fillPath(using: .evenOdd)
-        }
-    }
-
-    /// The meter's recessed track.
-    func track(_ path: CGPath, _ theme: Theme) {
-        fill(path, theme.meterTrack)
-        innerShadow(path, color: black(theme.isDark ? 0.45 : 0.08), blur: 2, dy: 1)
-        if theme.isDark { innerStroke(path, theme.meterTrackBorder, width: 0.5) }
-    }
-
-    /// Diagonal hatching inside `path`: the failure texture, and the paused stretch of a timeline.
-    func hatch(_ path: CGPath, _ color: NSColor, spacing: CGFloat = 3, width: CGFloat = 1) {
-        let b = path.boundingBox
-        clipped(to: path) {
-            let p = CGMutablePath()
-            var x = b.minX - b.height
-            while x < b.maxX {
-                p.move(to: CGPoint(x: x, y: b.maxY))
-                p.addLine(to: CGPoint(x: x + b.height, y: b.minY))
-                x += spacing
-            }
-            stroke(p, color, width: width)
-        }
-    }
-
-    /// Runs `body` at `alpha`, each shape on its own (`layer` fades them as one).
-    func withAlpha(_ alpha: CGFloat, _ body: () -> Void) {
-        saveGState()
-        setAlpha(alpha)
-        body()
-        restoreGState()
-    }
-
-    /// One Core Text line with its baseline at `y`, in a flipped (top-left origin) context.
-    func draw(_ line: CTLine, x: CGFloat, baseline y: CGFloat) {
-        saveGState()
-        textMatrix = .identity
-        translateBy(x: x, y: y)
-        scaleBy(x: 1, y: -1)
-        textPosition = .zero
-        CTLineDraw(line, self)
-        restoreGState()
+        ctx?.fill(oval(CGRect(x, mid - d / 2, d, d)), color, shadow: glow == nil ? nil : color, blur: glow ?? 0)
     }
 }
 
@@ -328,10 +205,10 @@ enum CardChrome {
     ///     cards that belong to no provider.
     ///   - state: the Limits card's pacing state, for the top-right state glow (rule 4). Only the
     ///     Limits card passes it; every other card gets the edge light alone.
-    static func draw(_ rect: CGRect, provider: Provider?, theme: Theme, ctx: CGContext, radius: CGFloat = 14, state: PacingState? = nil) {
+    static func draw(_ rect: CGRect, provider: Provider?, theme t: Theme, ctx: CGContext, radius: CGFloat = 14, state: PacingState? = nil) {
         let shape = rounded(rect, radius)
-        if theme.isDark {
-            ctx.fillVertical(shape, theme.cardTop, theme.cardBottom)
+        if t.isDark {
+            ctx.fillVertical(shape, t.cardTop, t.cardBottom)
         } else {
             ctx.fill(shape, .white, shadow: black(0.05), blur: 22, dy: 8)
             ctx.fill(shape, .white, shadow: black(0.04), blur: 2, dy: 1)
@@ -339,33 +216,32 @@ enum CardChrome {
         if let provider {
             // radial-gradient(75% 64px at 16% 0%, tone 11% / 9%, transparent)
             ctx.fillRadial(in: shape, center: CGPoint(x: rect.minX + rect.width * 0.16, y: rect.minY),
-                           radii: CGSize(width: rect.width * 0.75, height: 64),
-                           color: theme.providerTone(provider, ProviderTone.edgeWash(dark: theme.isDark)))
+                           radii: CGSize(width: rect.width * 0.75, height: 64), color: t.providerTone(provider, ProviderTone.edgeWash(dark: t.isDark)))
         }
         if let state {
             // radial-gradient(260px 170px at 100% 0%, glow, transparent 72%)
             ctx.fillRadial(in: shape, center: CGPoint(x: rect.maxX, y: rect.minY), radii: CGSize(width: 260, height: 170),
-                           color: theme.stateGlow(state), fadeAt: 0.72)
+                           color: t.stateGlow(state), fadeAt: 0.72)
         }
-        if theme.isDark {
-            ctx.innerStroke(shape, theme.cardBorder, width: 1)
-            ctx.fillEdge(shape, outside: rounded(rect.offsetBy(dx: 0, dy: 1), radius), theme.cardHighlight)
+        if t.isDark {
+            ctx.innerStroke(shape, t.cardBorder)
+            ctx.fillEdge(shape, t.cardHighlight)
         } else {
-            ctx.stroke(rounded(rect.insetBy(dx: -0.5, dy: -0.5), radius + 0.5), theme.cardBorder, width: 1)
+            ctx.stroke(rounded(rect.insetBy(dx: -0.5, dy: -0.5), radius + 0.5), t.cardBorder, width: 1)
         }
         guard let provider else { return }
         // The 1.5 pt top-edge light: clear at 3% of the width, the tone at 90% (dark) or 75% (light)
         // at 20%, clear again from 72%. Clipped to the card's corners.
-        let tone = theme.providerTone(provider)
+        let tone = t.providerTone(provider), clear = tone.alpha(0)
         ctx.clipped(to: shape) {
-            ctx.fillLinear(CGPath(rect: CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: 1.5), transform: nil),
-                           [tone.alpha(0), tone.alpha(0), tone.fade(CGFloat(ProviderTone.edgeLight(dark: theme.isDark))), tone.alpha(0)],
-                           from: CGPoint(x: rect.minX, y: rect.minY), to: CGPoint(x: rect.maxX, y: rect.minY), locations: [0, 0.03, 0.20, 0.72])
+            ctx.fillHorizontal(rectangle(rect.part(height: 1.5)), [clear, clear, tone.fade(ProviderTone.edgeLight(dark: t.isDark)), clear],
+                               locations: [0, 0.03, 0.20, 0.72])
         }
     }
 }
 
 /// The segmented capsule meter with the even-pace caret (PLAN §3.4).
+@MainActor
 enum MeterRenderer {
     static let height: CGFloat = 22
 
@@ -373,30 +249,26 @@ enum MeterRenderer {
                      trackRadius: CGFloat = 12, endRadius: CGFloat = 9, innerRadius: CGFloat = 4, glow: CGFloat = 12) {
         ctx.track(rounded(rect, trackRadius), theme)
         let colors = theme.pacing(m.state)
-        let inner = rect.insetBy(dx: pad, dy: pad)
-        let w = (inner.width - gap * 4) / 5
-        ctx.layer(alpha: CGFloat(m.opacity)) {
+        let w = (rect.width - pad * 2 - gap * 4) / 5
+        ctx.layer(alpha: m.opacity) {
             for i in 0..<5 {
-                let r = CGRect(x: inner.minX + CGFloat(i) * (w + gap), y: inner.minY, width: w, height: segmentHeight)
-                func cell(_ dy: CGFloat) -> CGPath {
-                    rounded(r.offsetBy(dx: 0, dy: dy), left: i == 0 ? endRadius : innerRadius, right: i == 4 ? endRadius : innerRadius)
-                }
-                guard i < m.cells else { ctx.fill(cell(0), theme.meterEmpty); continue }
-                ctx.glow(cell(0), color: colors.glow, blur: glow, base: colors.bottom)
-                ctx.fillVertical(cell(0), colors.top, colors.bottom)
-                ctx.fillEdge(cell(0), outside: cell(1), white(0.62))
-                ctx.fillEdge(cell(0), outside: cell(-1), black(0.12))
+                let cell = rounded(rect.part(pad + CGFloat(i) * (w + gap), pad, width: w, height: segmentHeight),
+                                   left: i == 0 ? endRadius : innerRadius, right: i == 4 ? endRadius : innerRadius)
+                guard i < m.cells else { ctx.fill(cell, theme.meterEmpty); continue }
+                ctx.glow(cell, color: colors.glow, blur: glow, base: colors.bottom)
+                ctx.fillVertical(cell, colors.top, colors.bottom)
+                ctx.fillEdge(cell, white(0.62))
+                ctx.fillEdge(cell, dy: -1, black(0.12))
             }
         }
     }
 
     /// Caret row under the meter: ▲ ON TRACK at fraction τ along the track.
     static func drawCaret(at tau: Double, trackRect: CGRect, top: CGFloat, theme: Theme, ctx: CGContext) {
-        let color = theme.isDark ? rgb(0xF4F4F6, 0.45) : rgb(0x1C1C1E, 0.45)
-        let usable = trackRect.insetBy(dx: 3, dy: 0)
-        let x = usable.minX + usable.width * CGFloat(min(max(tau, 0), 1))
+        let color = theme.ink.alpha(0.45)
+        let x = trackRect.minX + 3 + (trackRect.width - 6) * CGFloat(min(max(tau, 0), 1))
         let label = Text("ON TRACK", F.sf(8.5, 650), color, kern: 0.765)
-        Glyph.caret(in: CGRect(x: x - 3.5, y: top + 3.5, width: 7, height: 5), color: color, ctx: ctx)
+        Glyph.caret(in: CGRect(x - 3.5, top + 3.5, 7, 5), color: color, ctx: ctx)
         let onLeft = x + 4 + label.width + 4 > trackRect.maxX
         label.draw(x: onLeft ? x - 3.5 - 4 : x + 3.5 + 4, capCenter: top + 6, align: onLeft ? .right : .left, in: ctx)
     }
@@ -407,27 +279,19 @@ enum BadgeRenderer {
     static func draw(_ title: String, state: PacingState, origin: CGPoint, theme: Theme, ctx: CGContext) {
         let c = theme.pacing(state).text
         let label = Text(title, F.sf(12.5, 650), c)
-        let r = CGRect(origin: origin, size: CGSize(width: 8 + 7 + 7 + label.width + 10, height: 23))
+        let r = CGRect(origin.x, origin.y, 8 + 7 + 7 + label.width + 10, 23)
         ctx.box(r, 11.5, c.fade(0.13), stroke: c.fade(0.38))
-        ctx.fill(oval(CGRect(x: r.minX + 8, y: r.midY - 3.5, width: 7, height: 7)), c, shadow: c, blur: 8)
+        ctx.fill(oval(r.icon(8, 7)), c, shadow: c, blur: 8)
         label.draw(x: r.minX + 8 + 7 + 7, capCenter: r.midY, in: ctx)
     }
 }
 
-/// Status dot with a soft halo (freshness and footer).
-func drawStatusDot(center: CGPoint, color: NSColor, ctx: CGContext) {
-    ctx.fill(circle(center, 6), color.fade(0.16))
-    ctx.fill(circle(center, 3), color)
-}
-
-extension Theme {
-    func freshness(_ status: Freshness.Status) -> NSColor {
-        switch status {
-        case .fresh: ok
-        case .stale: stale
-        case .error: error
-        }
-    }
+/// Runs `body` with AppKit drawing into `gc` too.
+private func drawing(in gc: NSGraphicsContext, _ body: () -> Void) {
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = gc
+    body()
+    NSGraphicsContext.restoreGraphicsState()
 }
 
 /// Draws into an offscreen bitmap and returns it (shares, previews, measurement).
@@ -440,16 +304,13 @@ func renderImage(size: CGSize, scale: CGFloat = 2, appearance: NSAppearance? = n
     ) else { return nil }
     rep.size = size
     guard let gc = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
-    NSGraphicsContext.saveGraphicsState()
-    NSGraphicsContext.current = gc
-    let ctx = gc.cgContext
     // The context already maps points to pixels via rep.size.
     // Flip to a top-left origin like the popover's views.
-    ctx.translateBy(x: 0, y: size.height)
-    ctx.scaleBy(x: 1, y: -1)
-    let work = { body(ctx) }
-    if let appearance { appearance.performAsCurrentDrawingAppearance(work) } else { work() }
-    NSGraphicsContext.restoreGraphicsState()
+    gc.cgContext.translateBy(x: 0, y: size.height)
+    gc.cgContext.scaleBy(x: 1, y: -1)
+    drawing(in: gc) {
+        if let appearance { appearance.performAsCurrentDrawingAppearance { body(gc.cgContext) } } else { body(gc.cgContext) }
+    }
     return rep
 }
 
@@ -458,28 +319,28 @@ func renderImage(size: CGSize, scale: CGFloat = 2, appearance: NSAppearance? = n
 /// When AppKit draws a view through `draw(_:)`, CoreAnimation may promote frequently redrawn
 /// content to its accelerated CG renderer, which maps a ~190 MB Metal shader archive into the
 /// process (measured: 135–171 MB peaks). Layer contents set from a finished CGImage are only
-/// composited, so all popover views render through here.
+/// composited, so all popover views and the menu bar item render through here.
 @MainActor
 enum CPUCanvas {
-    static func image(for view: NSView, rect: NSRect? = nil, _ body: (CGContext) -> Void) -> CGImage? {
-        let scale = view.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
-        let r = (rect ?? view.bounds).integral
-        let w = Int(r.width * scale), h = Int(r.height * scale)
+    /// `body` drawn from a top-left origin into a premultiplied sRGB bitmap of `size`.
+    static func image(_ size: CGSize, scale: CGFloat, _ body: (CGContext) -> Void) -> CGImage? {
+        let w = Int((size.width * scale).rounded(.up)), h = Int((size.height * scale).rounded(.up))
         guard w > 0, h > 0, let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
                                                 space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                                 bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
         else { return nil }
         ctx.scaleBy(x: scale, y: scale)
-        ctx.translateBy(x: 0, y: r.height)
+        ctx.translateBy(x: 0, y: size.height)
         ctx.scaleBy(x: 1, y: -1)
-        ctx.translateBy(x: -r.minX, y: -r.minY)
-        let gc = NSGraphicsContext(cgContext: ctx, flipped: true)
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = gc
-        view.effectiveAppearance.performAsCurrentDrawingAppearance { body(ctx) }
-        NSGraphicsContext.restoreGraphicsState()
+        drawing(in: NSGraphicsContext(cgContext: ctx, flipped: true)) { body(ctx) }
         return ctx.makeImage()
     }
+
+    static func image(for view: NSView, _ body: (CGContext) -> Void) -> CGImage? {
+        image(view.bounds.integral.size, scale: scale(of: view)) { ctx in view.effectiveAppearance.performAsCurrentDrawingAppearance { body(ctx) } }
+    }
+
+    static func scale(of view: NSView) -> CGFloat { view.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2 }
 
     /// Sets the rendered image as the view's layer contents (call from `updateLayer`).
     static func update(_ view: NSView, _ body: (CGContext) -> Void) {
@@ -488,8 +349,75 @@ enum CPUCanvas {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         layer.contents = image
-        layer.contentsScale = view.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        layer.contentsScale = scale(of: view)
         layer.contentsGravity = .topLeft
         CATransaction.commit()
     }
+}
+
+/// A view `render` draws on the CPU into its layer (see `CPUCanvas`). It can fade what it showed out over what it shows next.
+@MainActor
+class DrawnView: NSView {
+    private var fade: (image: CGImage, rect: CGRect, start: Date, time: Double, power: Double)?
+    private(set) var fadeTimer: Timer?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .inVisibleRect, trackingScope], owner: self))
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+    override var isFlipped: Bool { true }
+    override var wantsUpdateLayer: Bool { true }
+    /// When the pointer is followed.
+    var trackingScope: NSTrackingArea.Options { .activeAlways }
+    var theme: Theme { Theme.current(for: effectiveAppearance) }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    func render(_ ctx: CGContext) {}
+    func point(_ event: NSEvent) -> CGPoint { convert(event.locationInWindow, from: nil) }
+
+    /// Snapshots `picture` (what's shown, unless told otherwise) and fades it out over the next draws.
+    func crossfade(over time: Double = 0.22, power: Double = 2, _ picture: ((CGContext) -> Void)? = nil) {
+        guard window != nil, let image = CPUCanvas.image(for: self, picture ?? render) else { return }
+        stopFade()
+        fade = (image, bounds.integral, Date(), time, power)
+        fadeTimer = repeating(every: 1.0 / 60) { [weak self] in
+            // The view went away mid-fade (the welcome window closed): nothing else would stop this.
+            guard let self, let fade else { return false }
+            if Date().timeIntervalSince(fade.start) >= fade.time { stopFade() }
+            needsDisplay = true
+            return true
+        }
+    }
+
+    func stopFade() {
+        fade = nil
+        fadeTimer?.invalidate()
+        fadeTimer = nil
+    }
+
+    override func updateLayer() {
+        let alpha = fade.map { pow(1 - min(1, Date().timeIntervalSince($0.start) / $0.time), $0.power) }
+        CPUCanvas.update(self) { ctx in
+            render(ctx)
+            if let fade, let alpha { ctx.withAlpha(alpha) { ctx.drawUpright(fade.image, in: fade.rect) } }
+        }
+    }
+}
+
+/// A repeating timer that also runs while a menu or a scroll tracks; it stops once `tick` returns false.
+@MainActor
+func repeating(every interval: TimeInterval, _ tick: @escaping @MainActor () -> Bool) -> Timer {
+    let timer = Timer(timeInterval: interval, repeats: true) { timer in
+        if !MainActor.assumeIsolated(tick) { timer.invalidate() }
+    }
+    RunLoop.main.add(timer, forMode: .common)
+    return timer
 }

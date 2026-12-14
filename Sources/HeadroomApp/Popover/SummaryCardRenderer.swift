@@ -9,95 +9,69 @@ enum SummaryCardRenderer {
     @discardableResult
     static func draw(_ m: ActivitySummaryModel, origin: CGPoint, width: CGFloat, theme: Theme, ctx: CGContext?, out: RenderOutput? = nil) -> CGFloat {
         Canvas.card(origin, width, provider: nil, theme: theme, ctx: ctx, out: out) { c in
-            let top = c.y + 13
-            c.y += 13 + 15 + 10 + heroH + labelTop + labelH + (m.showsSplit ? 13 + 10 + 7 + 16 : 0) + 12
-            if let ctx = c.ctx { draw(m, x0: c.x, y: top, w: c.w, theme: theme, ctx: ctx, out: c.out) }
+            c.y += 13
+            c.text(m.eyebrow.uppercased(), F.sf(9, 650), c.t.muted, x: c.x, mid: c.y + 7.5, kern: 1.08)
+            c.cachedReadsSwitch(on: m.includesCachedReads)
+            c.y += 15 + 10
+            c.value(m)
+            if m.showsSplit { c.split(m) }
+            c.y += 12
         }
     }
+}
 
-    private static let heroH: CGFloat = 34.4, labelTop: CGFloat = 7, labelH: CGFloat = 14.4
+private extension Canvas {
+    /// "Include cached reads" and its switch, right-aligned, 15 pt tall. On, it's drawn in Headroom ink (not green).
+    func cachedReadsSwitch(on: Bool) {
+        let track = CGRect(right - 26, y, 26, 15), label = Text("Include cached reads", F.sf(11, 600), t.muted)
+        ctx?.fill(rounded(track, 7.5), on ? t.hex(0xECEDF1, 0x2A2C31) : t.tint(0.16, 0.14))
+        ctx?.fill(oval(track.part(on ? 13 : 2, 2, width: 11, height: 11)), on && t.isDark ? rgb(0x131418) : .white, shadow: black(on ? 0.2 : 0.3), blur: 2,
+                  dy: 1)
+        draw(label, x: track.minX - 7, mid: track.midY, align: .right)
+        out?.add(CGRect(track.minX - 7 - label.width - 6, y - 4, label.width + 7 + 26 + 10, 23),
+                 tooltip: on ? "Counting cached reads. Turn off to count only new tokens."
+                     : "Counting new tokens only. Turn on to count cached reads too.",
+                 action: .activityMode((on ? ActivityMode.newOnly : .all).rawValue), hover: 8)
+    }
 
-    private static func draw(_ m: ActivitySummaryModel, x0: CGFloat, y top: CGFloat, w: CGFloat, theme: Theme, ctx: CGContext, out: RenderOutput?) {
-        var y = top
-        // Eyebrow and the switch.
-        Text(m.eyebrow.uppercased(), F.sf(9, 650), theme.muted, kern: 1.08).draw(x: x0, capCenter: y + 7.5, in: ctx)
-        drawSwitch(on: m.includesCachedReads, right: x0 + w, y: y, theme: theme, ctx: ctx, out: out)
-        y += 15 + 10
-
-        // Hero: dollars with the cents small, the tokens on the right.
+    /// The hero: dollars with the cents small ("$12.3K" has none) over what they are, the tokens on the right, their
+    /// caption's bottom on the label's.
+    func value(_ m: ActivitySummaryModel) {
         let money = NumberFormat.dollars(micros: m.micros, style: .precise)
-        let (whole, cents) = split(money)
-        let bigFont = F.tab(40, 700)
-        let b = baseline(top: y, font: bigFont, lineHeight: heroH)
-        let big = Text(whole, bigFont, theme.ink, kern: -1.8)
-        big.draw(x: x0 - 1, baseline: b, in: ctx)
-        if let cents { Text(cents, F.tab(20, 650), theme.ink.fade(0.55), kern: -0.4).draw(x: x0 - 1 + big.width + 1, baseline: b, in: ctx) }
-        let labelFont = F.sf(12, 500)
-        Text("what this would cost at API rates", labelFont, theme.muted)
-            .draw(x: x0, baseline: baseline(top: y + heroH + labelTop, font: labelFont, lineHeight: labelH), in: ctx)
-        // Right block, its bottom on the label's: 18 pt tokens over the caption.
-        let bottom = y + heroH + labelTop + labelH
-        let capFont = F.sf(11.5, 500)
-        let capTop = bottom - 15.5
-        Text(m.tokensCaption, capFont, theme.muted).draw(x: x0 + w, baseline: baseline(top: capTop, font: capFont, lineHeight: 15.5), align: .right, in: ctx)
-        let tokFont = F.tab(18, 700)
-        Text(NumberFormat.tokens(m.tokens), tokFont, theme.ink, kern: -0.36)
-            .draw(x: x0 + w, baseline: baseline(top: capTop - 18.9, font: tokFont, lineHeight: 18.9), align: .right, in: ctx)
-        y = bottom
-
-        guard m.showsSplit else { return }
-        // The split: 20 cells, the first provider's share in its tone, the rest in the other's.
-        y += 13
-        let n = ActivitySummaryModel.splitCells, gap: CGFloat = 2
-        let k = m.leadingCells(n)
-        let cellW = (w - gap * CGFloat(n - 1)) / CGFloat(n)
-        let a = m.slices[0].provider, z = m.slices[m.slices.count - 1].provider
-        for i in 0..<n {
-            let r = CGRect(x: x0 + CGFloat(i) * (cellW + gap), y: y, width: cellW, height: 10)
-            ctx.fill(rounded(r, left: i == 0 ? 5 : 2.5, right: i == n - 1 ? 5 : 2.5), theme.providerTone(i < k ? a : z, 0.92))
-        }
-        for (j, slice) in [m.slices[0], m.slices[m.slices.count - 1]].enumerated() {
-            let from = j == 0 ? 0 : k, to = j == 0 ? k : n
-            guard to > from else { continue }
-            out?.add(CGRect(x: x0 + CGFloat(from) * (cellW + gap), y: y - 3, width: CGFloat(to - from) * (cellW + gap) - gap, height: 16),
-                     tooltip: "\(slice.provider.displayName) · \(NumberFormat.dollars(micros: slice.micros, style: .precise)) · \(NumberFormat.percent(slice.share)) of the API value")
-        }
-        y += 10 + 7
-
-        // Legend: swatch, tile, name, dollars and share; the first on the left, the last on the right.
-        for (j, slice) in [m.slices[0], m.slices[m.slices.count - 1]].enumerated() {
-            let name = Text("\(slice.provider.displayName) \(NumberFormat.dollars(micros: slice.micros, style: .precise))", F.tab(11.5, 600), theme.ink)
-            let pct = Text(" \(Int((slice.share * 100).rounded()))%", F.tab(11.5, 500), theme.ink.fade(0.55))
-            let itemW = 7 + 6 + 16 + 6 + name.width + pct.width
-            let x = j == 0 ? x0 : x0 + w - itemW
-            let mid = y + 8
-            ctx.fill(rounded(CGRect(x: x, y: mid - 3.5, width: 7, height: 7), 2), theme.providerTone(slice.provider, 0.92))
-            BrandMark.drawTile(slice.provider, in: CGRect(x: x + 13, y: mid - 8, width: 16, height: 16), theme: theme, ctx: ctx)
-            name.draw(x: x + 35, capCenter: mid, in: ctx)
-            pct.draw(x: x + 35 + name.width, capCenter: mid, in: ctx)
-        }
+        let cents = money.firstMatch(of: /\.\d\d$/).map { String($0.0) } ?? ""
+        let big = Text(String(money.dropLast(cents.count)), F.tab(40, 700), t.ink, kern: -1.8)
+        let base = baseline(top: y, font: big.font, lineHeight: 34.4)
+        draw(big, x: x - 1, baseline: base)
+        text(cents, F.tab(20, 650), t.ink.fade(0.55), x: x - 1 + big.width + 1, baseline: base, kern: -0.4)
+        text("what this would cost at API rates", F.sf(12, 500), t.muted, x: x, top: y + 34.4 + 7, line: 14.4)
+        y += 34.4 + 7 + 14.4
+        text(m.tokensCaption, F.sf(11.5, 500), t.muted, x: right, top: y - 15.5, line: 15.5, .right)
+        text(NumberFormat.tokens(m.tokens), F.tab(18, 700), x: right, top: y - 15.5 - 18.9, line: 18.9, .right, kern: -0.36)
     }
 
-    /// "$218.19" → ("$218", ".19"); amounts without cents ("$12.3K") stay whole.
-    static func split(_ money: String) -> (String, String?) {
-        guard let dot = money.lastIndex(of: "."), money.distance(from: dot, to: money.endIndex) == 3,
-              money[money.index(after: dot)...].allSatisfy(\.isNumber) else { return (money, nil) }
-        return (String(money[..<dot]), String(money[dot...]))
-    }
-
-    /// "Include cached reads" and its switch, right-aligned at `right`, 15 pt tall from `y`. On, it's
-    /// drawn in Headroom ink (not green).
-    static func drawSwitch(on: Bool, right: CGFloat, y: CGFloat, theme: Theme, ctx: CGContext, out: RenderOutput?) {
-        let track = CGRect(x: right - 26, y: y, width: 26, height: 15)
-        let trackColor: NSColor = on ? (theme.isDark ? rgb(0xECEDF1) : rgb(0x2A2C31)) : (theme.isDark ? white(0.16) : black(0.14))
-        ctx.fill(rounded(track, 7.5), trackColor)
-        let knob = CGRect(x: track.minX + (on ? 13 : 2), y: track.minY + 2, width: 11, height: 11)
-        ctx.fill(oval(knob), on && theme.isDark ? rgb(0x131418) : .white, shadow: black(on ? 0.2 : 0.3), blur: 2, dy: 1)
-        let label = Text("Include cached reads", F.sf(11, 600), theme.muted)
-        label.draw(x: track.minX - 7, capCenter: track.midY, align: .right, in: ctx)
-        let hit = CGRect(x: track.minX - 7 - label.width - 6, y: y - 4, width: label.width + 7 + 26 + 10, height: 23)
-        out?.add(hit, tooltip: on ? "Counting cached reads. Turn off to count only new tokens."
-                                   : "Counting new tokens only. Turn on to count cached reads too.",
-                 action: .activityMode(on ? ActivityMode.newOnly.rawValue : ActivityMode.all.rawValue), hover: 8)
+    /// The split: 20 cells, the first provider's share in its tone, the rest in the other's. Then the legend: swatch,
+    /// tile, name, dollars and share; the first on the left, the last on the right.
+    func split(_ m: ActivitySummaryModel) {
+        let n = ActivitySummaryModel.splitCells, k = m.leadingCells(n), step = (w + 2) / CGFloat(n)
+        let cells = y + 13, mid = cells + 10 + 7 + 8
+        y = mid + 8
+        for (slice, first) in [(m.slices[0], true), (m.slices[m.slices.count - 1], false)] {
+            let range = first ? 0..<k : k..<n
+            let tone = t.providerTone(slice.provider, 0.92), dollars = NumberFormat.dollars(micros: slice.micros, style: .precise)
+            for i in range {
+                ctx?.fill(rounded(CGRect(x + CGFloat(i) * step, cells, step - 2, 10), left: i == 0 ? 5 : 2.5, right: i == n - 1 ? 5 : 2.5), tone)
+            }
+            if !range.isEmpty {
+                out?.add(CGRect(x + CGFloat(range.lowerBound) * step, cells - 3, CGFloat(range.count) * step - 2, 16),
+                         tooltip: "\(slice.provider.displayName) · \(dollars) · \(NumberFormat.percent(slice.share)) of the API value")
+            }
+            let name = Text("\(slice.provider.displayName) \(dollars)", F.tab(11.5, 600), t.ink)
+            let share = Text(" \(Int((slice.share * 100).rounded()))%", F.tab(11.5, 500), t.ink.fade(0.55))
+            let x = first ? self.x : right - (7 + 6 + 16 + 6 + name.width + share.width)
+            ctx?.fill(rounded(CGRect(x, mid - 3.5, 7, 7), 2), tone)
+            tile(slice.provider, in: CGRect(x + 13, mid - 8, 16, 16))
+            draw(name, x: x + 35, mid: mid)
+            draw(share, x: x + 35 + name.width, mid: mid)
+        }
     }
 }

@@ -209,7 +209,7 @@ extension CGContext {
     /// A window's close, minimize and zoom buttons.
     func trafficLights(at p: CGPoint, side: CGFloat, pitch: CGFloat, rim: NSColor = .clear) {
         for (i, color) in [0xFF5F57, 0xFEBC2E, 0x28C840].enumerated() {
-            let dot = ellipse(CGRect(x: p.x + CGFloat(i) * pitch, y: p.y, width: side, height: side))
+            let dot = oval(CGRect(x: p.x + CGFloat(i) * pitch, y: p.y, width: side, height: side))
             fill(dot, rgb(UInt32(color)))
             stroke(dot, rim, width: 0.5)
         }

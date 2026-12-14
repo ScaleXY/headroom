@@ -46,7 +46,7 @@ enum BrandMark {
         // 0 1px 3px rgba(0,0,0,.35 / .10), scaled from the 26 pt mockup tile.
         if shadow { ctx.fill(shape, bottom, shadow: black(t.isDark ? 0.35 : 0.10), blur: 3 * k, dy: k) }
         ctx.fillVertical(shape, top, bottom)
-        ctx.topHighlight(rect, r, white(t.isDark ? 0.10 : 1))
+        ctx.fillEdge(shape, white(t.isDark ? 0.10 : 1))
         ctx.innerStroke(shape, t.tint(0.12, 0.08), width: 0.5)
         draw(provider, in: CGRect(center: CGPoint(x: rect.midX, y: rect.midY), side: rect.width * 0.58), color: t.providerTone(provider), ctx: ctx)
     }
@@ -59,16 +59,14 @@ enum HeadroomMark {
     /// Draws the full app-icon tile into `rect` (square). 64-unit geometry from the SVG.
     static func draw(in rect: CGRect, ctx: CGContext, dropShadow: Bool = true) {
         let s = rect.width / 64
-        func R(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> CGRect {
-            CGRect(x: rect.minX + x * s, y: rect.minY + y * s, width: w * s, height: h * s)
-        }
         func cell(_ level: Int, x: CGFloat, _ w: CGFloat = 10) -> (level: Int, path: CGPath, color: NSColor) {
-            (level, rounded(R(x, 51.8 - 6.2 - 8.7 * CGFloat(level), w, 6.2), 2.6 * s), rgb(cellColors[level]))
+            let r = rect.part(x * s, (45.6 - 8.7 * CGFloat(level)) * s, width: w * s, height: 6.2 * s)
+            return (level, rounded(r, 2.6 * s), rgb(cellColors[level]))
         }
-        let bg = rounded(R(0, 0, 64, 64), 15 * s)
+        let bg = rounded(rect, 15 * s)
         if dropShadow { ctx.fill(bg, rgb(0x1A1C22), shadow: black(0.25), blur: 5 * s * 64 / 26, dy: 2 * s * 64 / 26) }
         ctx.fillLinear(bg, [rgb(0x2E313B), rgb(0x0E0F13)], from: rect.origin, to: CGPoint(x: rect.maxX, y: rect.maxY))
-        ctx.stroke(rounded(R(0.5, 0.5, 63, 63), 14.5 * s), white(0.12), width: max(s, 0.5))
+        ctx.stroke(rounded(rect.insetBy(dx: 0.5 * s, dy: 0.5 * s), 14.5 * s), white(0.12), width: max(s, 0.5))
 
         // Two legs of five cells, the bottom three lit; one more pearl cell in the "now" row joins them.
         let legs = [16, 38].flatMap { x in (0..<5).map { cell($0, x: x) } }

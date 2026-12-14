@@ -5,270 +5,214 @@ import HeadroomKit
 enum StatusItemRenderer {
     static let height: CGFloat = 22
 
-    typealias Palette = (top: NSColor, bottom: NSColor, glow: NSColor)
-
-    static func palette(_ s: PacingState, dark: Bool) -> Palette {
-        switch (s, dark) {
-        case (.plenty, true): (rgb(0x9CCBFF), rgb(0x4A8EFF), rgb(0x4A8EFF, 0.85))
-        case (.plenty, false): (rgb(0x64A8FF), rgb(0x2270F0), rgb(0x2270F0, 0.35))
-        case (.onPace, true): (rgb(0xFFFFFF), rgb(0xD3D6DD), white(0.45))
-        case (.onPace, false): (rgb(0x50535B), rgb(0x25272C), black(0.18))
-        case (.tight, true): (rgb(0xFFDA7A), rgb(0xF4A51F), rgb(0xF4A51F, 0.7))
-        case (.tight, false): (rgb(0xFFCB55), rgb(0xE99200), rgb(0xE99200, 0.35))
-        case (.veryTight, true): (rgb(0xFF8FA2), rgb(0xEE3459), rgb(0xEE3459, 0.75))
-        case (.veryTight, false): (rgb(0xFF6F86), rgb(0xDD2448), rgb(0xDD2448, 0.35))
-        }
-    }
-
-    /// The menu bar's own inks: its label color, and the amber and rose that read on it.
-    private static func ink(_ dark: Bool) -> NSColor { dark ? .white : rgb(0x1C1C1E) }
-    private static func amber(_ dark: Bool) -> NSColor { dark ? rgb(0xFFC248) : rgb(0xB87200) }
-    private static func rose(_ dark: Bool) -> NSColor { dark ? rgb(0xFF8FA2) : rgb(0xD21F45) }
-
-    // MARK: Layout
-
     static func width(_ items: [MenuBarProviderModel], fan: FanReadout? = nil, runs: RunsMenuBarModel? = nil) -> CGFloat {
-        metersWidth(items) + (runs.map { 10 + runsWidth($0) } ?? 0) + (fan == nil ? 0 : 10 + fanWidth)
+        metersWidth(items) + (runs.map { r in 10 + Strip.width { $0.run(r) } } ?? 0) + (fan == nil ? 0 : 10 + fanWidth)
     }
 
-    static func metersWidth(_ items: [MenuBarProviderModel]) -> CGFloat {
-        items.isEmpty ? 22 : items.map(groupWidth).reduce(0, +) + CGFloat(items.count - 1) * 12 + 4
+    private static func metersWidth(_ items: [MenuBarProviderModel]) -> CGFloat {
+        items.isEmpty ? 22 : items.map { m in ceil(Strip.width { $0.meter(m, badge: false) }) }.reduce(0, +) + CGFloat(items.count - 1) * 12 + 4
     }
 
-    // MARK: Run indicator
-
-    /// The figure's slot is sized for the widest text of its kind ("100%", or "88/88" sized to the
-    /// counts), so the item keeps its width as the run moves; "2 need you" and "quiet 18m" take
-    /// their own width, and "·3" follows when several runs are live.
-    static func runsWidth(_ r: RunsMenuBarModel) -> CGFloat {
-        11 + 3 + slotWidth(r) + (showsCount(r) ? 2 + countText(r.liveCount, color: .black).width : 0)
-    }
-
-    /// Room for the figure or words, before the count.
-    static func slotWidth(_ r: RunsMenuBarModel) -> CGFloat {
-        if r.needsInputCount > 1 || r.quiet { return figureWidth(r.text) }
-        let widest: String
-        if r.text.hasSuffix("%") { widest = "100%" }
-        else {
-            let parts = r.text.split(separator: "/")
-            widest = parts.map { String(repeating: "8", count: max($0.count, 2)) }.joined(separator: "/")
-        }
-        return max(figureWidth(widest), figureWidth(r.text))
-    }
-
-    static func showsCount(_ r: RunsMenuBarModel) -> Bool { r.liveCount > 1 && r.needsInputCount < 2 }
-
-    static func countText(_ n: Int, color: NSColor) -> Text { Text("·\(n)", F.tab(10, 650), color) }
-
-    /// The most pressing live run: a list mark and its figure; a rose mark when a run needs you
-    /// ("2 need you" when several do); the quiet mark and how long, in amber, when it went quiet.
-    static func drawRuns(_ r: RunsMenuBarModel, x: CGFloat, mid: CGFloat, dark: Bool, ctx: CGContext) {
-        let ink = Self.ink(dark)
-        let box = CGRect(x: x, y: mid - 5.5, width: 11, height: 11)
-        var textColor = ink.fade(0.92)
-        if r.needsInput {
-            let rose = dark ? rgb(0xFF6982) : rgb(0xD21F45)
-            ctx.glow(oval(box), color: rose.fade(dark ? 0.6 : 0.3), blur: 3, base: rose)
-            ctx.fill(oval(box), rose)
-            ctx.stroke(line(box.midX, box.minY + 2.6, box.midX, box.midY + 0.8), .white, width: 1.6, cap: .round)
-            ctx.fill(oval(CGRect(x: box.midX - 0.9, y: box.maxY - 3.6, width: 1.8, height: 1.8)), .white)
-        } else if r.quiet {
-            // The quiet mark: an open ring with a dot, as on the card.
-            textColor = amber(dark)
-            ctx.stroke(oval(box.insetBy(dx: 1.4, dy: 1.4)), textColor, width: 1.5)
-            ctx.fill(oval(CGRect(x: box.midX - 1.6, y: box.midY - 1.6, width: 3.2, height: 3.2)), textColor)
-        } else {
-            // A list mark, not a ring: the 5-hour session already wears a ring beside it.
-            let blue = dark ? rgb(0x9CCBFF) : palette(.plenty, dark: dark).bottom
-            for (i, dy) in ([-3.6, 0, 3.6] as [CGFloat]).enumerated() {
-                let cy = mid + dy
-                ctx.fill(oval(CGRect(x: box.minX, y: cy - 1.15, width: 2.3, height: 2.3)), blue)
-                ctx.stroke(line(box.minX + 4.2 + (i == 1 ? 1.6 : 0), cy, box.maxX, cy), blue, width: 1.6, cap: .round)
-            }
-        }
-        countdownText(r.text, color: textColor).draw(x: x + 11 + 3, capCenter: mid, in: ctx)
-        if showsCount(r) {
-            // After the slot, so the count doesn't shift as the figure changes.
-            countText(r.liveCount, color: ink.fade(0.55)).draw(x: x + 11 + 3 + slotWidth(r) + 2, capCenter: mid, in: ctx)
-        }
-    }
-
-    // MARK: Fan readout
-
-    /// Fixed slots ("88°", "8.8k") so the item keeps its width as the numbers move.
-    static var fanWidth: CGFloat {
-        11 + 3 + max(figureWidth("88°"), figureWidth("100°")) + 4 + figureWidth("8.8k")
-    }
-
-    /// The fan symbol, the sensor's temperature and the fan speed: "58° 3.4k".
-    static func drawFan(_ fan: FanReadout, x: CGFloat, mid: CGFloat, ink: NSColor, ctx: CGContext) {
-        var x = x
-        CanvasControlView.drawSymbol("fan.fill", in: CGRect(x: x, y: mid - 5.5, width: 11, height: 11), color: ink.fade(0.82), ctx: ctx)
-        x += 11 + 3
-        let degrees = countdownText(fan.degrees, color: ink.fade(0.92))
-        degrees.draw(x: x, capCenter: mid, in: ctx)
-        x += max(figureWidth("88°"), degrees.width) + 4
-        countdownText(fan.speed, color: ink.fade(0.62)).draw(x: x, capCenter: mid, in: ctx)
-    }
-
-    static let meterWidth: CGFloat = 1.5 + 5 * 6 + 4 * 1.5 + 1.5
-
-    static func groupWidth(_ m: MenuBarProviderModel) -> CGFloat {
-        var w: CGFloat = 14 + 5 + meterWidth
-        if m.percent != nil { w += 4 + percentWidth }
-        if let s = m.scope { w += 4 + scopeText(s, color: .black).width }
-        if m.hourglass && m.blockedCountdown == nil { w += 5 + 7 }
-        if let b = m.blockedCountdown { w += 5 + 7 + 3 + slotWidth(b) }
-        else if let s = m.session { w += 5 + 3 + 11 + 3 + slotWidth(s.countdown) }
-        if m.fault { w += 4 + 9 }
-        return ceil(w)
-    }
-
-    /// The model whose limit the meter shows, when it isn't the week's.
-    static func scopeText(_ s: String, color: NSColor) -> Text { Text(s, F.sf(10.5, 600), color) }
-
-    static func countdownText(_ s: String, color: NSColor) -> Text { Text(s, F.tab(11.5, 650), color) }
-    private static func figureWidth(_ s: String) -> CGFloat { countdownText(s, color: .black).width }
-
-    /// Fixed slot for "100%", so the item keeps its width as the number changes.
-    static var percentWidth: CGFloat { figureWidth("100%") }
-
-    /// Countdown slots are sized for their widest form ("88m", "8:88", "88h") so the item's
-    /// width doesn't change every minute (a width change relayouts the menu bar).
-    static func slotWidth(_ s: String) -> CGFloat {
-        let widest = s.contains(":") ? String(repeating: "8", count: max(s.count - 3, 1)) + ":88" : String(repeating: "8", count: max(s.count - 1, 2)) + String(s.last ?? "m")
-        return max(figureWidth(s), figureWidth(widest))
-    }
-
-    // MARK: Image
+    /// Fixed slots ("100°", "8.8k") so the item keeps its width as the numbers move.
+    private static var fanWidth: CGFloat { Strip.width { $0.fan(FanReadout(temperature: 100, rpm: 8800)) } }
 
     /// CPU rendering into a premultiplied sRGB bitmap. The glows are CG shadows: drawn straight into the status bar's
     /// layer, CoreAnimation renders them on its accelerated path, which maps a ~190 MB Metal shader archive into the
     /// process. So the item is rendered here and AppKit only composites it.
     static func renderBitmap(_ items: [MenuBarProviderModel], fan: FanReadout? = nil, runs: RunsMenuBarModel? = nil, updateBadge: Bool = false,
                              size: NSSize, dark: Bool, scale: CGFloat) -> CGImage? {
-        let w = Int((size.width * scale).rounded(.up)), h = Int((size.height * scale).rounded(.up))
-        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
-                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
-        ctx.scaleBy(x: scale, y: scale)
-        ctx.translateBy(x: 0, y: size.height)
-        ctx.scaleBy(x: 1, y: -1)
-        let gc = NSGraphicsContext(cgContext: ctx, flipped: true)
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = gc
-        draw(items, in: CGRect(origin: .zero, size: size), dark: dark, updateBadge: updateBadge, ctx: ctx)
-        if let runs { drawRuns(runs, x: metersWidth(items) + 10, mid: size.height / 2, dark: dark, ctx: ctx) }
-        if let fan { drawFan(fan, x: size.width - fanWidth - 2, mid: size.height / 2, ink: ink(dark), ctx: ctx) }
-        NSGraphicsContext.restoreGraphicsState()
-        return ctx.makeImage()
+        CPUCanvas.image(size, scale: scale) {
+            draw(items, fan: fan, runs: runs, in: CGRect(origin: .zero, size: size), dark: dark, updateBadge: updateBadge, ctx: $0)
+        }
     }
 
-    static func draw(_ items: [MenuBarProviderModel], in rect: CGRect, dark: Bool, updateBadge: Bool = false, ctx: CGContext) {
-        let ink = Self.ink(dark)
-        let mid = rect.midY
-        var x = rect.minX + 2
+    static func draw(_ items: [MenuBarProviderModel], fan: FanReadout? = nil, runs: RunsMenuBarModel? = nil, in rect: CGRect, dark: Bool,
+                     updateBadge: Bool = false, ctx: CGContext) {
+        let strip = Strip(ctx, Theme(isDark: dark), x: rect.minX + 2, mid: rect.midY)
         if items.isEmpty {
-            let mark = CGRect(x: x, y: mid - 8, width: 16, height: 16)
-            return badged(updateBadge ? mark : nil, dark: dark, ctx: ctx) { HeadroomMark.draw(in: mark, ctx: ctx, dropShadow: false) }
+            strip.piece(16, 16) { mark, _ in
+                strip.badged(updateBadge ? mark : nil) { HeadroomMark.draw(in: mark, ctx: ctx, dropShadow: false) }
+            }
         }
         for (i, m) in items.enumerated() {
-            if i > 0 { x += 12 }
-            let dim: CGFloat = m.blockedCountdown != nil ? 0.4 : (m.fault ? 0.5 : 1)
-            // Brand mark: Claude clay, OpenAI in the label color, the Gemini sparkle violet.
-            let markColor: NSColor = switch m.provider {
-            case .claude: dark ? rgb(0xE8956F) : rgb(0xD97757)
-            case .codex: ink
-            case .gemini: dark ? rgb(0xAE9BF2) : rgb(0x7558C0)
-            }
-            let mark = CGRect(x: x, y: mid - 7, width: 14, height: 14)
-            badged(updateBadge && i == 0 ? mark : nil, dark: dark, ctx: ctx) { BrandMark.draw(m.provider, in: mark, color: markColor, ctx: ctx) }
-            x += 14 + 5
-            // Micro meter.
-            let track = CGRect(x: x, y: mid - 7, width: meterWidth, height: 14)
-            ctx.fill(rounded(track, 4), dark ? black(0.25) : black(0.05))
-            let p = palette(m.state, dark: dark)
-            ctx.layer(alpha: dim) {
-                for c in 0..<5 {
-                    let shape = rounded(CGRect(x: x + 1.5 + CGFloat(c) * 7.5, y: mid - 5.5, width: 6, height: 11), 1.5)
-                    if c < m.cells {
-                        ctx.glow(shape, color: p.glow, blur: 4, base: p.bottom)
-                        ctx.fillVertical(shape, p.top, p.bottom)
-                    } else {
-                        ctx.fill(shape, dark ? white(0.16) : black(0.13))
-                    }
+            if i > 0 { strip.move(to: strip.x + 12) }
+            strip.meter(m, badge: updateBadge && i == 0)
+        }
+        if let runs {
+            strip.move(to: rect.minX + metersWidth(items) + 10)
+            strip.run(runs)
+        }
+        if let fan {
+            strip.move(to: rect.maxX - fanWidth - 2)
+            strip.fan(fan)
+        }
+    }
+}
+
+/// A pass over the item, left to right: each piece goes in at `x` and moves it on. Without a `ctx` it only measures.
+@MainActor
+private final class Strip: Painter {
+    let ctx: CGContext?, t: Theme, mid: CGFloat
+    private(set) var x: CGFloat
+    /// What the figures' slots keep free beyond what's drawn.
+    private var slack: CGFloat = 0
+    var pen: CGContext? { ctx }
+
+    init(_ ctx: CGContext?, _ t: Theme, x: CGFloat, mid: CGFloat) { (self.ctx, self.t, self.x, self.mid) = (ctx, t, x, mid) }
+
+    static func width(_ body: (Strip) -> Void) -> CGFloat {
+        let strip = Strip(nil, .dark, x: 0, mid: 0)
+        body(strip)
+        return strip.x + strip.slack
+    }
+
+    // MARK: The menu bar's own inks: its label color, and the tones that read on it.
+
+    var ink: NSColor { t.isDark ? .white : t.ink }
+    private var rose: NSColor { t.hex(0xFF8FA2, 0xD21F45) }
+
+    /// Fills `shape` in a pacing state's colors, with a glow.
+    private func light(_ shape: CGPath, _ state: PacingState, blur: CGFloat) {
+        let c = t.pacing(state), top = t.isDark && state == .plenty ? rgb(0x9CCBFF) : c.top
+        let glow: CGFloat = switch state {
+        case .plenty: t.isDark ? 0.85 : 0.35
+        case .onPace: t.isDark ? 0.45 : 0.18
+        case .tight: t.isDark ? 0.7 : 0.35
+        case .veryTight: t.isDark ? 0.75 : 0.35
+        }
+        ctx?.glow(shape, color: c.glow.alpha(glow), blur: blur, base: c.bottom)
+        ctx?.fillVertical(shape, top, c.bottom)
+    }
+
+    // MARK: Pieces
+
+    /// `gap`, then `w` by `h` centered on the middle.
+    func piece(_ w: CGFloat, _ h: CGFloat, gap: CGFloat = 0, _ draw: (CGRect, CGContext) -> Void) {
+        if let ctx { draw(CGRect(x + gap, mid - h / 2, w, h), ctx) }
+        x += gap + w
+    }
+
+    private func text(_ text: Text, gap: CGFloat) {
+        draw(text, x: x + gap, mid: mid)
+        x += gap + text.width
+    }
+
+    private func figure(_ s: String) -> Text { Text(s, F.tab(11.5, 650), ink) }
+
+    /// A figure in a slot for the widest one of its kind ("100%", "88/88", "8:88", "88h"), so the item keeps its width as
+    /// it changes (a width change relayouts the menu bar). What follows sits right after the digits, up to `settle`.
+    private func figure(_ s: String, _ color: NSColor, gap: CGFloat = 3, slot: Bool = true) {
+        func eights(_ n: Int) -> String { String(repeating: "8", count: n) }
+        let widest = s.hasSuffix("%") ? "100%" : s.hasSuffix("°") ? "88°"
+            : s.contains("/") ? s.split(separator: "/").map { eights(max($0.count, 2)) }.joined(separator: "/")
+            : s.contains(":") ? eights(max(s.count - 3, 1)) + ":88" : eights(max(s.count - 1, 2)) + String(s.last ?? "m")
+        let text = Text(s, F.tab(11.5, 650), color)
+        self.text(text, gap: gap)
+        if slot { slack += max(0, figure(widest).width - text.width) }
+    }
+
+    /// Moves past what the last slot kept free.
+    private func settle() { move(to: x + slack) }
+    func move(to x: CGFloat) { (self.x, slack) = (x, 0) }
+
+    // MARK: The item's parts
+
+    /// A provider's mark, its meter, and what's pressing.
+    func meter(_ m: MenuBarProviderModel, badge: Bool) {
+        // Brand mark: Claude clay, OpenAI in the label color, the Gemini sparkle violet.
+        let tone = switch m.provider {
+        case .claude: t.hex(0xE8956F, 0xD97757)
+        case .codex: ink
+        case .gemini: t.hex(0xAE9BF2, 0x7558C0)
+        }
+        piece(14, 14) { mark, ctx in badged(badge ? mark : nil) { BrandMark.draw(m.provider, in: mark, color: tone, ctx: ctx) } }
+        piece(1.5 + 5 * 6 + 4 * 1.5 + 1.5, 14, gap: 5) { track, ctx in
+            ctx.fill(rounded(track, 4), black(t.isDark ? 0.25 : 0.05))
+            ctx.layer(alpha: m.blockedCountdown != nil ? 0.4 : m.fault ? 0.5 : 1) {
+                for i in 0..<5 {
+                    let cell = rounded(track.part(1.5 + CGFloat(i) * 7.5, 1.5, width: 6, height: 11), 1.5)
+                    if i < m.cells { light(cell, m.state, blur: 4) } else { ctx.fill(cell, t.tint(0.16, 0.13)) }
                 }
             }
             // The session meter wears a small "5h" notch so it's never mistaken for the week.
             if m.tracksSession {
-                let notch = Text("5H", F.sf(6.5, 800), dark ? rgb(0x15161A) : white(1), kern: 0.2)
-                let r = CGRect(x: x + meterWidth - notch.width - 3.5, y: mid - 9.5, width: notch.width + 3, height: 7.5)
-                ctx.fill(rounded(r, 2.5), dark ? white(0.92) : rgb(0x2A2C31), shadow: dark ? black(0.6) : white(0.9), blur: 1.5)
-                notch.draw(x: r.midX + 0.1, capCenter: r.midY, align: .center, in: ctx)
-            }
-            x += meterWidth
-            let scopeColor = ink.fade(m.fault ? 0.5 : 0.7)
-            if let pct = m.percent {
-                x += 4
-                let t = countdownText(pct, color: ink.fade(m.fault ? 0.6 : 0.92))
-                t.draw(x: x, capCenter: mid, in: ctx)
-                // The name follows the digits; the slot's slack comes after both.
-                if let scope = m.scope { scopeText(scope, color: scopeColor).draw(x: x + t.width + 4, capCenter: mid, in: ctx) }
-                x += percentWidth
-            } else if let scope = m.scope {
-                scopeText(scope, color: scopeColor).draw(x: x + 4, capCenter: mid, in: ctx)
-            }
-            if let scope = m.scope { x += 4 + scopeText(scope, color: scopeColor).width }
-            if let blocked = m.blockedCountdown {
-                x += 5
-                Glyph.pause(in: CGRect(x: x, y: mid - 4.5, width: 7, height: 9), color: rose(dark), ctx: ctx)
-                x += 7 + 3
-                let t = countdownText(blocked, color: rose(dark))
-                t.draw(x: x, capCenter: mid, in: ctx)
-                x += t.width
-            } else {
-                if m.hourglass {
-                    x += 5
-                    Glyph.hourglass(in: CGRect(x: x, y: mid - 5, width: 7, height: 10), color: dark ? rgb(0x9CCBFF) : rgb(0x1F6FEB), ctx: ctx)
-                    x += 7
-                }
-                if let s = m.session {
-                    x += 5 + 3
-                    let c: NSColor = switch s.level {
-                    case .normal: ink.fade(0.82)
-                    case .amber: amber(dark)
-                    case .rose, .blocked: rose(dark)
-                    }
-                    Glyph.ring(in: CGRect(x: x, y: mid - 5.5, width: 11, height: 11), fraction: CGFloat(s.used), color: c,
-                               track: c.fade(0.22), lineWidth: 2, ctx: ctx)
-                    x += 11 + 3
-                    let t = countdownText(s.countdown, color: c)
-                    t.draw(x: x, capCenter: mid, in: ctx)
-                    x += t.width
-                }
-            }
-            if m.fault {
-                x += 4
-                Glyph.fault(in: CGRect(x: x, y: mid - 4.5, width: 9, height: 9), color: ink.fade(0.7), ctx: ctx)
-                x += 9
+                let notch = Text("5H", F.sf(6.5, 800), t.hex(0x15161A, 0xFFFFFF), kern: 0.2)
+                let r = CGRect(track.maxX - notch.width - 3.5, mid - 9.5, notch.width + 3, 7.5)
+                ctx.fill(rounded(r, 2.5), t.isDark ? white(0.92) : rgb(0x2A2C31), shadow: t.isDark ? black(0.6) : white(0.9), blur: 1.5)
+                draw(notch, x: r.midX + 0.1, mid: r.midY, align: .center)
             }
         }
+        if let percent = m.percent { figure(percent, ink.fade(m.fault ? 0.6 : 0.92), gap: 4) }
+        // The model whose limit the meter shows, when it isn't the week's. It follows the digits; the slot's slack comes after both.
+        if let scope = m.scope { text(Text(scope, F.sf(10.5, 600), ink.fade(m.fault ? 0.5 : 0.7)), gap: 4) }
+        settle()
+        if let blocked = m.blockedCountdown {
+            piece(7, 9, gap: 5) { Glyph.pause(in: $0, color: rose, ctx: $1) }
+            figure(blocked, rose)
+        } else {
+            if m.hourglass { piece(7, 10, gap: 5) { Glyph.hourglass(in: $0, color: t.hex(0x9CCBFF, 0x1F6FEB), ctx: $1) } }
+            if let session = m.session {
+                let color = switch session.level {
+                case .normal: ink.fade(0.82)
+                case .amber: t.amber
+                case .rose, .blocked: rose
+                }
+                piece(11, 11, gap: 8) { Glyph.ring(in: $0, fraction: session.used, color: color, track: color.fade(0.22), lineWidth: 2, ctx: $1) }
+                figure(session.countdown, color)
+            }
+        }
+        if m.fault { piece(9, 9, gap: 4) { Glyph.fault(in: $0, color: ink.fade(0.7), ctx: $1) } }
+    }
+
+    /// The most pressing live run: a list mark and its figure; a rose mark when a run needs you
+    /// ("2 need you" when several do); the quiet mark and how long, in amber, when it went quiet.
+    /// The words take their own width, and "·3" follows when several runs are live.
+    func run(_ r: RunsMenuBarModel) {
+        piece(11, 11) { box, ctx in
+            if r.needsInput {
+                ctx.glow(oval(box), color: t.rose.fade(t.isDark ? 0.6 : 0.3), blur: 3, base: t.rose)
+                ctx.fill(oval(box), t.rose)
+                ctx.stroke(line(box.midX, box.minY + 2.6, box.midX, box.midY + 0.8), .white, width: 1.6, cap: .round)
+                ctx.fill(oval(CGRect(box.midX - 0.9, box.maxY - 3.6, 1.8, 1.8)), .white)
+            } else if r.quiet {
+                // The quiet mark: an open ring with a dot, as on the card.
+                ctx.stroke(oval(box.insetBy(dx: 1.4, dy: 1.4)), t.amber, width: 1.5)
+                ctx.fill(circle(CGPoint(x: box.midX, y: box.midY), 1.6), t.amber)
+            } else {
+                // A list mark, not a ring: the 5-hour session already wears a ring beside it.
+                let blue = t.hex(0x9CCBFF, 0x2270F0)
+                for (dy, inset) in [(-3.6, 0), (0, 1.6), (3.6, 0)] as [(CGFloat, CGFloat)] {
+                    ctx.fill(oval(CGRect(box.minX, mid + dy - 1.15, 2.3, 2.3)), blue)
+                    ctx.stroke(line(box.minX + 4.2 + inset, mid + dy, box.maxX, mid + dy), blue, width: 1.6, cap: .round)
+                }
+            }
+        }
+        figure(r.text, r.quiet && !r.needsInput ? t.amber : ink.fade(0.92), slot: r.needsInputCount < 2 && !r.quiet)
+        // After the slot, so the count doesn't shift as the figure changes.
+        settle()
+        if r.liveCount > 1, r.needsInputCount < 2 { text(Text("·\(r.liveCount)", F.tab(10, 650), ink.fade(0.55)), gap: 2) }
+    }
+
+    /// The fan symbol, the sensor's temperature and the fan speed: "58° 3.4k".
+    func fan(_ fan: FanReadout) {
+        piece(11, 11) { box, _ in symbol("fan.fill", ink.fade(0.82), in: box) }
+        figure(fan.degrees, ink.fade(0.92))
+        settle()
+        figure(fan.speed, ink.fade(0.62), gap: 4, slot: false)
     }
 
     /// Draws the first mark with a small blue dot on its top-right corner when an update is waiting,
     /// cut out from the mark so it reads on any wallpaper. The item's width doesn't change.
-    private static func badged(_ mark: CGRect?, dark: Bool, ctx: CGContext, _ drawMark: () -> Void) {
-        guard let mark else { return drawMark() }
+    func badged(_ mark: CGRect?, _ drawMark: () -> Void) {
+        guard let mark, let ctx else { return drawMark() }
         let center = CGPoint(x: mark.maxX - 1, y: mark.minY + 1.5)
         ctx.withState {
             ctx.beginTransparencyLayer(auxiliaryInfo: nil)
             drawMark()
             ctx.setBlendMode(.clear)
-            ctx.fillEllipse(in: CGRect(x: center.x - 4.25, y: center.y - 4.25, width: 8.5, height: 8.5))
+            ctx.fillEllipse(in: CGRect(center: center, side: 8.5))
             ctx.endTransparencyLayer()
         }
-        let dot = circle(center, 2.75), p = palette(.plenty, dark: dark)
-        ctx.glow(dot, color: p.glow, blur: 3, base: p.bottom)
-        ctx.fillVertical(dot, p.top, p.bottom)
+        light(circle(center, 2.75), .plenty, blur: 3)
     }
 }
