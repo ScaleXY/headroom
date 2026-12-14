@@ -55,24 +55,11 @@ extension Demo {
     /// `r` as another Mac would have synced it: names, rows and the question only with `names`,
     /// and `lastSeen` when that Mac has gone quiet with the run still live.
     public static func synced(_ r: TaskRun, mac: String, device: String, names: Bool, lastSeen: Date? = nil, now: Date) -> RunDigest {
-        let picked = RunsPresenter(now: now).digestRows(r, cap: 30)
-        var d = RunDigest(id: device + ":" + r.id, mac: mac, harness: r.harness, state: r.state, waitReason: r.waitReason, stale: r.stale,
-                          progress: r.progress, mustHaves: r.mustHaves, etaSeconds: r.etaSeconds, tokens: r.tokens, warning: r.warning,
-                          hasDeclaredTasks: r.hasDeclaredTasks, startedAt: r.startedAt, updatedAt: r.updatedAt, counts: RunCounts.of(r),
-                          title: names ? r.bestTitle : nil, rows: names ? picked.rows : nil, moreRows: names ? picked.more : 0,
-                          finishedRows: names ? picked.finished : 0, finishedEarlier: r.finishedEarlier ?? 0,
-                          lastSeen: r.state.isTerminal ? nil : lastSeen)
-        d.mirrored = r.mirrored
-        d.abandoned = r.abandoned
-        d.left = r.left
-        d.turnSeconds = r.yourTurn ? r.turnSeconds : nil
-        d.workingSeconds = r.time.working > 0 ? r.time.working : nil
-        d.finishAt = r.isSettled ? nil : r.etaSeconds.map { now.addingTimeInterval($0) }
-        if r.isSettled {
-            d.receipt = RunDigest.Receipt(seconds: r.updatedAt.timeIntervalSince(r.startedAt), tokensByModel: r.tokensByModel, time: r.time,
-                                          scopeChanges: r.scopeChanges)
-        }
-        if names, r.needsInput, let q = r.question { d.question = RunDigest.Question(text: q.text, options: q.options) }
+        var d = RunsPresenter(now: now).digest(r, id: device + ":" + r.id, names: names, question: names)
+        (d.mac, d.lastSeen) = (mac, r.state.isTerminal ? nil : lastSeen)
+        // As a Mac from before the task map and the asker synced it.
+        d.segments = []
+        d.question?.asker = nil
         return d
     }
 

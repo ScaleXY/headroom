@@ -16,23 +16,18 @@ public struct AccountReader: Sendable {
     public init(now: Date) { self.now = now }
 
     public func read(_ records: SyncRecords) -> SyncSnapshot {
-        let devices = Self.collapse(records.devices)
-        let live = Self.collapse(records.live)
-        let archives = Self.collapse(records.archives)
-        let activity = Self.collapse(records.activity)
+        let devices = Self.collapse(records.devices), live = Self.collapse(records.live), activity = Self.collapse(records.activity)
         let deviceByID = Dictionary(uniqueKeysWithValues: devices.map { ($0.deviceID, $0) })
 
-        // Group every account-scoped record by provider account.
-        var groups: [String: (provider: Provider, key: String, live: [Envelope<AccountLivePayload>],
-                              archives: [Envelope<AccountArchivePayload>], activity: [Envelope<ActivityDayPayload>])] = [:]
-        func id(_ p: Provider, _ k: String) -> String { p.rawValue + ":" + k }
-        for e in live { guard let p = e.provider else { continue }; groups[id(p, e.accountKey), default: (p, e.accountKey, [], [], [])].live.append(e) }
-        for e in archives { guard let p = e.provider else { continue }; groups[id(p, e.accountKey), default: (p, e.accountKey, [], [], [])].archives.append(e) }
-        for e in activity { guard let p = e.provider else { continue }; groups[id(p, e.accountKey), default: (p, e.accountKey, [], [], [])].activity.append(e) }
-
-        var accounts: [MergedAccount] = groups.map { gid, g in
-            merge(id: gid, provider: g.provider, accountKey: g.key, live: g.live, archives: g.archives, activity: g.activity, devices: deviceByID)
+        // Every account-scoped record by provider account.
+        var groups: [String: SyncRecords] = [:]
+        func group<P>(_ list: [Envelope<P>], _ path: WritableKeyPath<SyncRecords, [Envelope<P>]>) {
+            for e in list { if let id = e.accountID { groups[id, default: SyncRecords()][keyPath: path].append(e) } }
         }
+        group(live, \.live)
+        group(Self.collapse(records.archives), \.archives)
+        group(activity, \.activity)
+        var accounts = groups.compactMap { merge(id: $0, $1, devices: deviceByID) }
         Self.label(&accounts)
         accounts.sort { a, b in
             if a.isActive != b.isActive { return a.isActive }
@@ -44,9 +39,7 @@ public struct AccountReader: Sendable {
             let mine = accounts.filter { $0.deviceIDs.contains(d.deviceID) }
             let current = Set(d.payload.currentAccounts.map { $0.key + ":" + $0.value })
             var faults: [String: Fault] = [:]
-            for e in live where e.deviceID == d.deviceID {
-                if let f = e.payload.fault, let p = e.provider { faults[id(p, e.accountKey)] = f }
-            }
+            for e in live where e.deviceID == d.deviceID { if let f = e.payload.fault, let id = e.accountID { faults[id] = f } }
             return DeviceInfo(id: d.deviceID, name: d.payload.name, model: d.payload.model, appVersion: d.payload.appVersion,
                               lastSeenAt: d.lastSeenAt, state: d.payload.state, enabledProviders: d.payload.enabledProviders,
                               accounts: mine.map(\.id).sorted { current.contains($0) && !current.contains($1) }, faults: faults)
@@ -58,93 +51,68 @@ public struct AccountReader: Sendable {
 
     // MARK: One account
 
-    func merge(id: String, provider: Provider, accountKey: String, live: [Envelope<AccountLivePayload>],
-               archives: [Envelope<AccountArchivePayload>], activity: [Envelope<ActivityDayPayload>],
-               devices: [String: DeviceEnvelope]) -> MergedAccount {
-        let byFreshness = live.sorted { ($0.payload.reading?.fetchedAt ?? .distantPast, $0.updatedAt) > ($1.payload.reading?.fetchedAt ?? .distantPast, $1.updatedAt) }
-        let chosen = byFreshness.first { $0.payload.reading != nil } ?? live.max { $0.updatedAt < $1.updatedAt }
-        let device = chosen.flatMap { devices[$0.deviceID] }
-        let name = { (deviceID: String) in devices[deviceID]?.payload.name ?? "Mac" }
-
-        var history = Self.mergeHistory(live: live, chosen: chosen, archives: archives)
-        var reading = chosen?.payload.reading
-        var projected = false
-        if let r = reading {
-            let rolled = Self.rollOver(r, history: &history, now: now)
-            reading = rolled.reading
-            projected = rolled.projected
+    private func merge(id: String, _ g: SyncRecords, devices: [String: DeviceEnvelope]) -> MergedAccount? {
+        let live = g.live
+        let owner = live.first.map { ($0.provider, $0.accountKey) } ?? g.archives.first.map { ($0.provider, $0.accountKey) }
+            ?? g.activity.first.map { ($0.provider, $0.accountKey) }
+        guard case let (provider?, accountKey)? = owner else { return nil }
+        // The freshest reading wins; without one, the newest word.
+        let chosen = live.max {
+            ($0.payload.reading?.fetchedAt ?? .distantPast, $0.updatedAt) < ($1.payload.reading?.fetchedAt ?? .distantPast, $1.updatedAt)
         }
+        let device = chosen.flatMap { devices[$0.deviceID] }?.payload
+        var history = Self.mergeHistory(live, chosen: chosen, g.archives.map(\.payload))
+        let rolled = chosen?.payload.reading.map { Self.rollOver($0, history: &history, now: now) }
 
         // A fault shows on the account only when every Mac heard from lately has one (or nothing read).
         let recent = live.filter { now.timeIntervalSince($0.updatedAt) <= Self.recentWindow }
-        var fault: Fault?
-        if reading == nil {
-            fault = live.filter { $0.payload.fault != nil }.max { $0.updatedAt < $1.updatedAt }?.payload.fault
-        } else if !recent.isEmpty, recent.allSatisfy({ $0.payload.fault != nil }) {
-            fault = recent.max { $0.updatedAt < $1.updatedAt }?.payload.fault
-        }
-        var deviceFaults: [String: Fault] = [:]
-        for e in live { if let f = e.payload.fault { deviceFaults[e.deviceID] = f } }
-
+        let faulty = rolled == nil ? live : recent.allSatisfy { $0.payload.fault != nil } ? recent : []
+        let readAt = rolled?.reading.fetchedAt ?? .distantPast
         let signedIn = devices.values.contains { $0.payload.currentAccounts[provider.rawValue] == accountKey }
-        let readAt = reading?.fetchedAt ?? .distantPast
-        let isActive = signedIn || now.timeIntervalSince(readAt) < Self.inactiveAfter
-
-        let updatedAt = ([readAt] + live.map(\.updatedAt) + archives.map(\.updatedAt)).max() ?? .distantPast
-        let deviceIDs = Array(Set(live.map(\.deviceID) + archives.map(\.deviceID) + activity.map(\.deviceID)))
-            .sorted { (devices[$0]?.lastSeenAt ?? .distantPast) > (devices[$1]?.lastSeenAt ?? .distantPast) }
+        let macs = Set(live.map(\.deviceID) + g.archives.map(\.deviceID) + g.activity.map(\.deviceID))
 
         return MergedAccount(
-            id: id, provider: provider, accountKey: accountKey,
-            email: live.filter { $0.payload.email != nil }.max { $0.updatedAt < $1.updatedAt }?.payload.email,
-            label: "", shortLabel: "", deviceIDs: deviceIDs, sourceDevice: chosen.map { name($0.deviceID) },
-            reading: reading, projected: projected, history: history, activity: Self.mergeActivity(activity),
-            fault: fault, deviceFaults: deviceFaults, smoothedState: chosen?.payload.shownState,
-            smoothedStates: chosen?.payload.shownStates ?? [:],
-            policy: device?.payload.policy ?? .standard, planMonthlyOverride: device?.payload.planPriceOverrides[provider.rawValue],
-            outage: device?.payload.outages[provider.rawValue], isActive: isActive, updatedAt: updatedAt)
+            id: id, provider: provider, accountKey: accountKey, email: Self.newest(live, \.email), label: "", shortLabel: "",
+            deviceIDs: macs.sorted { (devices[$0]?.lastSeenAt ?? .distantPast) > (devices[$1]?.lastSeenAt ?? .distantPast) },
+            sourceDevice: chosen.map { _ in device?.name ?? "Mac" }, reading: rolled?.reading, projected: rolled?.projected ?? false, history: history,
+            activity: Self.mergeActivity(g.activity), fault: Self.newest(faulty, \.fault),
+            deviceFaults: Dictionary(live.compactMap { e in e.payload.fault.map { (e.deviceID, $0) } }, uniquingKeysWith: { $1 }),
+            smoothedState: chosen?.payload.shownState, smoothedStates: chosen?.payload.shownStates ?? [:], policy: device?.policy ?? .standard,
+            planMonthlyOverride: device?.planPriceOverrides[provider.rawValue], outage: device?.outages[provider.rawValue],
+            isActive: signedIn || now.timeIntervalSince(readAt) < Self.inactiveAfter,
+            updatedAt: ([readAt] + live.map(\.updatedAt) + g.archives.map(\.updatedAt)).max() ?? .distantPast)
+    }
+
+    /// The last thing any Mac said about `field`.
+    private static func newest<T>(_ live: [Envelope<AccountLivePayload>], _ field: (AccountLivePayload) -> T?) -> T? {
+        live.filter { field($0.payload) != nil }.max { $0.updatedAt < $1.updatedAt }.flatMap { field($0.payload) }
     }
 
     // MARK: History
 
     /// The chosen Mac's history, with every other Mac's samples for the same windows folded in.
-    static func mergeHistory(live: [Envelope<AccountLivePayload>], chosen: Envelope<AccountLivePayload>?,
-                             archives: [Envelope<AccountArchivePayload>]) -> AccountHistory {
+    private static func mergeHistory(_ live: [Envelope<AccountLivePayload>], chosen: Envelope<AccountLivePayload>?,
+                                     _ archives: [AccountArchivePayload]) -> AccountHistory {
         var h = AccountHistory()
-        guard let base = chosen?.payload else {
-            h.weeks = mergeWeeks(archives.map(\.payload.weeks))
-            h.sessions = mergeSessions(archives.map(\.payload.sessions))
-            return h
-        }
+        h.weeks = mergeWeeks(archives.map(\.weeks))
+        h.sessions = mergeSessions(archives.map(\.sessions))
+        guard let base = chosen?.payload else { return h }
         let others = live.filter { $0.deviceID != chosen?.deviceID }.map(\.payload)
-        for w in base.windows {
-            var merged = w.history
-            for o in others {
-                guard let ow = o.windows.first(where: { $0.id == w.id }), abs(ow.resetsAt.timeIntervalSince(w.resetsAt)) <= 3600 else { continue }
-                merged.samples = mergeSamples(merged.samples, ow.series.samples)
-            }
-            h.windows[w.id] = merged
+        func same(_ a: WindowPayload, _ b: WindowPayload?, within slack: Double) -> WindowPayload? {
+            b.flatMap { abs($0.resetsAt.timeIntervalSince(a.resetsAt)) <= slack ? $0 : nil }
         }
-        if let s = base.session {
-            var merged = s.history
-            for o in others {
-                guard let os = o.session, abs(os.resetsAt.timeIntervalSince(s.resetsAt)) <= 600 else { continue }
-                merged.samples = mergeSamples(merged.samples, os.series.samples)
-            }
-            h.session = merged
+        func joined(_ w: WindowPayload, _ theirs: [WindowPayload?], within slack: Double) -> WindowHistory {
+            var all = w.history
+            for o in theirs { if let o = same(w, o, within: slack) { all.samples = mergeSamples(all.samples, o.series.samples) } }
+            return all
         }
-        h.headlineID = base.headlineID
-        h.earlyResetAt = base.earlyResetAt
-        h.planThisWindow = base.planThisWindow
+        for w in base.windows { h.windows[w.id] = joined(w, others.map { $0.windows.first { $0.id == w.id } }, within: 3600) }
+        h.session = base.session.map { joined($0, others.map(\.session), within: 600) }
+        (h.headlineID, h.earlyResetAt, h.planThisWindow) = (base.headlineID, base.earlyResetAt, base.planThisWindow)
         // Each Mac only counts the limit hits it saw: the most any of them saw is a lower bound.
-        let sameWeek = others.filter { o in
-            guard let id = base.headlineID, let mine = base.windows.first(where: { $0.id == id }),
-                  let theirs = o.windows.first(where: { $0.id == id }) else { return false }
-            return abs(theirs.resetsAt.timeIntervalSince(mine.resetsAt)) <= 3600
-        }
-        h.sessionHitsThisWindow = ([base.sessionHitsThisWindow] + sameWeek.map(\.sessionHitsThisWindow)).max() ?? 0
-        h.weeks = mergeWeeks(archives.map(\.payload.weeks))
-        h.sessions = mergeSessions(archives.map(\.payload.sessions))
+        let week = base.windows.first { $0.id == base.headlineID }
+        let sameWeek = others.filter { o in week.flatMap { w in same(w, o.windows.first { $0.id == w.id }, within: 3600) } != nil }
+        h.sessionHitsThisWindow = sameWeek.map(\.sessionHitsThisWindow).reduce(base.sessionHitsThisWindow, max)
         return h
     }
 
@@ -166,44 +134,35 @@ public struct AccountReader: Sendable {
 
     /// Finished sessions from every Mac, matched by reset time.
     static func mergeSessions(_ lists: [[SessionRecord]]) -> [SessionRecord] {
-        var out: [SessionRecord] = []
-        for s in lists.joined().sorted(by: { $0.resetsAt < $1.resetsAt }) {
-            if let i = out.lastIndex(where: { abs($0.resetsAt.timeIntervalSince(s.resetsAt)) <= 600 }) {
-                var m = out[i]
-                m.peakUsed = max(m.peakUsed, s.peakUsed)
-                m.hitLimitAt = [m.hitLimitAt, s.hitLimitAt].compactMap { $0 }.min()
-                m.samples = mergeSamples(m.samples, s.samples)
-                out[i] = m
-            } else {
-                out.append(s)
-            }
+        fold(lists, by: \.resetsAt, within: 600, keep: HistoryStore.maxSessions) { m, s in
+            m.peakUsed = max(m.peakUsed, s.peakUsed)
+            m.hitLimitAt = [m.hitLimitAt, s.hitLimitAt].compactMap { $0 }.min()
+            m.samples = mergeSamples(m.samples, s.samples)
         }
-        return Array(out.suffix(HistoryStore.maxSessions))
     }
 
     /// Finished weeks from every Mac, matched by scheduled end.
     static func mergeWeeks(_ lists: [[WeekRecord]]) -> [WeekRecord] {
-        var out: [WeekRecord] = []
-        for w in lists.joined().sorted(by: { $0.scheduledEnd < $1.scheduledEnd }) {
-            if let i = out.lastIndex(where: { abs($0.scheduledEnd.timeIntervalSince(w.scheduledEnd)) <= 3600 }) {
-                var m = out[i]
-                m.finalUsed = max(m.finalUsed, w.finalUsed)
-                m.ranOutAt = [m.ranOutAt, w.ranOutAt].compactMap { $0 }.min()
-                m.earlyReset = m.earlyReset || w.earlyReset
-                m.sessionHits = max(m.sessionHits, w.sessionHits)
-                m.plan = m.plan ?? w.plan
-                var samples = mergeSamples(m.samples, w.samples)
-                if samples.count > HistoryStore.weekSampleLimit + 1 {
-                    let stride = Double(samples.count) / Double(HistoryStore.weekSampleLimit)
-                    samples = (0..<HistoryStore.weekSampleLimit).map { samples[min(samples.count - 1, Int(Double($0) * stride))] } + [samples[samples.count - 1]]
-                }
-                m.samples = samples
-                out[i] = m
-            } else {
-                out.append(w)
-            }
+        fold(lists, by: \.scheduledEnd, within: 3600, keep: HistoryStore.maxWeeks) { m, w in
+            m.finalUsed = max(m.finalUsed, w.finalUsed)
+            m.ranOutAt = [m.ranOutAt, w.ranOutAt].compactMap { $0 }.min()
+            m.earlyReset = m.earlyReset || w.earlyReset
+            m.sessionHits = max(m.sessionHits, w.sessionHits)
+            m.plan = m.plan ?? w.plan
+            let samples = mergeSamples(m.samples, w.samples), limit = HistoryStore.weekSampleLimit
+            let stride = Double(samples.count) / Double(limit)
+            m.samples = samples.count <= limit + 1 ? samples
+                : (0..<limit).map { samples[min(samples.count - 1, Int(Double($0) * stride))] } + [samples[samples.count - 1]]
         }
-        return Array(out.suffix(HistoryStore.maxWeeks))
+    }
+
+    /// Records from every Mac in time order, one that falls `within` seconds of another merged into it.
+    private static func fold<T>(_ lists: [[T]], by time: KeyPath<T, Date>, within slack: Double, keep: Int, merge: (inout T, T) -> Void) -> [T] {
+        var out: [T] = []
+        for x in lists.joined().sorted(by: { $0[keyPath: time] < $1[keyPath: time] }) {
+            if let i = out.lastIndex(where: { abs($0[keyPath: time].timeIntervalSince(x[keyPath: time])) <= slack }) { merge(&out[i], x) } else { out.append(x) }
+        }
+        return Array(out.suffix(keep))
     }
 
     // MARK: Activity
@@ -211,19 +170,15 @@ public struct AccountReader: Sendable {
     /// Activity summed across Macs. Two Macs that read the same logs (a synced `~/.claude`) post
     /// identical days; once a busy day gives them away, their identical days count once.
     static func mergeActivity(_ days: [Envelope<ActivityDayPayload>]) -> [ActivitySlot] {
-        let kept = distinctActivityDays(days)
         var sums: [String: ActivitySlot] = [:]
-        for s in kept.flatMap(\.payload.slots) {
+        for s in distinctActivityDays(days).flatMap(\.payload.slots) {
             let key = String(s.slot) + "|" + s.model
-            if var m = sums[key] {
-                m.tokens += s.tokens
-                m.micros += s.micros
-                m.unpricedTokens += s.unpricedTokens
-                m.classMicros = zip(m.classMicros + [0, 0, 0, 0], s.classMicros + [0, 0, 0, 0]).prefix(4).map { $0 + $1 }
-                sums[key] = m
-            } else {
-                sums[key] = s
-            }
+            guard var m = sums[key] else { sums[key] = s; continue }
+            m.tokens += s.tokens
+            m.micros += s.micros
+            m.unpricedTokens += s.unpricedTokens
+            m.classMicros = zip(m.classMicros + [0, 0, 0, 0], s.classMicros + [0, 0, 0, 0]).prefix(4).map { $0 + $1 }
+            sums[key] = m
         }
         return sums.values.sorted { ($0.slot, $0.model) < ($1.slot, $1.model) }
     }
@@ -312,12 +267,6 @@ public struct AccountReader: Sendable {
     static func collapse<P>(_ items: [Envelope<P>]) -> [Envelope<P>] {
         var newest: [String: Envelope<P>] = [:]
         for e in items where (newest[e.key]?.updatedAt ?? .distantPast) <= e.updatedAt { newest[e.key] = e }
-        return Array(newest.values)
-    }
-
-    static func collapse(_ items: [DeviceEnvelope]) -> [DeviceEnvelope] {
-        var newest: [String: DeviceEnvelope] = [:]
-        for e in items where (newest[e.deviceID]?.updatedAt ?? .distantPast) <= e.updatedAt { newest[e.deviceID] = e }
         return Array(newest.values)
     }
 }

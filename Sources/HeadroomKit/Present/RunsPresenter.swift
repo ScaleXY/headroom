@@ -11,6 +11,9 @@ public struct RunsPresenter: Sendable {
 
     /// A synced row's depth, 0 to this; deeper work is rolled into its ancestor.
     public static let maxDepth = 2
+    /// Rows and models a run syncs, and how long a title may be: it's a label, anything longer is cut.
+    public static let syncedRows = 30
+    static let maxModels = 8, maxTitle = 120
     /// Settled runs stay on the tab this long.
     public static let recentWindow: TimeInterval = 86400
     public static let recentCap = 4

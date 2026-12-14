@@ -59,7 +59,7 @@ extension RunDigest {
         let phone = presenter.card(d).page?.groups.flatMap(\.rows) ?? []
         // Each row is one of the Mac's tasks, at most two levels deep, and every one that isn't a row
         // is counted; the ones the Mac's page lists too look the same there.
-        #expect(wire.count + d.moreRows + d.finishedRows == r.nodes.count { $0.depth <= RunsPresenter.maxDepth })
+        #expect(wire.count + (d.moreRows ?? 0) + (d.finishedRows ?? 0) == r.nodes.count { $0.depth <= RunsPresenter.maxDepth })
         #expect(wire.allSatisfy { row in row.depth <= RunsPresenter.maxDepth && r.nodes.contains { $0.title == row.title && $0.depth == row.depth } })
         for row in phone {
             guard let same = mac.first(where: { $0.title == row.title }), r.nodes.count(where: { $0.title == row.title }) == 1 else { continue }
@@ -202,7 +202,7 @@ extension RunDigest {
         let page = try #require(presenter.card(d).page), rows = try #require(d.rows)
         let listed = page.groups.filter { $0.id != "~failed" }.flatMap(\.rows).count
         #expect(listed <= RunView.rowCap && page.moreOpen > 0)
-        #expect(page.openCount == rows.count { !$0.state.isTerminal } + d.moreRows && page.openCount == listed + page.moreOpen)
+        #expect(page.openCount == rows.count { !$0.state.isTerminal } + (d.moreRows ?? 0) && page.openCount == listed + page.moreOpen)
         // A short plan has nothing more to show.
         #expect(presenter.card(digest(Demo.inputRun(now: now), names: true)).page?.moreOpen == 0)
     }

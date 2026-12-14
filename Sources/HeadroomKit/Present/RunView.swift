@@ -40,7 +40,7 @@ struct RunView {
         self.init(p, TaskRun(id: d.id, title: d.title ?? d.id, harness: d.harness, startedAt: d.startedAt, updatedAt: d.updatedAt, state: d.state,
                              waitReason: d.waitReason, stale: d.stale, progress: d.progress, mustHaves: d.mustHaves,
                              etaSeconds: finish?.timeIntervalSince(p.now), tokens: d.tokens, scopeChanges: d.receipt?.scopeChanges ?? 0, warning: d.warning,
-                             hasDeclaredTasks: d.planned, nodes: nodes, finishedEarlier: d.finishedEarlier + d.finishedRows, abandoned: d.abandoned,
+                             hasDeclaredTasks: d.planned, nodes: nodes, finishedEarlier: (d.finishedEarlier ?? 0) + (d.finishedRows ?? 0), abandoned: d.abandoned,
                              time: d.workingSeconds.map { TaskTimeSplit(working: $0) } ?? d.receipt?.time ?? .zero,
                              etaHighSeconds: d.finishHigh?.timeIntervalSince(p.now), limitOutlook: d.limit, mirrored: d.mirrored, left: d.left,
                              turnSeconds: d.turnSeconds), d)

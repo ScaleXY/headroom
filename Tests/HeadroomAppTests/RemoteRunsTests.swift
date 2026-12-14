@@ -12,15 +12,8 @@ import HeadroomKit
     /// The demo runs as another Mac would have synced them: with task names or only structure,
     /// and `lastSeen` set when that Mac has gone quiet.
     func digests(names: Bool = true, lastSeen: Date? = nil) -> [RunDigest] {
-        let presenter = RunsPresenter(now: now)
-        return [Demo.inputRun(now: now), Demo.declaredRun(now: now), Demo.observedRun(now: now), Demo.finishedRun(now: now), Demo.failedRun(now: now)].map { r in
-            let picked = presenter.digestRows(r, cap: 30)
-            return RunDigest(id: "studio:" + r.id, mac: "Mac Studio", harness: r.harness, state: r.state, waitReason: r.waitReason, stale: r.stale,
-                             progress: r.progress, mustHaves: r.mustHaves, etaSeconds: r.etaSeconds, tokens: r.tokens, warning: r.warning,
-                             hasDeclaredTasks: r.hasDeclaredTasks, startedAt: r.startedAt, updatedAt: r.updatedAt, counts: RunCounts.of(r),
-                             title: names ? r.bestTitle : nil, rows: names ? picked.rows : nil, moreRows: names ? picked.more : 0,
-                             finishedRows: names ? picked.finished : 0, finishedEarlier: r.finishedEarlier ?? 0,
-                             lastSeen: r.state.isTerminal ? nil : lastSeen)
+        [Demo.inputRun(now: now), Demo.declaredRun(now: now), Demo.observedRun(now: now), Demo.finishedRun(now: now), Demo.failedRun(now: now)].map {
+            Demo.synced($0, mac: "Mac Studio", device: "studio", names: names, lastSeen: lastSeen, now: now)
         }
     }
 
