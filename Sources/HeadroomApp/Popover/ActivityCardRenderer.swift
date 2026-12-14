@@ -4,32 +4,28 @@ import HeadroomKit
 /// Activity card (redesign §5): the provider's cost leads the header with its tokens under the
 /// name, the chart in the provider's tone ramp, one composition bar with a three-column key, and
 /// the breakdown by model.
-@MainActor
-enum ActivityCardRenderer {
+extension Canvas {
     @discardableResult
-    static func draw(_ m: ActivityCardModel, mode: ActivityMode, breakdown: BreakdownKind, origin: CGPoint, width: CGFloat, theme: Theme, ctx: CGContext?,
-                     out: RenderOutput? = nil) -> CGFloat {
-        Canvas.card(origin, width, provider: m.provider, theme: theme, ctx: ctx, out: out) { c in
-            c.y += 13
-            c.header(m, mode: mode)
-            c.y += 34 + 10
-            c.bars(m, mode: mode)
-            c.y += 10
-            c.composition(m.composition(mode), m.provider)
-            c.y += 10
-            c.breakdown(m, breakdown)
-            c.y += 12 - 2
+    func activityCard(_ m: ActivityCardModel, mode: ActivityMode, breakdown kind: BreakdownKind) -> CGFloat {
+        card(m.provider) {
+            y += 13
+            header(m, mode: mode)
+            y += 34 + 10
+            bars(m, mode: mode)
+            y += 10
+            composition(m.composition(mode), m.provider)
+            y += 10
+            breakdown(m, kind)
+            y += 12 - 2
         }
     }
-}
 
-private extension Canvas {
     /// The provider's tone for a token class (26 / 62 / 100%).
     private func color(_ part: TokenPart, _ p: Provider) -> NSColor { t.providerTone(p, part.kind.toneStrength) }
 
     /// The provider's tile and name over its tokens, the cost over "at API rates" on the right, and, while part of
     /// the range is selected, the selection's span as a chip with an × that clears it.
-    func header(_ m: ActivityCardModel, mode: ActivityMode) {
+    private func header(_ m: ActivityCardModel, mode: ActivityMode) {
         tile(m.provider, in: CGRect(x, y + 4, 26, 26))
         let cost = Text(NumberFormat.dollars(micros: m.micros, style: .precise), F.tab(19, 700), t.ink, kern: -0.475)
         let rates = Text("at API rates", F.sf(10.5, 500), t.muted), name = Text(m.provider.displayName, F.sf(15, 650), t.ink, kern: -0.075)
@@ -58,7 +54,7 @@ private extension Canvas {
     // MARK: Bars
 
     /// The chart in its 300×118 space: 30 on the right for the scale, 18 under the bars for the times.
-    func bars(_ m: ActivityCardModel, mode: ActivityMode) {
+    private func bars(_ m: ActivityCardModel, mode: ActivityMode) {
         let bottom: CGFloat = 100, plot: CGFloat = 270, s = w / 300
         let top = y
         y += 118 * s
@@ -124,7 +120,7 @@ private extension Canvas {
 
     /// One bar of every token class's share, each at least 4 wide at the widest's expense, then the key in three columns: a
     /// swatch and the class's name over its tokens and share.
-    func composition(_ parts: [TokenPart], _ p: Provider) {
+    private func composition(_ parts: [TokenPart], _ p: Provider) {
         let shown = parts.filter { $0.tokens > 0 }, bar = CGRect(x, y, w, 6), avail = w - CGFloat(shown.count - 1) * 2
         var widths: [CGFloat] = shown.map { $0.share > 0 ? max(4, $0.share * avail) : 0 }
         let excess = widths.reduce(0, +) - avail
@@ -150,7 +146,7 @@ private extension Canvas {
     }
 
     /// The breakdown, under a hairline: each row's name, its share as a bar, its dollars and its percentage.
-    func breakdown(_ m: ActivityCardModel, _ kind: BreakdownKind) {
+    private func breakdown(_ m: ActivityCardModel, _ kind: BreakdownKind) {
         ctx?.fill(CGRect(x, y - 0.5, w, 0.5), t.tint(0.08, 0.07))
         y += 9
         let head = Text(kind.title + " ▾", F.sf(11, 600), t.muted), small = F.sf(11, 500), font = F.sf(12, 500)

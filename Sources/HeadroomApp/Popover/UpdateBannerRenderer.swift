@@ -16,10 +16,13 @@ enum UpdateBannerRenderer {
         default: return updater.snoozed != version
         }
     }
+}
 
-    static func draw(_ state: AppUpdater.State, rect r: CGRect, theme t: Theme, ctx: CGContext, out: RenderOutput?) {
-        guard let version = state.version else { return }
-        let c = Canvas(ctx, t, out), accent = t.pacing(.plenty), icon = r.icon(12, 34), x = icon.maxX + 12
+extension Canvas {
+    func updateBanner(_ state: AppUpdater.State) {
+        let r = CGRect(x, y, w, UpdateBannerRenderer.height), accent = t.pacing(.plenty), icon = r.icon(12, 34), x = icon.maxX + 12
+        y += UpdateBannerRenderer.space
+        guard let ctx, let version = state.version else { return }
         CardChrome.draw(r, provider: nil, theme: t, ctx: ctx, radius: 18)
         // A blue wash from the icon side, like the provider orbs.
         ctx.fillRadial(in: rounded(r, 18), center: CGPoint(x: r.minX, y: r.midY), radii: CGSize(width: 220, height: 90),
@@ -28,11 +31,11 @@ enum UpdateBannerRenderer {
         ctx.glow(rounded(icon, 10), color: accent.glow.fade(0.8), blur: 10, base: accent.bottom)
         ctx.fillVertical(rounded(icon, 10), accent.top, accent.bottom)
         ctx.topLight(rounded(icon, 10), icon, white(0.4))
-        c.symbol("arrow.down", .white, in: icon.insetBy(dx: 9.5, dy: 9), weight: .bold)
+        symbol("arrow.down", .white, in: icon.insetBy(dx: 9.5, dy: 9), weight: .bold)
 
         func copy(_ title: String, _ detail: String) {
-            c.text(title, F.sf(13, 650), x: x, mid: r.midY - 8, kern: -0.1)
-            c.text(detail, F.sf(11.5, 500), t.muted, x: x, mid: r.midY + 10)
+            text(title, F.sf(13, 650), x: x, mid: r.midY - 8, kern: -0.1)
+            text(detail, F.sf(11.5, 500), t.muted, x: x, mid: r.midY + 10)
         }
         /// Unknown progress (installing) fills the track; the copy says what's happening.
         func progress(_ p: Double?) {
@@ -43,13 +46,13 @@ enum UpdateBannerRenderer {
         func offer(_ label: String) {
             // Later: a small close glyph in the corner.
             let close = CGRect(r.maxX - 23, r.minY + 8, 15, 15)
-            c.symbol("xmark", t.muted, in: close.insetBy(dx: 3.5, dy: 3.5), weight: .bold)
+            symbol("xmark", t.muted, in: close.insetBy(dx: 3.5, dy: 3.5), weight: .bold)
             out?.add(close.insetBy(dx: -5, dy: -5), tooltip: "Remind me later", action: .dismissUpdate)
             // A compact ink pill, the popover's version of Settings' primary button.
             let label = Text(label, F.sf(12, 650), .white), pill = CGRect(r.maxX - 32 - label.width - 24, r.midY - 13, label.width + 24, 26)
             ctx.fill(rounded(pill, 13), accent.bottom, shadow: accent.glow.fade(0.6), blur: 8, dy: 2)
             ctx.fillVertical(rounded(pill, 13), accent.top, accent.bottom)
-            c.draw(label, x: pill.midX, mid: pill.midY, align: .center)
+            draw(label, x: pill.midX, mid: pill.midY, align: .center)
             out?.add(pill, action: .update)
         }
         switch state {

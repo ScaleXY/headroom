@@ -44,8 +44,8 @@ extension Stage {
     /// A Claude card with the chosen meters and graphs.
     private func card() {
         let model = claudeCard
-        let size = CGSize(width: width, height: PaceCardRenderer.draw(model, origin: .zero, width: width, theme: t, ctx: nil))
-        fitted(size, top: 44, bottom: 52) { PaceCardRenderer.draw(model, origin: .zero, width: width, theme: t, ctx: ctx) }
+        let size = CGSize(width: width, height: Canvas(nil, t, w: width).paceCard(model))
+        fitted(size, top: 44, bottom: 52) { Canvas(ctx, t, w: width).paceCard(model) }
         caption("LIVE PREVIEW", rect.maxY - 30)
     }
 
@@ -53,11 +53,9 @@ extension Stage {
     private func update(_ live: AppUpdater.State) {
         let state = live.offersUpdate ? live : .available(nextVersion), card = claudeCard
         let popover = PopoverPage.Popover(theme: t) { y, ctx in
-            let banner = CGRect(x: PopoverChrome.pad, y: y, width: width, height: UpdateBannerRenderer.height)
-            if let ctx { UpdateBannerRenderer.draw(state, rect: banner, theme: t, ctx: ctx, out: nil) }
-            return UpdateBannerRenderer.space
-                + PaceCardRenderer.draw(card, origin: CGPoint(x: PopoverChrome.pad, y: y + UpdateBannerRenderer.space), width: width, theme: t,
-                                        ctx: ctx)
+            let c = Canvas(ctx, t, x: PopoverChrome.pad, y: y, w: width)
+            c.updateBanner(state)
+            return UpdateBannerRenderer.space + c.paceCard(card)
         }
         fitted(popover.size, top: 40, bottom: 64) {
             ctx.fill(rounded(CGRect(origin: .zero, size: popover.size), PopoverChrome.radius), t.windowFill, shadow: black(t.isDark ? 0.5 : 0.2),

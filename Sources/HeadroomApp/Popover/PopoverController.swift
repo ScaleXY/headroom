@@ -285,8 +285,8 @@ final class PopoverRootView: RegionView {
         let states = paceCards.map { $0.meter?.state }
         if animated, states != lastStates, !lastStates.isEmpty { cards.crossfade(over: 0.15, power: 1) { self.drawStack($0) } }
         lastStates = states
-        limitsHeight = stack(nil, resting: true)
-        contentHeight = stack(nil)
+        limitsHeight = stack(column(nil, nil), resting: true)
+        contentHeight = stack(column(nil, nil))
         // The height only follows the Limits cards themselves (a banner, another provider).
         controller?.resize(to: windowHeight, animated: window?.isVisible == true)
         layoutCards()
@@ -307,16 +307,15 @@ final class PopoverRootView: RegionView {
     // MARK: Size and scrolling
 
     private var showsBanner: Bool { historyWeek == nil && UpdateBannerRenderer.shows(controller?.updater) }
-    private var bannerSpace: CGFloat { showsBanner ? UpdateBannerRenderer.space : 0 }
     /// Activity keeps a row of controls above its cards; a run's page keeps its way back.
     private var hasControls: Bool { historyWeek == nil && (tab == 1 || tab == Self.runsTab && detailRun != nil) }
-    private var topHeight: CGFloat { PopoverChrome.pad + PopoverChrome.headerHeight + bannerSpace + (hasControls ? 36 : 0) }
     private let bottomHeight = PopoverChrome.footerHeight + PopoverChrome.pad
+    private var headHeight: CGFloat { PopoverChrome.pad + PopoverChrome.headerHeight + (showsBanner ? UpdateBannerRenderer.space : 0) }
+    private var topHeight: CGFloat { headHeight + (hasControls ? 36 : 0) }
 
     /// The height the panel should have now: the same on every tab, whatever is scrolled.
     var windowHeight: CGFloat {
-        let limits = PopoverChrome.pad + PopoverChrome.headerHeight + bannerSpace + limitsHeight + bottomHeight
-        return WindowSizing.resting(limitsNatural: limits, screenMax: controller?.screenMax ?? 884)
+        WindowSizing.resting(limitsNatural: headHeight + limitsHeight + bottomHeight, screenMax: controller?.screenMax ?? 884)
     }
 
     private func sizing(_ height: CGFloat) -> WindowSizing { WindowSizing(height: height, chrome: 0, content: contentHeight, offset: offset) }
@@ -367,17 +366,21 @@ final class PopoverRootView: RegionView {
 
     // MARK: Drawing
 
+    /// The column the header, the cards and the footer share.
+    private func column(_ ctx: CGContext?, _ out: RenderOutput?) -> Canvas {
+        Canvas(ctx, theme, out, x: PopoverChrome.pad, w: PopoverChrome.width - PopoverChrome.pad * 2)
+    }
+
     override func render(_ ctx: CGContext) {
-        let t = theme, pad = PopoverChrome.pad, c = Canvas(ctx, t, out, x: pad, y: pad, w: bounds.width - pad * 2)
-        PopoverChrome.drawWindow(bounds, theme: t, ctx: ctx)
+        let c = column(ctx, out)
+        PopoverChrome.drawWindow(bounds, theme: theme, ctx: ctx)
+        c.y = PopoverChrome.pad
         c.chromeHeader(tabs: historyWeek != nil ? ["Back"] : ["Limits", "Activity"] + (showsRuns ? ["Runs"] : []), selected: historyWeek != nil ? -1 : tab)
         c.y += PopoverChrome.headerHeight
-        if showsBanner, let state = controller?.updater?.state {
-            UpdateBannerRenderer.draw(state, rect: CGRect(pad, c.y, c.w, UpdateBannerRenderer.height), theme: t, ctx: ctx, out: out)
-        }
-        c.y += bannerSpace
-        if hasControls, tab == 1 { c.activityControls(title: rangeTitle, range: model.settings.activityRange) }
-        if hasControls, tab == Self.runsTab {
+        if showsBanner, let state = controller?.updater?.state { c.updateBanner(state) }
+        if hasControls, tab == 1 {
+            c.activityControls(title: rangeTitle, range: model.settings.activityRange)
+        } else if hasControls {
             // "2 of 4 live": where the open run sits.
             let live = runsPage.live.firstIndex { $0.id == detailRun }.map { "\($0 + 1) of \(runsPage.live.count) live" }
             c.runCrumb(position: live ?? detailCard.map { _ in "settled" })
@@ -402,61 +405,48 @@ final class PopoverRootView: RegionView {
     private func drawStack(_ ctx: CGContext, _ out: RenderOutput? = nil) {
         ctx.withState {
             ctx.translateBy(x: 0, y: -offset)
-            _ = stack(ctx, out)
+            _ = stack(column(ctx, out))
         }
         for i in out?.regions.indices ?? 0..<0 { out?.regions[i].rect.origin.y -= offset }
     }
 
-    /// Lays out the card stack and draws it, unless `ctx` is nil. Returns its height. `resting` measures the Limits tab,
-    /// whichever is open.
-    private func stack(_ ctx: CGContext?, _ out: RenderOutput? = nil, resting: Bool = false) -> CGFloat {
-        let t = theme, pad = PopoverChrome.pad, tab = resting ? 0 : tab, settings = model.settings
-        let c = Canvas(ctx, t, out, x: pad, w: PopoverChrome.width - pad * 2)
-        var at: CGPoint { CGPoint(x: pad, y: c.y) }
-        /// Each provider's card 10 pt under the one before, as a region to right-click under the ones in it.
-        func each<Card>(_ cards: [Card], _ provider: (Card) -> Provider, _ draw: (Card) -> CGFloat) {
-            for (i, card) in cards.enumerated() {
-                if i > 0 { c.y += 10 }
-                let first = out?.regions.count ?? 0, h = draw(card)
-                out?.regions.insert(HitRegion(rect: CGRect(pad, c.y, c.w, h), action: .card(provider(card))), at: first)
-                c.y += h
-            }
-        }
+    /// Lays out the card stack on `c`, from its top. Returns its height. `resting` measures the Limits tab, whichever is open.
+    private func stack(_ c: Canvas, resting: Bool = false) -> CGFloat {
+        let tab = resting ? 0 : tab, settings = model.settings
+        var at: CGPoint { CGPoint(x: c.x, y: c.y) }
         if !resting, let week = historyWeek, let records = weekRecords[week.provider], week.index <= records.count {
-            each([week], \.provider) {
-                HistoryCardRenderer.draw(provider: $0.provider, record: $0.index < records.count ? records[$0.index] : nil, origin: at, width: c.w,
-                                         theme: t, ctx: ctx)
-            }
+            c.historyCard(week.provider, week.index < records.count ? records[week.index] : nil)
             c.y += 4
         } else if tab == 0, paceCards.isEmpty {
-            let r = CGRect(pad, c.y, c.w, 80)
-            if let ctx { CardChrome.draw(r, provider: nil, theme: t, ctx: ctx) }
-            c.text("Every provider is turned off in Settings.", F.sf(13, 500), t.muted, x: r.midX, mid: r.midY, .center)
-            c.y += 80
+            c.card(nil) {
+                c.text("Every provider is turned off in Settings.", F.sf(13, 500), c.t.muted, x: c.x + c.w / 2, mid: c.y + 40, .center)
+                c.y += 80
+            }
         } else if tab == 0 {
-            each(paceCards, \.provider) { PaceCardRenderer.draw($0, origin: at, width: c.w, theme: t, ctx: ctx, out: out) }
+            c.column(paceCards) { c.paceCard($0) }
             c.y += 2
         } else if tab == Self.runsTab {
-            c.y += 2 + (detailCard.map { RunPageRenderer.draw($0, style: settings.runPageStyle, origin: at, width: c.w, theme: t, ctx: ctx, out: out) }
-                ?? RunListRenderer.drawPage(runsPage, showFinished: showFinished, origin: at, width: c.w, theme: t, ctx: ctx, out: out))
+            c.y += 2 + (detailCard.map { RunPageRenderer.draw($0, style: settings.runPageStyle, origin: at, width: c.w, theme: c.t, ctx: c.ctx, out: c.out) }
+                ?? RunListRenderer.drawPage(runsPage, showFinished: showFinished, origin: at, width: c.w, theme: c.t, ctx: c.ctx, out: c.out))
         } else {
-            if let summary { c.y += SummaryCardRenderer.draw(summary, origin: at, width: c.w, theme: t, ctx: ctx, out: out) + 10 }
-            each(activityCards, \.provider) {
-                ActivityCardRenderer.draw($0, mode: settings.activityMode, breakdown: settings.breakdown, origin: at, width: c.w, theme: t, ctx: ctx, out: out)
+            if let summary {
+                c.summaryCard(summary)
+                c.y += 10
             }
+            c.column(activityCards) { c.activityCard($0, mode: settings.activityMode, breakdown: settings.breakdown) }
             c.y += 16
-            if let ctx { PastWeeksRenderer.drawSectionHeader(x: pad, y: c.y, width: c.w, theme: t, ctx: ctx) }
+            if let ctx = c.ctx { PastWeeksRenderer.drawSectionHeader(x: c.x, y: c.y, width: c.w, theme: c.t, ctx: ctx) }
             c.y += PastWeeksRenderer.sectionHeaderHeight
-            each(weeks, \.provider) { PastWeeksRenderer.draw($0, origin: at, width: c.w, theme: t, ctx: ctx, out: out) }
+            c.column(weeks) { c.y += PastWeeksRenderer.draw($0, origin: at, width: c.w, theme: c.t, ctx: c.ctx, out: c.out) }
             if weeks.contains(where: { !$0.collecting }) {
-                if let ctx { PastWeeksRenderer.drawLegend(x: pad, y: c.y, width: c.w, theme: t, ctx: ctx) }
+                if let ctx = c.ctx { PastWeeksRenderer.drawLegend(x: c.x, y: c.y, width: c.w, theme: c.t, ctx: ctx) }
                 c.y += PastWeeksRenderer.legendHeight
             }
             if let recentRuns {
                 c.y += 12
-                if let ctx { RecentRunsRenderer.drawSectionHeader(recentRuns, x: pad, y: c.y, width: c.w, theme: t, ctx: ctx) }
+                if let ctx = c.ctx { RecentRunsRenderer.drawSectionHeader(recentRuns, x: c.x, y: c.y, width: c.w, theme: c.t, ctx: ctx) }
                 c.y += RecentRunsRenderer.sectionHeaderHeight
-                c.y += RecentRunsRenderer.draw(recentRuns, origin: at, width: c.w, theme: t, ctx: ctx, out: out) + 4
+                c.y += RecentRunsRenderer.draw(recentRuns, origin: at, width: c.w, theme: c.t, ctx: c.ctx, out: c.out) + 4
             }
             c.y += 2
         }
@@ -585,7 +575,8 @@ final class PopoverRootView: RegionView {
 
     fileprivate func shareMenu(at p: CGPoint) -> NSMenu? {
         let card = cards.out.regions.first { if case .card = $0.action { $0.rect.contains(p) } else { false } }
-        guard case .card(let provider) = card?.action else { return nil }
+        // A run's page isn't shared.
+        guard tab != Self.runsTab, case .card(let provider) = card?.action else { return nil }
         let shares = { ShareFactory(model: self.model, selection: self.selection).shares() }
         return NSMenu([
             MenuAction("Copy Card") { shares().first { $0.provider == provider }.flatMap(ShareCardRenderer.card).map(Pasteboard.copy) },

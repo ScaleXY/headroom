@@ -4,25 +4,22 @@ import HeadroomKit
 /// Activity's summary card (redesign §5): the API value of the range across the enabled
 /// providers, the "Include cached reads" switch, and the split between Claude and Codex in 20
 /// meter cells.
-@MainActor
-enum SummaryCardRenderer {
+extension Canvas {
     @discardableResult
-    static func draw(_ m: ActivitySummaryModel, origin: CGPoint, width: CGFloat, theme: Theme, ctx: CGContext?, out: RenderOutput? = nil) -> CGFloat {
-        Canvas.card(origin, width, provider: nil, theme: theme, ctx: ctx, out: out) { c in
-            c.y += 13
-            c.text(m.eyebrow.uppercased(), F.sf(9, 650), c.t.muted, x: c.x, mid: c.y + 7.5, kern: 1.08)
-            c.cachedReadsSwitch(on: m.includesCachedReads)
-            c.y += 15 + 10
-            c.value(m)
-            if m.showsSplit { c.split(m) }
-            c.y += 12
+    func summaryCard(_ m: ActivitySummaryModel) -> CGFloat {
+        card(nil) {
+            y += 13
+            text(m.eyebrow.uppercased(), F.sf(9, 650), t.muted, x: x, mid: y + 7.5, kern: 1.08)
+            cachedReadsSwitch(on: m.includesCachedReads)
+            y += 15 + 10
+            value(m)
+            if m.showsSplit { split(m) }
+            y += 12
         }
     }
-}
 
-private extension Canvas {
     /// "Include cached reads" and its switch, right-aligned, 15 pt tall. On, it's drawn in Headroom ink (not green).
-    func cachedReadsSwitch(on: Bool) {
+    private func cachedReadsSwitch(on: Bool) {
         let track = CGRect(right - 26, y, 26, 15), label = Text("Include cached reads", F.sf(11, 600), t.muted)
         ctx?.fill(rounded(track, 7.5), on ? t.hex(0xECEDF1, 0x2A2C31) : t.tint(0.16, 0.14))
         ctx?.fill(oval(track.part(on ? 13 : 2, 2, width: 11, height: 11)), on && t.isDark ? rgb(0x131418) : .white, shadow: black(on ? 0.2 : 0.3), blur: 2,
@@ -36,7 +33,7 @@ private extension Canvas {
 
     /// The hero: dollars with the cents small ("$12.3K" has none) over what they are, the tokens on the right, their
     /// caption's bottom on the label's.
-    func value(_ m: ActivitySummaryModel) {
+    private func value(_ m: ActivitySummaryModel) {
         let money = NumberFormat.dollars(micros: m.micros, style: .precise)
         let cents = money.firstMatch(of: /\.\d\d$/).map { String($0.0) } ?? ""
         let big = Text(String(money.dropLast(cents.count)), F.tab(40, 700), t.ink, kern: -1.8)
@@ -51,7 +48,7 @@ private extension Canvas {
 
     /// The split: 20 cells, the first provider's share in its tone, the rest in the other's. Then the legend: swatch,
     /// tile, name, dollars and share; the first on the left, the last on the right.
-    func split(_ m: ActivitySummaryModel) {
+    private func split(_ m: ActivitySummaryModel) {
         let n = ActivitySummaryModel.splitCells, k = m.leadingCells(n), step = (w + 2) / CGFloat(n)
         let cells = y + 13, mid = cells + 10 + 7 + 8
         y = mid + 8

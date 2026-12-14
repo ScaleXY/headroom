@@ -36,10 +36,10 @@ enum GlideChartRenderer {
 
 extension Canvas {
     /// `g`'s chart at the cursor, `inset` from the sides.
-    func glide(_ g: GlideModel, lane: LimitsLaneModel? = nil, inset: CGFloat = 0, calendar: Calendar = Display.calendar, locale: Locale = Display.locale) {
+    func glide(_ g: GlideModel, lane: LimitsLaneModel? = nil, inset: CGFloat = 0) {
         let at = CGPoint(x: x + inset, y: y), width = w - inset * 2
         if let ctx {
-            let chart = GlideChart(g: g, lane: lane, t: t, ctx: ctx, calendar: calendar, locale: locale) { [out] r, tip in
+            let chart = GlideChart(g: g, lane: lane, t: t, ctx: ctx) { [out] r, tip in
                 let k = width / 300
                 out?.add(CGRect(at.x + r.minX * k, at.y + r.minY * k, r.width * k, r.height * k), tooltip: tip)
             }
@@ -54,7 +54,6 @@ extension Canvas {
 private struct GlideChart: Painter {
     let g: GlideModel, lane: LimitsLaneModel?
     let t: Theme, ctx: CGContext
-    let calendar: Calendar, locale: Locale
     let region: (CGRect, String) -> Void
 
     private let width: CGFloat = 300, top = GlideChartRenderer.plot.top, bottom = GlideChartRenderer.plot.bottom
@@ -156,7 +155,7 @@ private struct GlideChart: Painter {
 
     /// The grid and its labels: local midnights, or Mondays apart on a long (monthly) window, or the hours of a session.
     private func axis() {
-        let hourly = hours <= 30, weekly = hours > 240, step: Double = hours <= 12 ? 1 : 4
+        let calendar = Display.calendar, hourly = hours <= 30, weekly = hours > 240, step: Double = hours <= 12 ? 1 : 4
         func hour(_ d: Date) -> Double { d.timeIntervalSince(g.windowStart) / 3600 }
         var next = calendar.nextDate(after: g.windowStart, matching: DateComponents(hour: 0, minute: 0), matchingPolicy: .nextTime)
         if hourly {
@@ -182,7 +181,7 @@ private struct GlideChart: Painter {
         /// A date in a localized template, in capitals: "EEE" a weekday, "j" an hour ("9 AM", or "09" on a 24-hour clock),
         /// "MMMd" a day of the month.
         func name(_ template: String, _ hour: Double) -> String {
-            Formatters.template(template, calendar: calendar, locale: locale).string(from: g.windowStart.addingTimeInterval(hour * 3600)).uppercased()
+            Formatters.template(template, calendar: calendar, locale: Display.locale).string(from: g.windowStart.addingTimeInterval(hour * 3600)).uppercased()
         }
         // Days are named in their middle, today in a pill; hours at their line. The one it runs out in turns rose.
         for (from, to) in zip(bounds, bounds.dropFirst()) where hourly ? from > 0 : to - from >= (weekly ? 72 : 12) {

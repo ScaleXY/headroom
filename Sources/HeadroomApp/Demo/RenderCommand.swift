@@ -211,7 +211,7 @@ struct PopoverPage {
             return card
         }
         return Popover(theme: t) { y, ctx in
-            stack(cards, y) { PaceCardRenderer.draw($0, origin: $1, width: inner, theme: t, ctx: ctx) }
+            stack(cards, y) { Canvas(ctx, t, x: $1.x, y: $1.y, w: inner).paceCard($0) }
         }
     }
 
@@ -228,7 +228,7 @@ struct PopoverPage {
         let r = CGRect(x: 12, y: 12, width: 360, height: 13 + 28 + 12 + height + 14), x = r.minX + 14, w = r.width - 28
         return sheet(CGSize(width: r.width + 24, height: r.height + 24)) { ctx in
             CardChrome.draw(r, provider: .claude, theme: t, ctx: ctx)
-            PaceCardRenderer.drawHeader(card, x: x, y: r.minY + 13, w: w, theme: t, ctx: ctx, out: nil)
+            Canvas(ctx, t, x: x, y: r.minY + 13, w: w).paceHeader(card)
             PaceCardRenderer.drawSessionModule(module, rect: CGRect(x: x, y: r.minY + 13 + 28 + 12, width: w, height: height), theme: t, ctx: ctx)
         }
     }
@@ -358,10 +358,7 @@ struct PopoverPage {
 
     /// The popover banner on its own, at popover width.
     func updateBanner(_ state: AppUpdater.State) -> NSBitmapImageRep? {
-        let r = CGRect(x: pad, y: pad, width: inner, height: UpdateBannerRenderer.height)
-        return sheet(CGSize(width: width, height: r.height + pad * 2)) { ctx in
-            UpdateBannerRenderer.draw(state, rect: r, theme: t, ctx: ctx, out: nil)
-        }
+        sheet(CGSize(width: width, height: UpdateBannerRenderer.height + pad * 2)) { Canvas($0, t, x: pad, y: pad, w: inner).updateBanner(state) }
     }
 
     // MARK: Activity
@@ -409,8 +406,8 @@ struct PopoverPage {
         let weeks = demoPastWeeks(providers, collecting: collecting)
         /// The tab's card stack from `y0`: summary, provider cards, Past weeks. Returns its height.
         func cardStack(_ y0: CGFloat, _ ctx: CGContext?) -> CGFloat {
-            var y = y0 + SummaryCardRenderer.draw(summary, origin: CGPoint(x: pad, y: y0), width: inner, theme: t, ctx: ctx) + 10
-            y += stack(cards, y) { ActivityCardRenderer.draw($0, mode: mode, breakdown: .model, origin: $1, width: inner, theme: t, ctx: ctx) } + 16
+            var y = y0 + Canvas(ctx, t, x: pad, y: y0, w: inner).summaryCard(summary) + 10
+            y += stack(cards, y) { Canvas(ctx, t, x: $1.x, y: $1.y, w: inner).activityCard($0, mode: mode, breakdown: .model) } + 16
             y += drawPastWeeks(weeks, legend: !collecting, y: y, ctx: ctx)
             return y - y0 + 2
         }

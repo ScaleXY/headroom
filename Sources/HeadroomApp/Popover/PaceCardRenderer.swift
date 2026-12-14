@@ -1,64 +1,9 @@
 import AppKit
 import HeadroomKit
 
-/// Draws one Pace card (PLAN §7, mockup "Pace, dark"). Returns the card height.
+/// The detailed 5-hour panel on its own (the welcome and the website show it).
 @MainActor
 enum PaceCardRenderer {
-    static let padX: CGFloat = 14
-
-    @discardableResult
-    static func draw(_ m: PaceCardModel, origin: CGPoint, width: CGFloat, theme: Theme, ctx: CGContext?, out: RenderOutput? = nil) -> CGFloat {
-        Canvas.card(origin, width, padX: padX, provider: m.provider, state: m.meter?.state ?? m.verdict?.state, theme: theme, ctx: ctx, out: out) { c in
-            // 1. Header: tile, name, plan pill, freshness.
-            c.y += 13
-            c.paceHeader(m)
-            // 2. Session banner (≥ 75% used), directly under the header. What's spending the 5-hour window sits with
-            // it while the session warns.
-            if let session = m.session {
-                c.sessionBanner(session)
-                c.spending(m)
-            }
-            // Fault banner replaces the callout; shown high so the reason is never missed.
-            if let fault = m.fault { c.fault(fault) }
-            // 3. The reservoir: what's left as a level, the number on it, and when it renews.
-            if let hero = m.hero {
-                let rect = CGRect(c.x, c.y + 14, c.w, Reservoir.height)
-                c.reservoir(hero, state: m.meter?.state ?? .onPace, filled: m.showsMeter, dim: m.meter?.opacity ?? 1, rect: rect)
-                c.out?.add(rect, tooltip: hero.tooltip)
-                c.y = rect.maxY
-            }
-            // 4. Every other limit, each a small reservoir of its own.
-            if !m.siblings.isEmpty {
-                let rect = CGRect(c.x, c.y + 8, c.w, Reservoir.Tile.height(count: m.siblings.count))
-                c.siblings(m.siblings, provider: m.provider, dim: m.fault == nil ? 1 : m.meter?.opacity ?? 1, rect: rect)
-                c.y = rect.maxY
-            }
-            if let note = m.gapNote {
-                c.text(note, F.sf(11.5, 450), theme.muted, x: c.x + 3, top: c.y + 7, line: 14)
-                c.y += 7 + 14
-            }
-            // 5. Keys, then one chart: the lead's glide with the lane under it on the same time axis.
-            if let glide = m.glide, m.showsGlide {
-                c.y += m.hero == nil ? 18 : m.keys.isEmpty ? 12 : 14
-                if !m.keys.isEmpty { c.keys(m.keys) }
-                c.glide(glide, lane: m.lane)
-            }
-            if let verdict = m.verdict { c.verdict(verdict) }
-            if m.session == nil { c.spending(m) }
-            // At most one callout.
-            if let callout = m.callout, m.fault == nil {
-                c.y += 10
-                c.callout(callout.text, tint: callout.kind == .limitOut ? theme.rose : theme.azure, spark: callout.kind == .earlyReset)
-            }
-            if !m.rows.isEmpty { c.detailRows(m.rows) }
-            c.y += 12
-        }
-    }
-
-    static func drawHeader(_ m: PaceCardModel, x: CGFloat, y: CGFloat, w: CGFloat, theme: Theme, ctx: CGContext, out: RenderOutput?) {
-        Canvas(ctx, theme, out, x: x, y: y, w: w).paceHeader(m)
-    }
-
     static func sessionModuleHeight(_ s: SessionModuleModel, width: CGFloat) -> CGFloat {
         let c = Canvas(nil, .dark, w: width)
         c.sessionModule(s, height: 0)
@@ -71,6 +16,56 @@ enum PaceCardRenderer {
 }
 
 extension Canvas {
+    /// One Pace card (PLAN §7, mockup "Pace, dark").
+    @discardableResult
+    func paceCard(_ m: PaceCardModel) -> CGFloat {
+        card(m.provider, state: m.meter?.state ?? m.verdict?.state) {
+            // 1. Header: tile, name, plan pill, freshness.
+            y += 13
+            paceHeader(m)
+            // 2. Session banner (≥ 75% used), directly under the header. What's spending the 5-hour window sits with
+            // it while the session warns.
+            if let session = m.session {
+                sessionBanner(session)
+                spending(m)
+            }
+            // Fault banner replaces the callout; shown high so the reason is never missed.
+            if let f = m.fault { fault(f) }
+            // 3. The reservoir: what's left as a level, the number on it, and when it renews.
+            if let hero = m.hero {
+                let rect = CGRect(x, y + 14, w, Reservoir.height)
+                reservoir(hero, state: m.meter?.state ?? .onPace, filled: m.showsMeter, dim: m.meter?.opacity ?? 1, rect: rect)
+                out?.add(rect, tooltip: hero.tooltip)
+                y = rect.maxY
+            }
+            // 4. Every other limit, each a small reservoir of its own.
+            if !m.siblings.isEmpty {
+                let rect = CGRect(x, y + 8, w, Reservoir.Tile.height(count: m.siblings.count))
+                siblings(m.siblings, provider: m.provider, dim: m.fault == nil ? 1 : m.meter?.opacity ?? 1, rect: rect)
+                y = rect.maxY
+            }
+            if let note = m.gapNote {
+                text(note, F.sf(11.5, 450), t.muted, x: x + 3, top: y + 7, line: 14)
+                y += 7 + 14
+            }
+            // 5. Keys, then one chart: the lead's glide with the lane under it on the same time axis.
+            if let g = m.glide, m.showsGlide {
+                y += m.hero == nil ? 18 : m.keys.isEmpty ? 12 : 14
+                if !m.keys.isEmpty { keys(m.keys) }
+                glide(g, lane: m.lane)
+            }
+            if let v = m.verdict { verdict(v) }
+            if m.session == nil { spending(m) }
+            // At most one callout.
+            if let c = m.callout, m.fault == nil {
+                y += 10
+                callout(c.text, tint: c.kind == .limitOut ? t.rose : t.azure, spark: c.kind == .earlyReset)
+            }
+            if !m.rows.isEmpty { detailRows(m.rows) }
+            y += 12
+        }
+    }
+
     // MARK: Header
 
     /// The provider's tile and name, 28 pt tall from `y`. Returns where the name ends.
