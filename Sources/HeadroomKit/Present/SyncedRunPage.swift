@@ -12,8 +12,12 @@ extension RunsPresenter {
         let g = groups(run, showDone: false, opened: [])
         let named = d.rows != nil
         let timed = d.rows?.contains { $0.startedAt != nil } ?? false
-        return RunPageModel(status: status, line: syncedLine(d, card: c, status: status, limit: limit), facts: syncedFacts(d, card: c), limit: limit,
-                            groups: g.groups, groupsTitle: d.left || d.yourTurn ? "What's left" : finished ? "Didn't finish" : run.hasDeclaredTasks ? (run.mirrored ? "Open steps" : "Open tasks") : "Agents",
+        let question = d.question.flatMap { $0.text.isEmpty ? nil : $0.text }
+        return RunPageModel(status: status,
+                            line: Self.line(d, receipt: c.receipt, question: question, limit: limit,
+                                            forecast: d.state == .running && !d.stale && d.lastSeen == nil, hero: c.hero, status: status),
+                            facts: Self.facts(d, receipt: c.receipt, hero: c.hero, working: d.workingSeconds ?? 0), limit: limit,
+                            groups: g.groups, groupsTitle: Self.groupsTitle(d),
                             openCount: named ? g.open + d.moreRows : 0, doneCount: g.done, moreOpen: g.more + d.moreRows,
                             lanes: !finished && d.lastSeen == nil && timed ? lanes(run) : nil, listsDone: false)
     }
@@ -30,14 +34,14 @@ extension RunsPresenter {
             let est = row.estimate ?? (row.state == .done ? 1 : 0)
             nodes.append(TaskNode(id: "\(i)", title: row.title, parent: parents.last?.id, depth: row.depth, state: row.state, waitReason: row.waitReason,
                                   stale: row.stale, progress: TaskProgress(done: row.state == .done ? 1 : 0, inFlight: 0, estimate: est),
-                                  importance: row.importance, declared: d.hasDeclaredTasks || d.mirrored, leaf: leaf, counted: !row.quiet, steps: row.steps,
+                                  importance: row.importance, declared: d.planned, leaf: leaf, counted: !row.quiet, steps: row.steps,
                                   startedAt: row.startedAt, endedAt: row.endedAt, lastActivityAt: row.lastActivityAt))
             parents.append((row.depth, "\(i)"))
         }
         let eta = (d.finishAt ?? d.etaSeconds.map { d.updatedAt.addingTimeInterval($0) }).map { $0.timeIntervalSince(now) }
         return TaskRun(id: d.id, title: d.title ?? d.id, harness: d.harness, startedAt: d.startedAt, updatedAt: d.updatedAt, state: d.state,
                        waitReason: d.waitReason, stale: d.stale, progress: d.progress, mustHaves: d.mustHaves, etaSeconds: eta, tokens: d.tokens,
-                       warning: d.warning, hasDeclaredTasks: d.hasDeclaredTasks || d.mirrored, nodes: nodes,
+                       warning: d.warning, hasDeclaredTasks: d.planned, nodes: nodes,
                        finishedEarlier: d.finishedEarlier + d.finishedRows, abandoned: d.abandoned,
                        time: TaskTimeSplit(working: d.workingSeconds ?? 0), etaHighSeconds: d.finishHigh.map { $0.timeIntervalSince(now) },
                        limitOutlook: d.limit, mirrored: d.mirrored, left: d.left)
@@ -55,41 +59,8 @@ extension RunsPresenter {
         // Without names nothing is listed: say how many are running from the counts.
         if d.rows == nil, d.state == .running, !d.stale {
             let n = d.counts.running
-            let declared = d.hasDeclaredTasks || d.mirrored
-            return RunStatusModel(key: n == 0 ? RunWords.running : declared ? "\(n) running" : "\(n) agent\(n == 1 ? "" : "s") running")
+            return RunStatusModel(key: n == 0 ? RunWords.running : d.planned ? "\(n) running" : "\(n) agent\(n == 1 ? "" : "s") running")
         }
         return self.status(run)
-    }
-
-    func syncedLine(_ d: RunDigest, card c: RunCardModel, status: RunStatusModel, limit: RunLimitModel?) -> String? {
-        if d.isSettled {
-            guard let rc = c.receipt else { return status.detail }
-            return [rc.tasks + " " + rc.tasksNote, rc.duration].joined(separator: " · ")
-        }
-        if d.needsInput, let q = d.question, !q.text.isEmpty { return "“\(q.text)”" }
-        if let limit { return "Pauses \(limit.pause) at the limit" + (limit.finish.map { " · done \($0)" } ?? "") }
-        if d.state == .running, !d.stale, d.lastSeen == nil, let h = c.hero, h.hourglass, let caption = h.sideCaption {
-            return [caption, status.detail].compactMap { $0 }.joined(separator: " · ")
-        }
-        return status.detail
-    }
-
-    func syncedFacts(_ d: RunDigest, card c: RunCardModel) -> [RunFactModel] {
-        var out: [RunFactModel] = []
-        if d.isSettled {
-            guard let rc = c.receipt else { return out }
-            out.append(RunFactModel(label: "Worked", value: rc.duration))
-            out.append(RunFactModel(label: "Tokens", value: rc.tokens))
-            if let cost = rc.cost { out.append(RunFactModel(label: "Cost", value: cost.replacingOccurrences(of: "about ", with: "~"))) }
-            return out
-        }
-        if let h = c.hero, h.hourglass, let caption = h.sideCaption, caption.hasPrefix("done ") {
-            out.append(RunFactModel(label: "Done", value: String(caption.dropFirst(5))))
-        } else if let w = d.workingSeconds, w >= 60 {
-            out.append(RunFactModel(label: "Working", value: Self.duration(w)))
-        }
-        if d.mustHaves.total > 0 { out.append(RunFactModel(label: "Must-haves", value: "\(d.mustHaves.done) of \(d.mustHaves.total)", mustHave: true)) }
-        if d.tokens > 0 { out.append(RunFactModel(label: "Tokens", value: NumberFormat.tokens(d.tokens))) }
-        return out
     }
 }

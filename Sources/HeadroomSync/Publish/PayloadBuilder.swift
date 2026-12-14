@@ -8,10 +8,11 @@ public enum PayloadBuilder {
                             email: String?) -> AccountLivePayload {
         let h = history ?? AccountHistory()
         return AccountLivePayload(
-            reading: reading, fault: fault, faultAt: fault == nil ? nil : faultAt, shownState: h.tracker?.shown, headlineID: h.headlineID,
+            reading: reading, fault: fault, faultAt: fault == nil ? nil : faultAt, shownState: h.tracker?.shown,
+            shownStates: h.modelTrackers.isEmpty ? nil : h.shownStates, headlineID: h.headlineID,
             earlyResetAt: h.earlyResetAt, sessionHitsThisWindow: h.sessionHitsThisWindow, planThisWindow: h.planThisWindow,
             windows: h.windows.values.sorted { $0.id < $1.id }.map(WindowPayload.init), session: h.session.map(WindowPayload.init),
-            isCurrent: isCurrent, email: email, shownStates: h.modelTrackers.isEmpty ? nil : h.shownStates)
+            isCurrent: isCurrent, email: email)
     }
 
     public static func archive(_ history: AccountHistory) -> AccountArchivePayload {

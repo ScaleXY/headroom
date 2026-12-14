@@ -102,16 +102,17 @@ public struct RunQuestionPayload: Codable, Sendable, Hashable {
     public static let maxOptions = 4
     public static let maxOption = 60
 
-    public init(text: String, options: [String]?, asker: String?) { self.text = text; self.options = options; self.asker = asker }
+    public var question: RunDigest.Question { RunDigest.Question(text: text, options: options ?? [], asker: asker) }
+}
 
+// Decoding sits in an extension so the memberwise initializer stays.
+extension RunQuestionPayload {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         text = String(try c.decode(String.self, forKey: .text).prefix(TaskQuestion.maxLength))
         options = c.contains(.options) ? c.lenientArray(.options) : nil
         asker = c.lenient(.asker, nil)
     }
-
-    public var question: RunDigest.Question { RunDigest.Question(text: text, options: options ?? [], asker: asker) }
 }
 
 /// What a finished run's receipt is built from. Model names and numbers only.
@@ -127,11 +128,13 @@ public struct RunReceiptPayload: Codable, Sendable, Hashable {
 
     public static let maxModels = 8
 
-    public init(seconds: Double, models: [String: Int64]?, time: TaskTimeSplit?, optionalFailed: Int?, scopeChanges: Int?, retries: Int?) {
-        self.seconds = seconds; self.models = models; self.time = time; self.optionalFailed = optionalFailed
-        self.scopeChanges = scopeChanges; self.retries = retries
+    public var receipt: RunDigest.Receipt {
+        RunDigest.Receipt(seconds: seconds, tokensByModel: models ?? [:], time: time ?? .zero, optionalFailed: max(0, optionalFailed ?? 0),
+                          scopeChanges: max(0, scopeChanges ?? 0), retries: max(0, retries ?? 0))
     }
+}
 
+extension RunReceiptPayload {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         seconds = max(0, c.lenient(.seconds, 0.0))
@@ -140,11 +143,6 @@ public struct RunReceiptPayload: Codable, Sendable, Hashable {
         optionalFailed = c.lenient(.optionalFailed, nil)
         scopeChanges = c.lenient(.scopeChanges, nil)
         retries = c.lenient(.retries, nil)
-    }
-
-    public var receipt: RunDigest.Receipt {
-        RunDigest.Receipt(seconds: seconds, tokensByModel: models ?? [:], time: time ?? .zero, optionalFailed: max(0, optionalFailed ?? 0),
-                          scopeChanges: max(0, scopeChanges ?? 0), retries: max(0, retries ?? 0))
     }
 }
 
@@ -203,16 +201,41 @@ public struct RunSummaryPayload: Codable, Sendable, Hashable {
     /// While it's the person's turn: seconds of work in the turn that ended, for the phone's alert.
     public var turn: Double?
 
-    public init(id: String, harness: String?, state: TaskRunState, waitReason: TaskWaitReason?, stale: Bool, progress: TaskProgress,
-                mustHaves: TaskMustHaves, etaSeconds: Double?, tokens: Int64, limitWarning: String?, hasDeclaredTasks: Bool, startedAt: Date,
-                updatedAt: Date, counts: RunCounts, finishedEarlier: Int?, title: String? = nil, rows: [RunRowPayload]? = nil, moreRows: Int? = nil,
-                finishedRows: Int? = nil) {
-        self.id = id; self.harness = harness; self.state = state; self.waitReason = waitReason; self.stale = stale; self.progress = progress
-        self.mustHaves = mustHaves; self.etaSeconds = etaSeconds; self.tokens = tokens; self.limitWarning = limitWarning
-        self.hasDeclaredTasks = hasDeclaredTasks; self.startedAt = startedAt; self.updatedAt = updatedAt; self.counts = counts
-        self.finishedEarlier = finishedEarlier; self.title = title; self.rows = rows; self.moreRows = moreRows; self.finishedRows = finishedRows
+    /// Whether a change from `old` (the same run) is one readers should hear about within a
+    /// minute: it finished, failed, needs input, hit a limit, went quiet, was given up on, or
+    /// names were switched. Anything else is progress.
+    func sameState(as old: RunSummaryPayload) -> Bool {
+        id == old.id && state == old.state && waitReason == old.waitReason && stale == old.stale && limitWarning == old.limitWarning
+            && (rows == nil) == (old.rows == nil) && abandoned == old.abandoned && question == old.question && left == old.left
     }
 
+    /// Needs an answer now.
+    var needsInput: Bool { state == .waiting && waitReason == .input }
+
+    /// As readers present it, from the Mac named `mac`; `lastSeen` when that Mac went quiet,
+    /// `activeAt` when its user last touched it.
+    public func digest(deviceID: String, mac: String, lastSeen: Date?, activeAt: Date? = nil) -> RunDigest {
+        var d = RunDigest(id: deviceID + ":" + id, mac: mac, harness: harness, state: state, waitReason: waitReason, stale: stale, progress: progress,
+                          mustHaves: mustHaves, etaSeconds: etaSeconds, tokens: tokens, warning: limitWarning, hasDeclaredTasks: hasDeclaredTasks,
+                          startedAt: startedAt, updatedAt: updatedAt, counts: counts, title: title, rows: rows?.map(\.row), moreRows: moreRows ?? 0,
+                          finishedRows: finishedRows ?? 0, finishedEarlier: finishedEarlier ?? 0, lastSeen: state.isTerminal || left == true || abandoned == true ? nil : lastSeen)
+        d.segments = segments?.map(\.segment) ?? []
+        d.finishAt = finishAt; d.finishLow = finishLow; d.finishHigh = finishHigh
+        d.workingSeconds = working
+        d.mirrored = mirrored ?? false
+        d.abandoned = abandoned ?? false
+        d.left = left ?? false
+        d.turnSeconds = state == .stopped && left != true ? turn : nil
+        let settled = state.isTerminal || d.abandoned || d.left
+        d.limit = settled ? nil : limit
+        d.receipt = settled ? receipt?.receipt : nil
+        d.question = needsInput ? question?.question : nil
+        d.macActiveAt = activeAt
+        return d
+    }
+}
+
+extension RunSummaryPayload {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
@@ -246,39 +269,6 @@ public struct RunSummaryPayload: Codable, Sendable, Hashable {
         question = c.lenient(.question, nil)
         left = c.lenient(.left, nil)
         turn = c.lenient(.turn, nil)
-    }
-
-    /// Whether a change from `old` (the same run) is one readers should hear about within a
-    /// minute: it finished, failed, needs input, hit a limit, went quiet, was given up on, or
-    /// names were switched. Anything else is progress.
-    func sameState(as old: RunSummaryPayload) -> Bool {
-        id == old.id && state == old.state && waitReason == old.waitReason && stale == old.stale && limitWarning == old.limitWarning
-            && (rows == nil) == (old.rows == nil) && abandoned == old.abandoned && question == old.question && left == old.left
-    }
-
-    /// Needs an answer now.
-    var needsInput: Bool { state == .waiting && waitReason == .input }
-
-    /// As readers present it, from the Mac named `mac`; `lastSeen` when that Mac went quiet,
-    /// `activeAt` when its user last touched it.
-    public func digest(deviceID: String, mac: String, lastSeen: Date?, activeAt: Date? = nil) -> RunDigest {
-        var d = RunDigest(id: deviceID + ":" + id, mac: mac, harness: harness, state: state, waitReason: waitReason, stale: stale, progress: progress,
-                          mustHaves: mustHaves, etaSeconds: etaSeconds, tokens: tokens, warning: limitWarning, hasDeclaredTasks: hasDeclaredTasks,
-                          startedAt: startedAt, updatedAt: updatedAt, counts: counts, title: title, rows: rows?.map(\.row), moreRows: moreRows ?? 0,
-                          finishedRows: finishedRows ?? 0, finishedEarlier: finishedEarlier ?? 0, lastSeen: state.isTerminal || left == true || abandoned == true ? nil : lastSeen)
-        d.segments = segments?.map(\.segment) ?? []
-        d.finishAt = finishAt; d.finishLow = finishLow; d.finishHigh = finishHigh
-        d.workingSeconds = working
-        d.mirrored = mirrored ?? false
-        d.abandoned = abandoned ?? false
-        d.left = left ?? false
-        d.turnSeconds = state == .stopped && left != true ? turn : nil
-        let settled = state.isTerminal || d.abandoned || d.left
-        d.limit = settled ? nil : limit
-        d.receipt = settled ? receipt?.receipt : nil
-        d.question = needsInput ? question?.question : nil
-        d.macActiveAt = activeAt
-        return d
     }
 }
 

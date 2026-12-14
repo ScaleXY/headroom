@@ -271,35 +271,22 @@ extension RunsPresenter {
     /// one line of counts; notes, failure reasons and evidence never sync, so rows say only their
     /// state's plain words.
     public func card(_ d: RunDigest, expanded: Bool = false, sayStart: Bool = false) -> RunCardModel {
-        let declared = d.hasDeclaredTasks || d.mirrored
+        let declared = d.planned
         let quiet = d.lastSeen != nil && !d.isSettled
         var (glyph, tone) = Self.look(asRun(d))
         if quiet { (glyph, tone) = (.stopped, .quiet) }
-        var figures: [String] = []
-        let headline: String
-        if declared {
-            // One number, the best guess of how far along it is, as the Mac shows it.
-            headline = "\(headlinePercent(d))%"
-            if d.mustHaves.total > 0 { figures.append("must-haves \(d.mustHaves.done) of \(d.mustHaves.total)") }
-            if !quiet, let eta = syncedEstimate(d) { figures.append(eta) }
-        } else {
-            let (finished, total) = (d.counts.finished, d.counts.total)
-            headline = total == 0 ? "No agents yet" : "\(finished) of \(total) agent\(total == 1 ? "" : "s") finished"
-            if d.counts.running > 0, !quiet { figures.append("\(d.counts.running) running") }
-            if d.counts.failed > 0 { figures.append("\(d.counts.failed) failed") }
-        }
-        if d.tokens > 0 { figures.append("\(NumberFormat.tokens(d.tokens)) tokens") }
         let built = rows(d, expanded: expanded)
-        var card = RunCardModel(id: d.id, title: displayTitle(d, sayStart: sayStart), subtitle: subtitle(d), stateText: stateText(d), glyph: glyph,
+        var card = RunCardModel(id: d.id, title: displayTitle(d, sayStart: sayStart), subtitle: subtitle(d, place: [d.mac]), stateText: stateText(d), glyph: glyph,
                             tone: tone, live: !d.isSettled, declared: declared, needsInput: d.needsInput,
-                            provider: TaskLimits.provider(named: d.harness), bar: declared ? d.progress : nil, headline: headline,
-                            estimate: nil, figures: figures, warning: quiet ? nil : d.warning, rows: built.rows,
-                            expandable: built.expandable, expanded: expanded && built.expandable,
-                            segments: syncedSegments(d), counts: syncedCounts(d, quiet: quiet), elapsed: syncedElapsed(d, quiet: quiet),
+                            provider: TaskLimits.provider(named: d.harness), bar: declared ? d.progress : nil,
+                            // One number, the best guess of how far along it is, as the Mac shows it.
+                            headline: declared ? "\(headlinePercent(d))%" : Self.agentsHeadline(d.counts.finished, d.counts.total),
+                            warning: quiet ? nil : d.warning, rows: built.rows, expandable: built.expandable, expanded: expanded && built.expandable,
+                            segments: syncedSegments(d), counts: syncedCounts(d, quiet: quiet),
                             question: syncedQuestion(d), timeline: quiet ? nil : syncedTimeline(d), receipt: syncedReceipt(d))
         card.hero = syncedHero(d, quiet: quiet)
-        card.verdict = syncedVerdict(d, quiet: quiet, timeline: card.timeline != nil)
-        card.rowsTitle = !declared ? "Agents" : d.mirrored ? "Steps" : "Tasks"
+        card.verdict = syncedVerdict(d, timeline: card.timeline != nil)
+        card.rowsTitle = Self.rowsTitle(d)
         card.page = syncedPage(d, card: card)
         card.phase = Self.phase(d)
         card.worked = Self.worked(d)
@@ -309,13 +296,6 @@ extension RunsPresenter {
         card.line = syncedRow(d, card: card)
         card.lead = syncedLead(d, card: card)
         return card
-    }
-
-    /// Who moves next, from what the Mac synced. A run whose Mac went quiet stays with the agent.
-    public static func phase(_ d: RunDigest) -> RunPhase {
-        if d.isSettled { return .settled }
-        if d.needsInput { return .asks }
-        return d.yourTurn ? .yourTurn : .working
     }
 
     /// Seconds worked: the Mac's figure, else the receipt's split, else the time open.
@@ -333,7 +313,7 @@ extension RunsPresenter {
         case .yourTurn:
             let detail = [open > 0 ? "\(open) open" : nil, d.mustHaves.total > 0 && d.mustHaves.done == d.mustHaves.total ? RunWords.mustHavesDone : nil]
                 .compactMap { $0 }.joined(separator: " · ")
-            return RunLineModel(key: RunWords.yourTurn(since: TimeFormat.compact(now.timeIntervalSince(d.updatedAt))), detail: detail.isEmpty ? nil : detail,
+            return RunLineModel(key: RunWords.yourTurn(since: since(d.updatedAt)), detail: detail.isEmpty ? nil : detail,
                                 figure: figure(c), time: Self.worked(d) >= 60 ? Self.duration(Self.worked(d)) : nil)
         case .working:
             let status = c.page?.status
@@ -342,11 +322,11 @@ extension RunsPresenter {
         case .settled:
             var parts: [String] = []
             if d.left || d.abandoned { if open > 0 { parts.append("\(open) open") } }
-            else if d.counts.total > 0 { parts.append("\(d.counts.total) \(!(d.hasDeclaredTasks || d.mirrored) ? "agents" : d.mirrored ? "steps" : "tasks")") }
+            else if d.counts.total > 0 { parts.append("\(d.counts.total) \(!d.planned ? "agents" : d.mirrored ? "steps" : "tasks")") }
             if Self.worked(d) >= 60 { parts.append(RunWords.working(Self.duration(Self.worked(d)))) }
             return RunLineModel(key: c.stateText, keyTone: settledTone(c), detail: parts.isEmpty ? nil : parts.joined(separator: " · "),
                                 figure: d.cost.map { NumberFormat.dollars($0, style: .precise) },
-                                time: TimeFormat.clock(d.updatedAt, calendar: calendar, locale: locale))
+                                time: clock(d.updatedAt))
         }
     }
 
@@ -355,7 +335,7 @@ extension RunsPresenter {
         case .settled: return nil
         case .asks: return RunLeadModel(badge: "Asks you", tone: .alert)
         case .yourTurn:
-            var since = TimeFormat.compact(now.timeIntervalSince(d.updatedAt)) + " ago"
+            var since = since(d.updatedAt) + " ago"
             if let t = d.turnSeconds, t >= 60 { since += " · worked \(Self.duration(t)) this turn" }
             let open = (d.rows ?? []).filter { !$0.state.isTerminal }
             let rows = open.prefix(3).enumerated().map { i, row -> RunRowModel in
@@ -376,8 +356,7 @@ extension RunsPresenter {
     /// The hero as the Mac's card has it: the percent (or agents finished) and the time left as
     /// a clock, else the time spent.
     func syncedHero(_ d: RunDigest, quiet: Bool) -> RunHeroModel {
-        let declared = d.hasDeclaredTasks || d.mirrored
-        func clock(_ date: Date) -> String { TimeFormat.clock(date, calendar: calendar, locale: locale) }
+        let declared = d.planned
         var side: String?, caption: String?, hourglass = false
         if d.isSettled || d.yourTurn {
             let w = Self.worked(d)
@@ -390,36 +369,30 @@ extension RunsPresenter {
         } else if let w = d.workingSeconds, w >= 60, !quiet {
             side = Self.duration(w); caption = "working"
         }
-        if declared {
-            let pct = headlinePercent(d)
-            return RunHeroModel(number: "\(pct)", unit: "%", label: syncedCounts(d, quiet: quiet) ?? "done", side: side, sideCaption: caption,
-                                hourglass: hourglass, fraction: Double(pct) / 100)
-        }
-        let (finished, total) = (d.counts.finished, d.counts.total)
-        let label = total == 0 ? "no agents yet" : "agent\(total == 1 ? "" : "s") finished" + (d.counts.running > 0 && !quiet && !d.state.isTerminal ? " · \(d.counts.running) running" : "")
-        return RunHeroModel(number: "\(finished)", unit: "/\(total)", label: label, side: side, sideCaption: caption, hourglass: hourglass,
-                            fraction: total > 0 ? Double(finished) / Double(total) : 0)
+        var h = Self.hero(percent: declared ? headlinePercent(d) : nil, counts: syncedCounts(d, quiet: quiet),
+                          agents: (d.counts.finished, d.counts.total), running: quiet || d.state.isTerminal ? 0 : d.counts.running)
+        (h.side, h.sideCaption, h.hourglass) = (side, caption, hourglass)
+        return h
     }
 
     /// The sentence under the badge, from what the Mac shared: what's running when names are on.
-    func syncedVerdict(_ d: RunDigest, quiet: Bool, timeline: Bool) -> RunVerdictModel {
-        let figure = d.tokens > 0 ? "\(NumberFormat.tokens(d.tokens)) tokens" : nil
+    func syncedVerdict(_ d: RunDigest, timeline: Bool) -> RunVerdictModel {
         let noun = d.mirrored ? "steps" : "tasks"
         let open = d.counts.total - d.counts.finished
         var primary: String?
         if d.abandoned {
-            primary = open > 0 ? "Closed with \(open) \(open == 1 ? "task" : "tasks") open." : "Closed."
+            primary = open > 0 ? "Closed with \(RunWords.tasks(open)) open." : "Closed."
         } else if let seen = d.lastSeen, !d.isSettled {
             primary = "\(d.mac) stopped syncing \(TimeFormat.freshness(since: seen, now: now)) ago, so this may be out of date."
         } else {
             switch d.state {
-            case .running where d.stale: primary = "No activity for \(TimeFormat.compact(now.timeIntervalSince(d.updatedAt)))."
+            case .running where d.stale: primary = "No activity for \(since(d.updatedAt))."
             case .running:
                 let running = (d.rows ?? []).filter { $0.state == .running }
                 if let first = running.first {
                     primary = "Working on \(first.title)" + (running.count > 1 ? " and \(running.count - 1) more." : ".")
                 } else if d.counts.running > 0 {
-                    primary = "\(d.counts.running) \(d.counts.running == 1 ? "task" : "tasks") running."
+                    primary = RunWords.tasks(d.counts.running) + " running."
                 }
             case .waiting:
                 switch d.waitReason ?? .dependency {
@@ -427,14 +400,14 @@ extension RunsPresenter {
                 case .limit: primary = timeline ? nil : d.warning
                 case .dependency, .you: primary = RunWords.waitingOnTask + "."
                 }
-            case .stopped where d.left: primary = "\(open) \(open == 1 ? "task" : "tasks") left open when the session ended. Resume it on \(d.mac)."
-            case .stopped: primary = "The agent ended its turn with \(open) \(open == 1 ? "task" : "tasks") open. Reply on \(d.mac) to go on."
+            case .stopped where d.left: primary = "\(RunWords.tasks(open)) left open when the session ended. Resume it on \(d.mac)."
+            case .stopped: primary = "The agent ended its turn with \(RunWords.tasks(open)) open. Reply on \(d.mac) to go on."
             case .done:
                 let opt = d.receipt?.optionalFailed ?? 0
                 primary = opt > 0 ? "Everything that counts is done; \(opt) optional \(opt == 1 ? "task" : "tasks") failed."
-                    : (d.hasDeclaredTasks || d.mirrored) ? (d.counts.total == 1 ? "Done." : "All \(d.counts.total) \(noun) done.") : "Every agent finished."
+                    : d.planned ? (d.counts.total == 1 ? "Done." : "All \(d.counts.total) \(noun) done.") : "Every agent finished."
             case .partial, .failed:
-                primary = d.counts.failed > 0 ? "\(d.counts.failed) \(d.counts.failed == 1 ? "task" : "tasks") failed." : RunWords.partial + "."
+                primary = d.counts.failed > 0 ? RunWords.tasks(d.counts.failed) + " failed." : RunWords.partial + "."
             }
         }
         var secondary: [String] = []
@@ -443,24 +416,7 @@ extension RunsPresenter {
             if d.mustHaves.total > 0 { secondary.append("must-haves \(d.mustHaves.done) of \(d.mustHaves.total)") }
         }
         let s = secondary.joined(separator: " · ")
-        return RunVerdictModel(figure: figure, primary: primary, secondary: s.isEmpty ? nil : s.prefix(1).uppercased() + s.dropFirst())
-    }
-
-    public func displayTitle(_ d: RunDigest, sayStart: Bool = false) -> String {
-        let base = baseTitle(d)
-        return sayStart ? base + " · " + TimeFormat.shortDayTime(d.startedAt, now: now, calendar: calendar, locale: locale) : base
-    }
-
-    func baseTitle(_ d: RunDigest) -> String { d.title ?? Self.untitled(d.harness) }
-
-    /// The Mac, what ran it (unless the title already says), and how long ago it moved.
-    func subtitle(_ d: RunDigest) -> String {
-        var parts = [d.mac]
-        if let h = Self.harnessName(d.harness), baseTitle(d) != Self.untitled(d.harness) { parts.append(h) }
-        let age = TimeFormat.freshness(since: d.updatedAt, now: now)
-        let ago = age == "now" ? "just now" : "\(age) ago"
-        parts.append(d.left ? "settled \(ago)" : d.isSettled ? "finished \(ago)" : "updated \(ago)")
-        return parts.joined(separator: " · ")
+        return RunVerdictModel(primary: primary, secondary: s.isEmpty ? nil : s.prefix(1).uppercased() + s.dropFirst())
     }
 
     /// The Mac's state words; "Mac last seen 2h ago" once its Mac went quiet mid-run.
@@ -531,32 +487,11 @@ extension RunsPresenter {
 
     /// "5 of 11 tasks · 3 running" beside the percent (steps for a plan read off the harness).
     func syncedCounts(_ d: RunDigest, quiet: Bool) -> String? {
-        guard d.hasDeclaredTasks || d.mirrored, d.counts.total > 0 else { return nil }
+        guard d.planned, d.counts.total > 0 else { return nil }
         let noun = d.mirrored ? (d.counts.total == 1 ? "step" : "steps") : (d.counts.total == 1 ? "task" : "tasks")
         var s = "\(d.counts.done) of \(d.counts.total) \(noun)"
         if !quiet, !d.state.isTerminal, d.counts.running > 0 { s += " · \(d.counts.running) running" }
         return s
-    }
-
-    /// "1h 12m working", live or settled, as the Mac's card has it.
-    func syncedElapsed(_ d: RunDigest, quiet: Bool) -> String? {
-        if d.isSettled { return Self.worked(d) >= 60 ? RunWords.working(Self.duration(Self.worked(d))) : nil }
-        guard !quiet, let w = d.workingSeconds, w >= 60 else { return nil }
-        return "\(Self.duration(w)) working"
-    }
-
-    /// Time left, from the absolute finish the Mac synced: "20–35m left" while the range is wide,
-    /// "about 26m left" otherwise. Older Macs send seconds from the last event.
-    func syncedEstimate(_ d: RunDigest) -> String? {
-        guard !d.state.isTerminal else { return nil }
-        if let lo = d.finishLow, let hi = d.finishHigh, hi > now {
-            let a = TimeFormat.compact(lo.timeIntervalSince(now)), b = TimeFormat.compact(hi.timeIntervalSince(now))
-            if a == b { return "about \(a) left" }
-            if a.hasSuffix("m"), b.hasSuffix("m"), a != "<1m" { return "\(a.dropLast())–\(b) left" }
-            return "\(a)–\(b) left"
-        }
-        if let f = d.finishAt { return f > now ? "about \(TimeFormat.compact(f.timeIntervalSince(now))) left" : nil }
-        return d.etaSeconds.map { "about \(TimeFormat.compact($0)) left" }
     }
 
     /// The question, while the run needs you: its wording when the Mac shares it, else where to answer.
@@ -571,24 +506,14 @@ extension RunsPresenter {
         guard !d.state.isTerminal, let l = d.limit, let pauseAt = l.pauseAt, let resumeAt = l.resumeAt, resumeAt > now else { return nil }
         let pause = max(pauseAt, now), resume = max(resumeAt, pause)
         let finish = l.finishAt ?? d.finishAt
-        let end = max(finish ?? resume.addingTimeInterval(max(600, resume.timeIntervalSince(now) * 0.25)), resume)
-        let span = end.timeIntervalSince(now)
-        guard span > 0 else { return nil }
-        func at(_ t: Date) -> Double { min(max(t.timeIntervalSince(now) / span, 0), 1) }
-        func clock(_ t: Date) -> String { TimeFormat.shortClock(t, calendar: calendar, locale: locale) }
-        var spans = [RunTimelineModel.Span(kind: .working, start: 0, end: at(pause)), RunTimelineModel.Span(kind: .paused, start: at(pause), end: at(resume))]
-        if end > resume { spans.append(RunTimelineModel.Span(kind: .working, start: at(resume), end: 1)) }
-        var ticks = [RunTimelineModel.Tick(label: "now", time: clock(now), at: 0)]
-        // Already paused: the window ran out before now, so there's no tick for it.
-        if pauseAt > now { ticks.append(RunTimelineModel.Tick(label: "window empty", time: clock(pause), at: at(pause))) }
-        ticks.append(RunTimelineModel.Tick(label: "resets", time: clock(resume), at: at(resume)))
-        if let finish { ticks.append(RunTimelineModel.Tick(label: "done", time: "~" + clock(finish), at: at(end), strong: true)) }
         var note: [String] = []
         if let share = l.share, share > 0 { note.append("Using \(Int((share * 100).rounded()))% of what \(l.provider.displayName) is spending now") }
         if let need = l.tokensNeeded, let room = l.roomTokens {
             note.append("needs about \(NumberFormat.tokens(need)) more tokens, the window has room for \(NumberFormat.tokens(room))")
         }
-        return RunTimelineModel(spans: spans.filter { $0.end > $0.start }, ticks: ticks, note: note.isEmpty ? nil : note.joined(separator: " · "))
+        // Already paused: the window ran out before now, so there's no time to give for it.
+        return RunTimelineModel(pause: pauseAt > now ? shortClock(pause) : nil, resume: shortClock(resume), finish: finish.map { "~" + shortClock($0) },
+                                note: note.isEmpty ? nil : note.joined(separator: " · "))
     }
 
     /// How long, how much, how it went and where the time went, once a run is finished.
@@ -604,12 +529,10 @@ extension RunsPresenter {
         var foot: [String] = []
         if r.scopeChanges > 0 { foot.append("Plan changed \(r.scopeChanges) time\(r.scopeChanges == 1 ? "" : "s") after it started") }
         if r.retries > 0 { foot.append("\(r.retries) retr\(r.retries == 1 ? "y" : "ies")") }
-        var rc = RunReceiptModel(duration: Self.duration(Self.worked(d)), tokens: NumberFormat.tokens(d.tokens),
-                                 cost: d.cost.map { "about " + NumberFormat.dollars($0) },
-                                 tasks: "\(d.hasDeclaredTasks ? c.done : c.finished) of \(total)", tasksNote: note.joined(separator: " · "),
-                                 time: r.time, footnote: foot.isEmpty ? nil : foot.joined(separator: " · "))
-        rc.open = Self.duration(r.seconds)
-        return rc
+        return RunReceiptModel(duration: Self.duration(Self.worked(d)), open: Self.duration(r.seconds), tokens: NumberFormat.tokens(d.tokens),
+                               cost: d.cost.map { "about " + NumberFormat.dollars($0) },
+                               tasks: "\(d.hasDeclaredTasks ? c.done : c.finished) of \(total)", tasksNote: note.joined(separator: " · "),
+                               time: r.time, footnote: foot.isEmpty ? nil : foot.joined(separator: " · "))
     }
 
     /// The headline percent, as the Mac's card has it: the best guess of how far along the run is
@@ -622,7 +545,7 @@ extension RunsPresenter {
     /// "42%" for a declared run, "7/9" agents otherwise: the compact figure for the watch and
     /// the Live Activity.
     public func shortFigure(_ d: RunDigest) -> String {
-        d.hasDeclaredTasks || d.mirrored ? "\(headlinePercent(d))%" : "\(d.counts.finished)/\(d.counts.total)"
+        d.planned ? "\(headlinePercent(d))%" : "\(d.counts.finished)/\(d.counts.total)"
     }
 
     /// The line under a compact title: the Mac it runs on.

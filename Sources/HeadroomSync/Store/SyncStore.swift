@@ -49,90 +49,74 @@ public actor SyncStore: ModelActor, SyncReading {
     /// A payload as decoded, with the bytes it came from: a record whose bytes haven't changed
     /// since the last read skips the decompress and JSON decode (about 20 ms for an account's
     /// activity, and nearly all of 35 days of it is unchanged between reloads).
-    private struct Decoded<P> {
+    private struct Decoded {
         let data: Data
-        let value: P
+        let value: Any
     }
 
-    private var deviceCache: [PersistentIdentifier: Decoded<DevicePayload>] = [:]
-    private var liveCache: [PersistentIdentifier: Decoded<AccountLivePayload>] = [:]
-    private var archiveCache: [PersistentIdentifier: Decoded<AccountArchivePayload>] = [:]
-    private var activityCache: [PersistentIdentifier: Decoded<ActivityDayPayload>] = [:]
+    /// Decoded payloads by record type, then by record.
+    private var caches: [ObjectIdentifier: [PersistentIdentifier: Decoded]] = [:]
     /// How many payloads `records()` has really decoded (the rest came from the caches). For tests.
     private(set) var decodeCount = 0
 
     public func records() throws -> SyncRecords {
         var out = SyncRecords()
-        var seen = Set<PersistentIdentifier>()
-        for r in try modelContext.fetch(FetchDescriptor<DeviceRecord>()) {
-            seen.insert(r.persistentModelID)
-            guard let p = decode(r.payload, version: r.payloadVersion, id: r.persistentModelID, cache: &deviceCache, into: &out) else { continue }
-            out.devices.append(DeviceEnvelope(deviceID: r.deviceID, updatedAt: r.updatedAt, lastSeenAt: r.lastSeenAt, payload: p))
+        for (r, p) in try load(FetchDescriptor<DeviceRecord>(), DevicePayload.self, into: &out) { out.devices.append(envelope(r, p)) }
+        for (r, p) in try load(FetchDescriptor<AccountLiveRecord>(), AccountLivePayload.self, into: &out) { out.live.append(envelope(r, p)) }
+        for (r, p) in try load(FetchDescriptor<AccountArchiveRecord>(), AccountArchivePayload.self, into: &out) {
+            out.archives.append(envelope(r, p))
         }
-        deviceCache = deviceCache.filter { seen.contains($0.key) }
-        seen.removeAll()
-        for r in try modelContext.fetch(FetchDescriptor<AccountLiveRecord>()) {
-            seen.insert(r.persistentModelID)
-            guard let p = decode(r.payload, version: r.payloadVersion, id: r.persistentModelID, cache: &liveCache, into: &out) else { continue }
-            out.live.append(Envelope(deviceID: r.deviceID, provider: Provider(rawValue: r.provider), accountKey: r.accountKey,
-                                     updatedAt: r.updatedAt, payload: p))
+        for (r, p) in try load(FetchDescriptor<ActivityDayRecord>(), ActivityDayPayload.self, into: &out) {
+            out.activity.append(envelope(r, p, day: r.day))
         }
-        liveCache = liveCache.filter { seen.contains($0.key) }
-        seen.removeAll()
-        for r in try modelContext.fetch(FetchDescriptor<AccountArchiveRecord>()) {
-            seen.insert(r.persistentModelID)
-            guard let p = decode(r.payload, version: r.payloadVersion, id: r.persistentModelID, cache: &archiveCache, into: &out) else { continue }
-            out.archives.append(Envelope(deviceID: r.deviceID, provider: Provider(rawValue: r.provider), accountKey: r.accountKey,
-                                         updatedAt: r.updatedAt, payload: p))
-        }
-        archiveCache = archiveCache.filter { seen.contains($0.key) }
-        seen.removeAll()
-        for r in try modelContext.fetch(FetchDescriptor<ActivityDayRecord>()) {
-            seen.insert(r.persistentModelID)
-            guard let p = decode(r.payload, version: r.payloadVersion, id: r.persistentModelID, cache: &activityCache, into: &out) else { continue }
-            out.activity.append(Envelope(deviceID: r.deviceID, provider: Provider(rawValue: r.provider), accountKey: r.accountKey,
-                                         day: r.day, updatedAt: r.updatedAt, payload: p))
-        }
-        activityCache = activityCache.filter { seen.contains($0.key) }
         return out
     }
 
-    /// The version check comes first, so the too-new and unreadable counts don't depend on the cache.
-    private func decode<P: Decodable>(_ data: Data?, version: Int, id: PersistentIdentifier,
-                                      cache: inout [PersistentIdentifier: Decoded<P>], into out: inout SyncRecords) -> P? {
-        guard version <= PayloadVersion.current else { out.tooNew += 1; out.unreadable += 1; return nil }
-        guard let data else { out.unreadable += 1; return nil }
-        if let hit = cache[id], hit.data == data { return hit.value }
-        decodeCount += 1
-        guard let p = try? PayloadCodec.decode(P.self, from: data) else { out.unreadable += 1; cache[id] = nil; return nil }
-        cache[id] = Decoded(data: data, value: p)
-        return p
+    /// The records `descriptor` fetches with their payloads, decoded or from the cache; the cache
+    /// then forgets every record of the type that wasn't fetched. Payloads that are too new or
+    /// don't read are counted into `out` and left out. The version check comes first, so those
+    /// counts don't depend on the cache.
+    private func load<R: PayloadRecord, P: Decodable>(_ descriptor: FetchDescriptor<R>, _: P.Type, into out: inout SyncRecords) throws -> [(R, P)] {
+        var cache = caches[ObjectIdentifier(R.self)] ?? [:]
+        var seen = Set<PersistentIdentifier>()
+        var loaded: [(R, P)] = []
+        for r in try modelContext.fetch(descriptor) {
+            let id = r.persistentModelID
+            seen.insert(id)
+            guard r.payloadVersion <= PayloadVersion.current else { out.tooNew += 1; out.unreadable += 1; continue }
+            guard let data = r.payload else { out.unreadable += 1; continue }
+            if let hit = cache[id], hit.data == data, let p = hit.value as? P { loaded.append((r, p)); continue }
+            decodeCount += 1
+            guard let p = try? PayloadCodec.decode(P.self, from: data) else { out.unreadable += 1; cache[id] = nil; continue }
+            cache[id] = Decoded(data: data, value: p)
+            loaded.append((r, p))
+        }
+        caches[ObjectIdentifier(R.self)] = cache.filter { seen.contains($0.key) }
+        return loaded
+    }
+
+    private func envelope(_ r: DeviceRecord, _ p: DevicePayload) -> DeviceEnvelope {
+        DeviceEnvelope(deviceID: r.deviceID, updatedAt: r.updatedAt, lastSeenAt: r.lastSeenAt, payload: p)
+    }
+
+    private func envelope<R: AccountRecord, P>(_ r: R, _ p: P, day: Int? = nil) -> Envelope<P> {
+        Envelope(deviceID: r.deviceID, provider: Provider(rawValue: r.provider), accountKey: r.accountKey, day: day, updatedAt: r.updatedAt,
+                 payload: p)
     }
 
     /// Other Macs' names, runs and activity from `day` on. Local days are read to identify mirrors.
     /// Copies are collapsed in memory so this read leaves every stored record intact.
     public func otherMacs(than deviceID: String, activitySince day: Int) throws -> OtherMacs {
+        // Only a Mac reads this way, and after its first look it reads nothing else: what that
+        // look decoded needn't stay in memory (`load` forgets what these two fetches leave out).
         var scratch = SyncRecords()
         var newest: [String: DeviceEnvelope] = [:]
-        var seen = Set<PersistentIdentifier>()
-        for r in try modelContext.fetch(FetchDescriptor<DeviceRecord>(predicate: #Predicate { $0.deviceID != deviceID })) {
-            seen.insert(r.persistentModelID)
-            guard let p = decode(r.payload, version: r.payloadVersion, id: r.persistentModelID, cache: &deviceCache, into: &scratch) else { continue }
+        for (r, p) in try load(FetchDescriptor<DeviceRecord>(predicate: #Predicate { $0.deviceID != deviceID }), DevicePayload.self, into: &scratch) {
             if let kept = newest[r.deviceID], (kept.updatedAt, kept.lastSeenAt) >= (r.updatedAt, r.lastSeenAt) { continue }
-            newest[r.deviceID] = DeviceEnvelope(deviceID: r.deviceID, updatedAt: r.updatedAt, lastSeenAt: r.lastSeenAt, payload: p)
+            newest[r.deviceID] = envelope(r, p)
         }
-        // Only a Mac reads this way, and after its first look it reads nothing else: what that
-        // look decoded needn't stay in memory.
-        deviceCache = deviceCache.filter { seen.contains($0.key) }
-        seen.removeAll()
-        var activity: [Envelope<ActivityDayPayload>] = []
-        for r in try modelContext.fetch(FetchDescriptor<ActivityDayRecord>(predicate: #Predicate { $0.day >= day })) {
-            seen.insert(r.persistentModelID)
-            guard let p = decode(r.payload, version: r.payloadVersion, id: r.persistentModelID, cache: &activityCache, into: &scratch) else { continue }
-            activity.append(Envelope(deviceID: r.deviceID, provider: Provider(rawValue: r.provider), accountKey: r.accountKey,
-                                     day: r.day, updatedAt: r.updatedAt, payload: p))
-        }
-        activityCache = activityCache.filter { seen.contains($0.key) }
+        let activity = try load(FetchDescriptor<ActivityDayRecord>(predicate: #Predicate { $0.day >= day }), ActivityDayPayload.self, into: &scratch)
+            .map { envelope($0, $1, day: $0.day) }
         let days = AccountReader.collapse(activity).sorted { $0.key < $1.key }
         let byAccount = Dictionary(grouping: days) { "\($0.provider?.rawValue ?? ""):\($0.accountKey)" }
         let distinct = byAccount.values.flatMap { AccountReader.distinctActivityDays($0, preferring: deviceID) }
@@ -146,14 +130,19 @@ public actor SyncStore: ModelActor, SyncReading {
 
     // MARK: Writing (Macs only, and only their own records)
 
-    public func upsertDevice(_ deviceID: String, payload: DevicePayload, lastSeenAt: Date, now: Date = Date()) throws {
+    /// Puts `payload` in the newest of `found` (the other copies go), or in a record `make`s, stamped `now`.
+    private func write<R: PayloadRecord>(_ found: [R], _ payload: some Encodable, now: Date, make: () -> R) throws -> R {
         let data = try PayloadCodec.encode(payload)
-        let found = try modelContext.fetch(FetchDescriptor<DeviceRecord>(predicate: #Predicate { $0.deviceID == deviceID }))
-        let record = keepNewest(found) ?? { let r = DeviceRecord(deviceID: deviceID); modelContext.insert(r); return r }()
+        let record = keepNewest(found) ?? { let r = make(); modelContext.insert(r); return r }()
         record.payload = data
         record.payloadVersion = PayloadVersion.current
-        record.lastSeenAt = lastSeenAt
         record.updatedAt = now
+        return record
+    }
+
+    public func upsertDevice(_ deviceID: String, payload: DevicePayload, lastSeenAt: Date, now: Date = Date()) throws {
+        let found = FetchDescriptor<DeviceRecord>(predicate: #Predicate { $0.deviceID == deviceID })
+        try write(modelContext.fetch(found), payload, now: now) { DeviceRecord(deviceID: deviceID) }.lastSeenAt = lastSeenAt
         try modelContext.save()
     }
 
@@ -166,51 +155,35 @@ public actor SyncStore: ModelActor, SyncReading {
     }
 
     public func upsertLive(deviceID: String, provider: Provider, accountKey: String, payload: AccountLivePayload, now: Date = Date()) throws {
-        let data = try PayloadCodec.encode(payload)
         let p = provider.rawValue
-        let found = try modelContext.fetch(FetchDescriptor<AccountLiveRecord>(
-            predicate: #Predicate { $0.deviceID == deviceID && $0.provider == p && $0.accountKey == accountKey }))
-        let record = keepNewest(found) ?? {
-            let r = AccountLiveRecord(deviceID: deviceID, provider: p, accountKey: accountKey); modelContext.insert(r); return r
-        }()
-        record.payload = data
-        record.payloadVersion = PayloadVersion.current
-        record.readingAt = payload.reading?.fetchedAt
-        record.updatedAt = now
+        let found = FetchDescriptor<AccountLiveRecord>(
+            predicate: #Predicate { $0.deviceID == deviceID && $0.provider == p && $0.accountKey == accountKey })
+        try write(modelContext.fetch(found), payload, now: now) { AccountLiveRecord(deviceID: deviceID, provider: p, accountKey: accountKey) }
+            .readingAt = payload.reading?.fetchedAt
         try modelContext.save()
     }
 
     public func upsertArchive(deviceID: String, provider: Provider, accountKey: String, payload: AccountArchivePayload, now: Date = Date()) throws {
-        let data = try PayloadCodec.encode(payload)
         let p = provider.rawValue
-        let found = try modelContext.fetch(FetchDescriptor<AccountArchiveRecord>(
-            predicate: #Predicate { $0.deviceID == deviceID && $0.provider == p && $0.accountKey == accountKey }))
-        let record = keepNewest(found) ?? {
-            let r = AccountArchiveRecord(deviceID: deviceID, provider: p, accountKey: accountKey); modelContext.insert(r); return r
-        }()
-        record.payload = data
-        record.payloadVersion = PayloadVersion.current
-        record.updatedAt = now
+        let found = FetchDescriptor<AccountArchiveRecord>(
+            predicate: #Predicate { $0.deviceID == deviceID && $0.provider == p && $0.accountKey == accountKey })
+        _ = try write(modelContext.fetch(found), payload, now: now) { AccountArchiveRecord(deviceID: deviceID, provider: p, accountKey: accountKey) }
         try modelContext.save()
     }
 
     public func upsertActivity(deviceID: String, provider: Provider, accountKey: String, payload: ActivityDayPayload, now: Date = Date()) throws {
-        let data = try PayloadCodec.encode(payload)
         let p = provider.rawValue, day = payload.day
-        let found = try modelContext.fetch(FetchDescriptor<ActivityDayRecord>(
-            predicate: #Predicate { $0.deviceID == deviceID && $0.provider == p && $0.accountKey == accountKey && $0.day == day }))
-        let record = keepNewest(found) ?? {
-            let r = ActivityDayRecord(deviceID: deviceID, provider: p, accountKey: accountKey, day: day); modelContext.insert(r); return r
-        }()
-        record.payload = data
-        record.payloadVersion = PayloadVersion.current
-        record.updatedAt = now
+        let found = FetchDescriptor<ActivityDayRecord>(
+            predicate: #Predicate { $0.deviceID == deviceID && $0.provider == p && $0.accountKey == accountKey && $0.day == day })
+        _ = try write(modelContext.fetch(found), payload, now: now) {
+            ActivityDayRecord(deviceID: deviceID, provider: p, accountKey: accountKey, day: day)
+        }
         try modelContext.save()
     }
 
     /// The newest of several copies of one natural key, deleting the rest. Copies only appear when a
     /// reinstalled Mac wrote before its first import finished; they're all this Mac's own.
-    private func keepNewest<R: PersistentModel>(_ found: [R]) -> R? where R: Timestamped {
+    private func keepNewest<R: PayloadRecord>(_ found: [R]) -> R? {
         guard let newest = found.max(by: { $0.updatedAt < $1.updatedAt }) else { return nil }
         for r in found where r.persistentModelID != newest.persistentModelID { modelContext.delete(r) }
         return newest
@@ -218,7 +191,7 @@ public actor SyncStore: ModelActor, SyncReading {
 
     /// Removes duplicate copies of this Mac's records (run after each import).
     public func dedupe(deviceID: String) throws {
-        func sweep<R: PersistentModel & Timestamped>(_ records: [R], key: (R) -> String) {
+        func sweep<R: PayloadRecord>(_ records: [R], key: (R) -> String) {
             var newest: [String: R] = [:]
             for r in records {
                 let k = key(r)
@@ -278,25 +251,28 @@ public actor SyncStore: ModelActor, SyncReading {
 
     /// Inserts decoded records as they are (fixtures and tests).
     public func insert(_ records: SyncRecords) throws {
+        func add<R: PayloadRecord>(_ r: R, _ payload: some Encodable, _ updatedAt: Date) throws {
+            r.payload = try PayloadCodec.encode(payload)
+            r.updatedAt = updatedAt
+            modelContext.insert(r)
+        }
         for d in records.devices {
             let r = DeviceRecord(deviceID: d.deviceID)
-            r.payload = try PayloadCodec.encode(d.payload); r.updatedAt = d.updatedAt; r.lastSeenAt = d.lastSeenAt
-            modelContext.insert(r)
+            r.lastSeenAt = d.lastSeenAt
+            try add(r, d.payload, d.updatedAt)
         }
         for e in records.live {
             let r = AccountLiveRecord(deviceID: e.deviceID, provider: e.provider?.rawValue ?? "", accountKey: e.accountKey)
-            r.payload = try PayloadCodec.encode(e.payload); r.updatedAt = e.updatedAt; r.readingAt = e.payload.reading?.fetchedAt
-            modelContext.insert(r)
+            r.readingAt = e.payload.reading?.fetchedAt
+            try add(r, e.payload, e.updatedAt)
         }
         for e in records.archives {
-            let r = AccountArchiveRecord(deviceID: e.deviceID, provider: e.provider?.rawValue ?? "", accountKey: e.accountKey)
-            r.payload = try PayloadCodec.encode(e.payload); r.updatedAt = e.updatedAt
-            modelContext.insert(r)
+            try add(AccountArchiveRecord(deviceID: e.deviceID, provider: e.provider?.rawValue ?? "", accountKey: e.accountKey), e.payload,
+                    e.updatedAt)
         }
         for e in records.activity {
-            let r = ActivityDayRecord(deviceID: e.deviceID, provider: e.provider?.rawValue ?? "", accountKey: e.accountKey, day: e.payload.day)
-            r.payload = try PayloadCodec.encode(e.payload); r.updatedAt = e.updatedAt
-            modelContext.insert(r)
+            try add(ActivityDayRecord(deviceID: e.deviceID, provider: e.provider?.rawValue ?? "", accountKey: e.accountKey, day: e.payload.day),
+                    e.payload, e.updatedAt)
         }
         try modelContext.save()
     }
@@ -326,12 +302,21 @@ public struct OtherMacs: Sendable, Equatable {
     }
 }
 
-/// Records that carry a write time, for keeping the newest copy.
-protocol Timestamped: AnyObject {
-    var updatedAt: Date { get }
+/// What the four records share: who wrote them and when, and the versioned payload.
+protocol PayloadRecord: PersistentModel {
+    var deviceID: String { get }
+    var updatedAt: Date { get set }
+    var payloadVersion: Int { get set }
+    var payload: Data? { get set }
 }
 
-extension DeviceRecord: Timestamped {}
-extension AccountLiveRecord: Timestamped {}
-extension AccountArchiveRecord: Timestamped {}
-extension ActivityDayRecord: Timestamped {}
+/// A record about one provider account.
+protocol AccountRecord: PayloadRecord {
+    var provider: String { get }
+    var accountKey: String { get }
+}
+
+extension DeviceRecord: PayloadRecord {}
+extension AccountLiveRecord: AccountRecord {}
+extension AccountArchiveRecord: AccountRecord {}
+extension ActivityDayRecord: AccountRecord {}

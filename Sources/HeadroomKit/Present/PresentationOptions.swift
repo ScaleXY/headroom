@@ -6,8 +6,6 @@ public enum SessionDetail: String, CaseIterable, Sendable {
     case detailed
     /// A row in the details list, and a banner once it warns.
     case compact
-
-    public var title: String { self == .detailed ? "Detailed" : "Compact" }
 }
 
 /// The optional pieces of a Limits card. The raw values are persisted settings keys: never rename them.
@@ -47,14 +45,6 @@ public enum CardPart: String, CaseIterable, Sendable {
 /// What the five menu bar cells measure.
 public enum MeterFocus: String, CaseIterable, Sendable {
     case week, session, tighter
-
-    public var title: String {
-        switch self {
-        case .week: "This week"
-        case .session: "5-hour session"
-        case .tighter: "Whichever is tighter"
-        }
-    }
 }
 
 /// Settings that shape what the cards and the menu bar show.
@@ -99,20 +89,6 @@ public struct MenuBarProviderModel: Hashable {
         public var level: SessionLevel
         public var used: Double
         public var countdown: String
-    }
-
-    public init(provider: Provider, state: PacingState, cells: Int, hourglass: Bool, session: SessionWarning? = nil, blockedCountdown: String? = nil, fault: Bool, spoken: String, percent: String? = nil, scope: String? = nil, tracksSession: Bool = false) {
-        self.provider = provider
-        self.state = state
-        self.cells = cells
-        self.hourglass = hourglass
-        self.session = session
-        self.blockedCountdown = blockedCountdown
-        self.fault = fault
-        self.spoken = spoken
-        self.percent = percent
-        self.scope = scope
-        self.tracksSession = tracksSession
     }
 }
 

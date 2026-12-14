@@ -12,42 +12,34 @@ extension Demo {
         /// Rows shown opened (`RunsPresenter.rowKey`).
         public var opened: Set<String> = []
         public var allRecent: Bool = false
-        public var note: String
     }
 
     public static func runScenarios(now: Date) -> [RunScenario] {
         let declared = declaredRun(now: now), observed = observedRun(now: now), input = inputRun(now: now)
         let finished = finishedRun(now: now)
         return [
-            RunScenario(name: "declared", runs: [declared], note: "A declared plan in progress: the percent, its counts and the task map"),
+            RunScenario(name: "declared", runs: [declared]), // A declared plan in progress: the percent, its counts and the task map
             RunScenario(name: "declared-expanded", runs: [declared], expanded: [declared.id],
-                        opened: [RunsPresenter.rowKey(run: declared.id, row: "schema"), RunsPresenter.rowKey(run: declared.id, row: "tests")],
-                        note: "The same run with its finished rows shown and two rows opened"),
-            RunScenario(name: "observed", runs: [observed], note: "Nothing declared: the agents Headroom saw spawned"),
-            RunScenario(name: "input", runs: [input], opened: [RunsPresenter.rowKey(run: input.id, row: "inventory")],
-                        note: "An agent is asking a question, with answers offered"),
-            RunScenario(name: "timeline", runs: [timelineRun(now: now)], note: "Forecast to hit the 5-hour window before it finishes"),
-            RunScenario(name: "limit", runs: [limitRun(now: now)], note: "Waiting on the 5-hour limit, with the warning"),
-            RunScenario(name: "mirrored", runs: [mirroredRun(now: now)], note: "A plan read from the session's own todo list"),
-            RunScenario(name: "your-turn", runs: [yourTurnRun(now: now), finished], note: "The agent ended its turn with work open, one task yours"),
-            RunScenario(name: "left", runs: [leftRun(now: now)], note: "The session ended at 95% with the must-haves done: settled, with a receipt"),
-            RunScenario(name: "finished", runs: [finished], opened: [RunsPresenter.rowKey(run: finished.id, row: "bench")],
-                        note: "Done, with a failed optional task: the receipt"),
-            RunScenario(name: "failed", runs: [failedRun(now: now)], note: "A critical task failed"),
-            RunScenario(name: "replaced", runs: [replacedRun(now: now)], opened: [RunsPresenter.rowKey(run: "demo-replaced", row: "root")],
-                        note: "Done: a failed approach was worked around another way"),
-            RunScenario(name: "closed", runs: [abandonedRun(now: now)], note: "Closed from the card"),
-            RunScenario(name: "large", runs: [largeRun(now: now)], note: "A session that ran for days: 1,004 agents"),
-            RunScenario(name: "mixed", runs: mixedRuns(now: now), note: "Live runs, then the last day's settled ones"),
-            RunScenario(name: "mixed-all", runs: mixedRuns(now: now), allRecent: true, note: "Every settled run of the last day listed"),
-            RunScenario(name: "working", runs: [declaredRun(now: now), observedRun(now: now), quietRun(now: now), finished],
-                        note: "Runs at work, the lead one opened in place"),
-            RunScenario(name: "limit-lead", runs: [limitRun(now: now), timelineRun(now: now), finished],
-                        note: "The lead run paused at the 5-hour limit"),
-            RunScenario(name: "settled", runs: settledRuns(now: now), note: "Nothing running: the day's receipt, then the runs by day"),
-            RunScenario(name: "other-macs", runs: [declared, finished], remote: otherMacRuns(now: now),
-                        note: "This Mac's runs with the ones its other Macs synced"),
-            RunScenario(name: "empty", runs: [], note: "Nothing tracked yet"),
+                        opened: [RunsPresenter.rowKey(run: declared.id, row: "schema"), RunsPresenter.rowKey(run: declared.id, row: "tests")]), // The same run with its finished rows shown and two rows opened
+            RunScenario(name: "observed", runs: [observed]), // Nothing declared: the agents Headroom saw spawned
+            RunScenario(name: "input", runs: [input], opened: [RunsPresenter.rowKey(run: input.id, row: "inventory")]), // An agent is asking a question, with answers offered
+            RunScenario(name: "timeline", runs: [timelineRun(now: now)]), // Forecast to hit the 5-hour window before it finishes
+            RunScenario(name: "limit", runs: [limitRun(now: now)]), // Waiting on the 5-hour limit, with the warning
+            RunScenario(name: "mirrored", runs: [mirroredRun(now: now)]), // A plan read from the session's own todo list
+            RunScenario(name: "your-turn", runs: [yourTurnRun(now: now), finished]), // The agent ended its turn with work open, one task yours
+            RunScenario(name: "left", runs: [leftRun(now: now)]), // The session ended at 95% with the must-haves done: settled, with a receipt
+            RunScenario(name: "finished", runs: [finished], opened: [RunsPresenter.rowKey(run: finished.id, row: "bench")]), // Done, with a failed optional task: the receipt
+            RunScenario(name: "failed", runs: [failedRun(now: now)]), // A critical task failed
+            RunScenario(name: "replaced", runs: [replacedRun(now: now)], opened: [RunsPresenter.rowKey(run: "demo-replaced", row: "root")]), // Done: a failed approach was worked around another way
+            RunScenario(name: "closed", runs: [abandonedRun(now: now)]), // Closed from the card
+            RunScenario(name: "large", runs: [largeRun(now: now)]), // A session that ran for days: 1,004 agents
+            RunScenario(name: "mixed", runs: mixedRuns(now: now)), // Live runs, then the last day's settled ones
+            RunScenario(name: "mixed-all", runs: mixedRuns(now: now), allRecent: true), // Every settled run of the last day listed
+            RunScenario(name: "working", runs: [declaredRun(now: now), observedRun(now: now), quietRun(now: now), finished]), // Runs at work, the lead one opened in place
+            RunScenario(name: "limit-lead", runs: [limitRun(now: now), timelineRun(now: now), finished]), // The lead run paused at the 5-hour limit
+            RunScenario(name: "settled", runs: settledRuns(now: now)), // Nothing running: the day's receipt, then the runs by day
+            RunScenario(name: "other-macs", runs: [declared, finished], remote: otherMacRuns(now: now)), // This Mac's runs with the ones its other Macs synced
+            RunScenario(name: "empty", runs: []), // Nothing tracked yet
         ]
     }
 
@@ -114,52 +106,54 @@ extension Demo {
     private static func ago(_ now: Date, _ minutes: Double) -> Date { now.addingTimeInterval(-minutes * 60) }
     private static func mins(_ m: Double) -> Double { m * 60 }
 
-    private static func task(_ id: String, _ title: String, depth: Int = 0, _ state: TaskState, progress: TaskProgress? = nil,
+    /// A fixture task. `started`, `ended` and `last` are minutes before `now`.
+    private static func task(_ now: Date, _ id: String, _ title: String, depth: Int = 0, _ state: TaskState, progress: TaskProgress? = nil,
                              importance: TaskImportance = .normal, declared: Bool = true, leaf: Bool = true, steps: TaskSteps? = nil,
                              note: String? = nil, waitReason: TaskWaitReason? = nil, waitNote: String? = nil, failure: String? = nil,
-                             evidence: String? = nil, confirmed: Bool = true, tokens: Int64 = 0, started: Date? = nil, ended: Date? = nil,
-                             active: Int = 0, agents: Int? = nil, retries: Int = 0, stale: Bool = false, last: Date? = nil, share: Double = 0,
+                             evidence: String? = nil, confirmed: Bool = true, tokens: Int64 = 0, started: Double? = nil, ended: Double? = nil,
+                             active: Int = 0, agents: Int? = nil, retries: Int = 0, stale: Bool = false, last: Double? = nil, share: Double = 0,
                              working: Double = 0) -> TaskNode {
         let parent = depth == 0 ? nil : id.split(separator: "/").dropLast().joined(separator: "/")
         let p = progress ?? (state == .done ? .complete : state == .running || state == .waiting ? TaskProgress(done: 0, inFlight: 1, estimate: 0.3) : .zero)
+        func at(_ minutes: Double?) -> Date? { minutes.map { ago(now, $0) } }
         return TaskNode(id: id, title: title, parent: parent, depth: depth, state: state, waitReason: waitReason, stale: stale, progress: p,
                         importance: importance, declared: declared, confirmed: confirmed, leaf: leaf,
                         counted: !(importance == .optional && state == .failed) && state != .skipped && state != .cancelled, steps: steps, note: note,
                         waitNote: waitNote, evidence: evidence, failure: failure,
                         attempts: TaskAttemptsSummary(count: agents ?? active, active: active, retries: retries), tokens: tokens,
-                        startedAt: started, endedAt: ended, lastActivityAt: last ?? ended ?? started, share: share, workingSeconds: working)
+                        startedAt: at(started), endedAt: at(ended), lastActivityAt: at(last ?? ended ?? started), share: share, workingSeconds: working)
     }
 
     /// "Move checkout to the new payments API": a plan with a three-level tree, a bit over half done.
     public static func declaredRun(now: Date) -> TaskRun {
         let w = 42.0
         let nodes = [
-            task("schema", "Migrate the orders schema", .done, importance: .critical, evidence: "Migration 0042 applied on staging; row counts match",
-                 tokens: 412_000, started: ago(now, 70), ended: ago(now, 52), agents: 1, share: 8 / w, working: mins(17)),
-            task("api", "Port the checkout endpoints", .running, progress: TaskProgress(done: 0.55, inFlight: 0.45, estimate: 0.7), leaf: false,
-                 tokens: 1_380_000, started: ago(now, 50)),
-            task("api/client", "Generate the payments client", depth: 1, .done, tokens: 240_000, started: ago(now, 50), ended: ago(now, 41),
+            task(now, "schema", "Migrate the orders schema", .done, importance: .critical, evidence: "Migration 0042 applied on staging; row counts match",
+                 tokens: 412_000, started: 70, ended: 52, agents: 1, share: 8 / w, working: mins(17)),
+            task(now, "api", "Port the checkout endpoints", .running, progress: TaskProgress(done: 0.55, inFlight: 0.45, estimate: 0.7), leaf: false,
+                 tokens: 1_380_000, started: 50),
+            task(now, "api/client", "Generate the payments client", depth: 1, .done, tokens: 240_000, started: 50, ended: 41,
                  share: 4 / w, working: mins(9)),
-            task("api/routes", "Rewrite the routes", depth: 1, .running, progress: TaskProgress(done: 0.4, inFlight: 0.6, estimate: 0.6),
-                 leaf: false, tokens: 860_000, started: ago(now, 40)),
-            task("api/routes/cart", "Cart and totals", depth: 2, .done, importance: .critical, tokens: 310_000, started: ago(now, 40), ended: ago(now, 22),
+            task(now, "api/routes", "Rewrite the routes", depth: 1, .running, progress: TaskProgress(done: 0.4, inFlight: 0.6, estimate: 0.6),
+                 leaf: false, tokens: 860_000, started: 40),
+            task(now, "api/routes/cart", "Cart and totals", depth: 2, .done, importance: .critical, tokens: 310_000, started: 40, ended: 22,
                  share: 4 / w, working: mins(18)),
-            task("api/routes/refunds", "Refunds", depth: 2, .running, progress: TaskProgress(done: 0.25, inFlight: 0.75, estimate: 0.5), leaf: false,
-                 tokens: 420_000, started: ago(now, 21), active: 2),
-            task("api/routes/refunds/partial", "Partial refunds", depth: 3, .done, tokens: 120_000, started: ago(now, 21), ended: ago(now, 9),
+            task(now, "api/routes/refunds", "Refunds", depth: 2, .running, progress: TaskProgress(done: 0.25, inFlight: 0.75, estimate: 0.5), leaf: false,
+                 tokens: 420_000, started: 21, active: 2),
+            task(now, "api/routes/refunds/partial", "Partial refunds", depth: 3, .done, tokens: 120_000, started: 21, ended: 9,
                  share: 2 / w),
-            task("api/routes/refunds/webhooks", "Refund webhooks", depth: 3, .running, progress: TaskProgress(done: 0, inFlight: 1, estimate: 0.33),
-                 tokens: 150_000, started: ago(now, 12), share: 4 / w),
-            task("api/routes/refunds/audit", "Audit log", depth: 3, .planned, share: 4 / w),
-            task("api/routes/receipts", "Receipts", depth: 2, .running, progress: TaskProgress(done: 0.5, inFlight: 0.5, estimate: 0.5),
-                 steps: TaskSteps(done: 2, total: 4), note: "Templates ported, wiring the mailer", tokens: 130_000, started: ago(now, 15), active: 1,
+            task(now, "api/routes/refunds/webhooks", "Refund webhooks", depth: 3, .running, progress: TaskProgress(done: 0, inFlight: 1, estimate: 0.33),
+                 tokens: 150_000, started: 12, share: 4 / w),
+            task(now, "api/routes/refunds/audit", "Audit log", depth: 3, .planned, share: 4 / w),
+            task(now, "api/routes/receipts", "Receipts", depth: 2, .running, progress: TaskProgress(done: 0.5, inFlight: 0.5, estimate: 0.5),
+                 steps: TaskSteps(done: 2, total: 4), note: "Templates ported, wiring the mailer", tokens: 130_000, started: 15, active: 1,
                  share: 4 / w, working: mins(14)),
-            task("api/auth", "Keep the old session tokens working", depth: 1, .done, confirmed: false, tokens: 280_000, started: ago(now, 48),
-                 ended: ago(now, 30), share: 2 / w),
-            task("tests", "Cover checkout end to end", .running, progress: TaskProgress(done: 0.38, inFlight: 0.62, estimate: 0.38), importance: .critical,
+            task(now, "api/auth", "Keep the old session tokens working", depth: 1, .done, confirmed: false, tokens: 280_000, started: 48,
+                 ended: 30, share: 2 / w),
+            task(now, "tests", "Cover checkout end to end", .running, progress: TaskProgress(done: 0.38, inFlight: 0.62, estimate: 0.38), importance: .critical,
                  steps: TaskSteps(done: 3, total: 8), note: "41 of 58 passing; the refund cases wait on the webhooks", tokens: 390_000,
-                 started: ago(now, 18), active: 1, agents: 2, retries: 1, share: 8 / w, working: mins(16)),
-            task("docs", "Update the integration guide", .planned, importance: .optional, share: 2 / w),
+                 started: 18, active: 1, agents: 2, retries: 1, share: 8 / w, working: mins(16)),
+            task(now, "docs", "Update the integration guide", .planned, importance: .optional, share: 2 / w),
         ]
         return TaskRun(id: "demo-declared", title: "Move checkout to the new payments API", project: "storefront", harness: "claude-code",
                        startedAt: ago(now, 72), updatedAt: ago(now, 1), state: .running,
@@ -173,8 +167,8 @@ extension Demo {
     /// Nothing declared: nine agents a session spawned, one of which spawned two more.
     public static func observedRun(now: Date) -> TaskRun {
         func agent(_ id: String, _ title: String, depth: Int = 0, _ state: TaskState, leaf: Bool = true, tokens: Int64, minutes: Double, ended: Double? = nil) -> TaskNode {
-            task(id, title, depth: depth, state, declared: false, leaf: leaf, confirmed: false, tokens: tokens, started: ago(now, minutes),
-                 ended: ended.map { ago(now, $0) }, active: state == .running ? 1 : 0)
+            task(now, id, title, depth: depth, state, declared: false, leaf: leaf, confirmed: false, tokens: tokens, started: minutes,
+                 ended: ended, active: state == .running ? 1 : 0)
         }
         let nodes = [
             agent("~agent-a1", "Survey the component library", .done, tokens: 210_000, minutes: 44, ended: 38),
@@ -197,11 +191,11 @@ extension Demo {
     /// An agent asked a question and is waiting for the answer.
     public static func inputRun(now: Date) -> TaskRun {
         let nodes = [
-            task("inventory", "Take a snapshot", .done, evidence: "Snapshot inv-2026-11-13 taken, restore tested on staging",
-                 tokens: 96_000, started: ago(now, 40), ended: ago(now, 29), agents: 1, share: 4 / 14, working: mins(11)),
-            task("migrate", "Switch the queries over", .waiting, progress: TaskProgress(done: 0.2, inFlight: 0.8, estimate: 0.2), waitReason: .input,
-                 waitNote: "May I drop the unused audit table?", tokens: 310_000, started: ago(now, 28), active: 1, last: ago(now, 4), share: 8 / 14, working: mins(22)),
-            task("bench", "Compare query times", .planned, importance: .optional, share: 2 / 14),
+            task(now, "inventory", "Take a snapshot", .done, evidence: "Snapshot inv-2026-11-13 taken, restore tested on staging",
+                 tokens: 96_000, started: 40, ended: 29, agents: 1, share: 4 / 14, working: mins(11)),
+            task(now, "migrate", "Switch the queries over", .waiting, progress: TaskProgress(done: 0.2, inFlight: 0.8, estimate: 0.2), waitReason: .input,
+                 waitNote: "May I drop the unused audit table?", tokens: 310_000, started: 28, active: 1, last: 4, share: 8 / 14, working: mins(22)),
+            task(now, "bench", "Compare query times", .planned, importance: .optional, share: 2 / 14),
         ]
         return TaskRun(id: "0a7c4e2b-58d1-4f39-b6a2-9e1d7c3f5b80", title: "Database upgrade", project: "inventory-service", harness: "codex",
                        startedAt: ago(now, 41), updatedAt: ago(now, 4), state: .waiting, waitReason: .input,
@@ -230,10 +224,10 @@ extension Demo {
     /// Blocked by the provider's 5-hour limit.
     public static func limitRun(now: Date) -> TaskRun {
         let nodes = [
-            task("parse", "Parse the export files", .done, tokens: 180_000, started: ago(now, 90), ended: ago(now, 70), share: 0.3),
-            task("dedupe", "Merge duplicate contacts", .waiting, progress: TaskProgress(done: 0, inFlight: 1, estimate: 0.45), waitReason: .limit,
-                 tokens: 640_000, started: ago(now, 68), active: 1, last: ago(now, 12), share: 0.45),
-            task("report", "Write the summary", .planned, share: 0.25),
+            task(now, "parse", "Parse the export files", .done, tokens: 180_000, started: 90, ended: 70, share: 0.3),
+            task(now, "dedupe", "Merge duplicate contacts", .waiting, progress: TaskProgress(done: 0, inFlight: 1, estimate: 0.45), waitReason: .limit,
+                 tokens: 640_000, started: 68, active: 1, last: 12, share: 0.45),
+            task(now, "report", "Write the summary", .planned, share: 0.25),
         ]
         var r = TaskRun(id: "demo-limit", title: "Clean up the contacts import", project: "crm-tools", harness: "claude-code",
                        startedAt: ago(now, 92), updatedAt: ago(now, 12), state: .waiting, waitReason: .limit,
@@ -251,8 +245,8 @@ extension Demo {
                       "Run the whole suite", "Update the changelog", "Open the pull request"]
         let states: [TaskState] = [.done, .done, .done, .running, .planned, .planned, .planned]
         let nodes = zip(titles, states).enumerated().map { i, p in
-            task("plan-\(i)", p.0, p.1, declared: false, started: p.1 == .planned ? nil : ago(now, 30 - Double(i) * 6),
-                 ended: p.1 == .done ? ago(now, 26 - Double(i) * 6) : nil, share: 1.0 / 7)
+            task(now, "plan-\(i)", p.0, p.1, declared: false, started: p.1 == .planned ? nil : 30 - Double(i) * 6,
+                 ended: p.1 == .done ? 26 - Double(i) * 6 : nil, share: 1.0 / 7)
         }
         return TaskRun(id: "5c2e8a91-3b7d-4f60-a1c9-d84e6b2f0a17", title: "Fix the stale prices in the cart", project: "storefront", harness: "claude-code",
                        startedAt: ago(now, 31), updatedAt: ago(now, 1), state: .running,
@@ -263,9 +257,9 @@ extension Demo {
     /// Running, but nothing has moved for a while.
     public static func quietRun(now: Date) -> TaskRun {
         let nodes = [
-            task("index", "Rebuild the search index", .running, progress: TaskProgress(done: 0, inFlight: 1, estimate: 0.4), tokens: 220_000,
-                 started: ago(now, 40), active: 1, stale: true, last: ago(now, 18), share: 0.6),
-            task("verify", "Spot-check the results", .planned, share: 0.4),
+            task(now, "index", "Rebuild the search index", .running, progress: TaskProgress(done: 0, inFlight: 1, estimate: 0.4), tokens: 220_000,
+                 started: 40, active: 1, stale: true, last: 18, share: 0.6),
+            task(now, "verify", "Spot-check the results", .planned, share: 0.4),
         ]
         return TaskRun(id: "demo-quiet", title: "Reindex the help centre", project: "support-site", harness: "codex",
                        startedAt: ago(now, 42), updatedAt: ago(now, 18), state: .running, stale: true,
@@ -276,10 +270,10 @@ extension Demo {
     /// The agent ended its turn with work open: one task left for it, and one only the user can do.
     public static func yourTurnRun(now: Date) -> TaskRun {
         let nodes = [
-            task("lint", "Fix the lint errors", .done, tokens: 75_000, started: ago(now, 70), ended: ago(now, 52), share: 0.2, working: mins(18)),
-            task("types", "Tighten the types", .done, tokens: 160_000, started: ago(now, 51), ended: ago(now, 18), share: 0.3, working: mins(30)),
-            task("split", "Split the settings screen", .planned, share: 0.35),
-            task("review", "Approve the new settings layout", .waiting, progress: .zero, waitReason: .you, waitNote: "Only you can sign off the design", share: 0.15),
+            task(now, "lint", "Fix the lint errors", .done, tokens: 75_000, started: 70, ended: 52, share: 0.2, working: mins(18)),
+            task(now, "types", "Tighten the types", .done, tokens: 160_000, started: 51, ended: 18, share: 0.3, working: mins(30)),
+            task(now, "split", "Split the settings screen", .planned, share: 0.35),
+            task(now, "review", "Approve the new settings layout", .waiting, progress: .zero, waitReason: .you, waitNote: "Only you can sign off the design", share: 0.15),
         ]
         return TaskRun(id: "a41f6c2d-7e3b-4a90-8c15-2d6e9f0b7a33", title: "Tidy the settings module", project: "mobile-app", harness: "claude-code",
                        startedAt: ago(now, 72), updatedAt: ago(now, 8), state: .stopped,
@@ -295,22 +289,22 @@ extension Demo {
         let session = TaskNode(id: TaskFold.sessionID, title: TaskFold.sessionTitle, state: .done, progress: .complete, declared: false, leaf: false,
                                counted: false)
         func past(_ id: String, _ title: String, _ n: Int, end: Double) -> [TaskNode] {
-            var group = task(id, title, .done, leaf: false, started: ago(now, end + 50), ended: ago(now, end))
+            var group = task(now, id, title, .done, leaf: false, started: end + 50, ended: end)
             group.parent = TaskFold.sessionID; group.depth = 1; group.counted = false
             return [group] + (0..<n).map { i in
-                var leaf = task("\(id)/s\(i)", "Step \(i + 1)", .done, started: ago(now, end + 50), ended: ago(now, end))
+                var leaf = task(now, "\(id)/s\(i)", "Step \(i + 1)", .done, started: end + 50, ended: end)
                 leaf.parent = id; leaf.depth = 2; leaf.counted = false
                 return leaf
             }
         }
         var nodes = [session] + past("limits", "Limits redesign and colour system", 7, end: 300) + past("protos", "Prototypes for the meter", 3, end: 230)
         nodes += [
-            task("logo", "Draw the new logo", .done, importance: .critical, tokens: 410_000, started: ago(now, 220), ended: ago(now, 190), share: 0.2, working: mins(28)),
-            task("merge", "Merge the redesign", .done, importance: .critical, tokens: 300_000, started: ago(now, 188), ended: ago(now, 160), share: 0.25, working: mins(24)),
-            task("release", "Release 0.6.0", .done, importance: .critical, tokens: 520_000, started: ago(now, 158), ended: ago(now, 120), share: 0.3, working: mins(36)),
-            task("tag", "Tag and ship to TestFlight", .parked, progress: TaskProgress(done: 0, inFlight: 0, estimate: 0.9), tokens: 112_000,
-                 started: ago(now, 118), share: 0.15, working: mins(12)),
-            task("submit", "Submit the iPhone app in App Store Connect", .waiting, progress: .zero, waitReason: .you,
+            task(now, "logo", "Draw the new logo", .done, importance: .critical, tokens: 410_000, started: 220, ended: 190, share: 0.2, working: mins(28)),
+            task(now, "merge", "Merge the redesign", .done, importance: .critical, tokens: 300_000, started: 188, ended: 160, share: 0.25, working: mins(24)),
+            task(now, "release", "Release 0.6.0", .done, importance: .critical, tokens: 520_000, started: 158, ended: 120, share: 0.3, working: mins(36)),
+            task(now, "tag", "Tag and ship to TestFlight", .parked, progress: TaskProgress(done: 0, inFlight: 0, estimate: 0.9), tokens: 112_000,
+                 started: 118, share: 0.15, working: mins(12)),
+            task(now, "submit", "Submit the iPhone app in App Store Connect", .waiting, progress: .zero, waitReason: .you,
                  waitNote: "Only you can submit, so it never holds the run open", share: 0.1),
         ]
         return TaskRun(id: "c7d2e9a0-4b16-4f3e-9a58-6e1f2b3c4d50", title: "Release 0.6.0 with the new logo", project: "agent-meter", harness: "claude-code",
@@ -327,7 +321,7 @@ extension Demo {
         [("Rename a variable", 46.0, 4.0), ("Check the lint config", 130, 6), ("Fix a typo in the README", 360, 2)].enumerated().map { i, s in
             TaskRun(id: "demo-short-session-\(i)", title: s.0, project: "scratch", harness: "claude-code", startedAt: ago(now, s.1 + s.2 + 1),
                     updatedAt: ago(now, s.1), state: .done, progress: .complete, tokens: 12_000 + Int64(i) * 4_000, hasDeclaredTasks: true,
-                    nodes: [task("plan-0", s.0, .done, declared: false, started: ago(now, s.1 + s.2), ended: ago(now, s.1))],
+                    nodes: [task(now, "plan-0", s.0, .done, declared: false, started: s.1 + s.2, ended: s.1)],
                     time: TaskTimeSplit(working: mins(s.2)), tokensByModel: ["claude-haiku-5-5": 12_000 + Int64(i) * 4_000], mirrored: true)
         }
     }
@@ -335,14 +329,14 @@ extension Demo {
     /// Finished this morning; the optional benchmark failed.
     public static func finishedRun(now: Date) -> TaskRun {
         let nodes = [
-            task("upgrade", "Upgrade the image library", .done, evidence: "libvips 8.17, all decoders pass", tokens: 140_000,
-                 started: ago(now, 230), ended: ago(now, 205), agents: 1),
-            task("thumbs", "Regenerate the thumbnails", .done, tokens: 96_000, started: ago(now, 204), ended: ago(now, 188), agents: 2, retries: 1),
-            task("cdn", "Purge the CDN cache", .done, tokens: 22_000, started: ago(now, 187), ended: ago(now, 184)),
-            task("resize", "Resize on upload", .done, tokens: 30_000, started: ago(now, 183), ended: ago(now, 178)),
-            task("bench", "Benchmark decode times", .failed, importance: .optional,
+            task(now, "upgrade", "Upgrade the image library", .done, evidence: "libvips 8.17, all decoders pass", tokens: 140_000,
+                 started: 230, ended: 205, agents: 1),
+            task(now, "thumbs", "Regenerate the thumbnails", .done, tokens: 96_000, started: 204, ended: 188, agents: 2, retries: 1),
+            task(now, "cdn", "Purge the CDN cache", .done, tokens: 22_000, started: 187, ended: 184),
+            task(now, "resize", "Resize on upload", .done, tokens: 30_000, started: 183, ended: 178),
+            task(now, "bench", "Benchmark decode times", .failed, importance: .optional,
                  failure: "The benchmark host was unreachable (connection refused on port 9100), so no timings were taken",
-                 tokens: 8_000, started: ago(now, 183), ended: ago(now, 176), agents: 1, working: mins(7)),
+                 tokens: 8_000, started: 183, ended: 176, agents: 1, working: mins(7)),
         ]
         return TaskRun(id: "demo-finished", title: "Speed up image uploads", project: "photo-site", harness: "codex",
                        startedAt: ago(now, 278), updatedAt: ago(now, 176), state: .done, progress: .complete, tokens: 296_000,
@@ -354,10 +348,10 @@ extension Demo {
     /// Finished last night: a critical task failed.
     public static func failedRun(now: Date) -> TaskRun {
         let nodes = [
-            task("build", "Build the release", .done, tokens: 60_000, started: ago(now, 700), ended: ago(now, 690)),
-            task("sign", "Sign and notarize", .failed, importance: .critical, failure: "The signing certificate has expired",
-                 tokens: 41_000, started: ago(now, 689), ended: ago(now, 684), agents: 1, working: mins(5)),
-            task("publish", "Publish the release notes", .cancelled, failure: "Nothing to publish without a signed build"),
+            task(now, "build", "Build the release", .done, tokens: 60_000, started: 700, ended: 690),
+            task(now, "sign", "Sign and notarize", .failed, importance: .critical, failure: "The signing certificate has expired",
+                 tokens: 41_000, started: 689, ended: 684, agents: 1, working: mins(5)),
+            task(now, "publish", "Publish the release notes", .cancelled, failure: "Nothing to publish without a signed build"),
         ]
         return TaskRun(id: "demo-failed", title: "Ship the 2.3 release", project: "desktop-client", harness: "claude-code",
                        startedAt: ago(now, 702), updatedAt: ago(now, 684), state: .failed,
@@ -369,18 +363,18 @@ extension Demo {
     /// Finished: one approach failed and the agent took another way to the same end. Done, not
     /// "finished with failures".
     public static func replacedRun(now: Date) -> TaskRun {
-        var root = task("root", "Root access + root perf tuning", .failed,
+        var root = task(now, "root", "Root access + root perf tuning", .failed,
                         failure: "Locked user build: OEM-signed OTA keys, AVB locked. Doing non-root shell-level tuning instead.",
-                        tokens: 8_080, started: ago(now, 250), ended: ago(now, 248), working: mins(2))
+                        tokens: 8_080, started: 250, ended: 248, working: mins(2))
         root.replacedBy = "tune"; root.counted = false
         let nodes = [
-            task("app", "Build the launcher app", .done, importance: .critical, evidence: "APK built and signed", tokens: 41_300,
-                 started: ago(now, 300), ended: ago(now, 270), agents: 1, working: mins(25)),
-            task("deploy", "Install and test on the box", .done, importance: .critical, evidence: "Silent update 1.11.2 → 1.12.1 verified",
-                 tokens: 44_000, started: ago(now, 268), ended: ago(now, 252), working: mins(15)),
+            task(now, "app", "Build the launcher app", .done, importance: .critical, evidence: "APK built and signed", tokens: 41_300,
+                 started: 300, ended: 270, agents: 1, working: mins(25)),
+            task(now, "deploy", "Install and test on the box", .done, importance: .critical, evidence: "Silent update 1.11.2 → 1.12.1 verified",
+                 tokens: 44_000, started: 268, ended: 252, working: mins(15)),
             root,
-            task("tune", "Non-root perf tuning", .done, evidence: "14 apps disabled, animations 0.5×", tokens: 14_500,
-                 started: ago(now, 248), ended: ago(now, 244), working: mins(4)),
+            task(now, "tune", "Non-root perf tuning", .done, evidence: "14 apps disabled, animations 0.5×", tokens: 14_500,
+                 started: 248, ended: 244, working: mins(4)),
         ]
         return TaskRun(id: "demo-replaced", title: "Dor Box: auto-updater + max performance", project: "box-tools", harness: "claude-code",
                        startedAt: ago(now, 300), updatedAt: ago(now, 244), state: .done, progress: .complete,
@@ -391,9 +385,9 @@ extension Demo {
     /// Closed from the card after it stopped half way.
     public static func abandonedRun(now: Date) -> TaskRun {
         let nodes = [
-            task("survey", "Survey the old endpoints", .done, tokens: 88_000, started: ago(now, 300), ended: ago(now, 280)),
-            task("port", "Port them to the new router", .cancelled, failure: "Closed", tokens: 140_000, started: ago(now, 279), ended: ago(now, 200)),
-            task("delete", "Delete the old router", .cancelled, failure: "Closed"),
+            task(now, "survey", "Survey the old endpoints", .done, tokens: 88_000, started: 300, ended: 280),
+            task(now, "port", "Port them to the new router", .cancelled, failure: "Closed", tokens: 140_000, started: 279, ended: 200),
+            task(now, "delete", "Delete the old router", .cancelled, failure: "Closed"),
         ]
         return TaskRun(id: "demo-abandoned", title: "Retire the v1 router", project: "api-gateway", harness: "claude-code",
                        startedAt: ago(now, 301), updatedAt: ago(now, 150), state: .stopped,
@@ -404,8 +398,8 @@ extension Demo {
     /// A short mirrored run that finished cleanly.
     public static func mirroredFinishedRun(now: Date) -> TaskRun {
         let nodes = (0..<4).map { i in
-            task("plan-\(i)", ["Reproduce the crash", "Guard the empty list", "Add a test", "Run the suite"][i], .done, declared: false,
-                 started: ago(now, 410 - Double(i) * 5), ended: ago(now, 406 - Double(i) * 5))
+            task(now, "plan-\(i)", ["Reproduce the crash", "Guard the empty list", "Add a test", "Run the suite"][i], .done, declared: false,
+                 started: 410 - Double(i) * 5, ended: 406 - Double(i) * 5)
         }
         return TaskRun(id: "demo-mirrored-done", title: "Fix the empty-cart crash", project: "mobile-app", harness: "codex",
                        startedAt: ago(now, 412), updatedAt: ago(now, 390), state: .done, progress: .complete, tokens: 84_000,
@@ -414,8 +408,8 @@ extension Demo {
 
     /// A quick one from early this morning.
     public static func shortRun(now: Date) -> TaskRun {
-        let nodes = [task("bump", "Bump the dependencies", .done, started: ago(now, 600), ended: ago(now, 592)),
-                     task("test", "Run the tests", .done, started: ago(now, 592), ended: ago(now, 588))]
+        let nodes = [task(now, "bump", "Bump the dependencies", .done, started: 600, ended: 592),
+                     task(now, "test", "Run the tests", .done, started: 592, ended: 588)]
         return TaskRun(id: "demo-short", title: "Weekly dependency bump", project: "photo-site", harness: "claude-code",
                        startedAt: ago(now, 601), updatedAt: ago(now, 588), state: .done, progress: .complete, tokens: 41_000,
                        hasDeclaredTasks: true, nodes: nodes, time: TaskTimeSplit(working: mins(13)), tokensByModel: ["claude-haiku-5-5": 41_000])
@@ -449,8 +443,8 @@ extension Demo {
         var failed = 0
         for c in 0..<4 {
             let coord = "~agent-c\(c)"
-            nodes.append(task(coord, "Coordinate batch \(c + 1) of the backlog", .running, declared: false, leaf: false, confirmed: false,
-                              tokens: 4_000_000, started: ago(now, 5760 - Double(c) * 60), active: 1, last: ago(now, 1)))
+            nodes.append(task(now, coord, "Coordinate batch \(c + 1) of the backlog", .running, declared: false, leaf: false, confirmed: false,
+                              tokens: 4_000_000, started: 5760 - Double(c) * 60, active: 1, last: 1))
             for i in 0..<250 {
                 let k = c * 250 + i
                 let title = subjects[next() % subjects.count] + " " + objects[next() % objects.count]
@@ -461,9 +455,9 @@ extension Demo {
                 else { state = .done }
                 // Spread over four days, newest last.
                 let start = 5700 - Double(k) * 5.6
-                nodes.append(task("\(coord)/~agent-\(k)", title, depth: 1, state, declared: false,
+                nodes.append(task(now, "\(coord)/~agent-\(k)", title, depth: 1, state, declared: false,
                                   failure: state == .failed ? "Exited with an error" : nil, confirmed: false, tokens: Int64(40_000 + next() % 160_000),
-                                  started: ago(now, start), ended: state == .running ? nil : ago(now, start - 4), active: state == .running ? 1 : 0))
+                                  started: start, ended: state == .running ? nil : start - 4, active: state == .running ? 1 : 0))
             }
         }
         let run = TaskRun(id: "8d2f4a6b-91c3-4e7d-a5b0-c4d3e2f1a0b9", title: "8d2f4a6b-91c3-4e7d-a5b0-c4d3e2f1a0b9", project: "support-backlog",

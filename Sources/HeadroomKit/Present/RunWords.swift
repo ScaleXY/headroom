@@ -31,7 +31,6 @@ public enum RunWords {
     public static let failed = "Failed"
     public static let cancelled = "Cancelled"
     public static let skipped = "Skipped"
-    public static let planned = "Not started"
     /// A failed approach another task took over from ("Replaced by Non-root perf tuning").
     public static func replaced(by title: String) -> String { "Replaced by \(title)" }
 
@@ -81,6 +80,9 @@ public enum RunWords {
     public static func runs(_ n: Int) -> String { n == 1 ? "1 run" : "\(n) runs" }
     /// "1h 26m working": time worked, which is what a run's time means everywhere but its own page.
     public static func working(_ duration: String) -> String { "\(duration) working" }
+
+    /// "1 task", "3 tasks".
+    public static func tasks(_ n: Int) -> String { n == 1 ? "1 task" : "\(n) tasks" }
 
     /// Who is asking, at the top of a question: "Switch the queries over is asking".
     public static func asking(_ task: String?) -> String { task.map { "\($0) is asking" } ?? "The agent is asking" }

@@ -131,8 +131,8 @@ extension RunsPresenter {
         !r.mirrored || r.time.working >= shortWork || r.nodes.contains { $0.attempts.count > 0 }
     }
 
-    /// Who moves next.
-    public static func phase(_ r: TaskRun) -> RunPhase {
+    /// Who moves next. A synced run whose Mac went quiet stays with the agent.
+    public static func phase(_ r: some RunSource) -> RunPhase {
         if r.isSettled { return .settled }
         if r.needsInput { return .asks }
         return r.yourTurn ? .yourTurn : .working
@@ -159,7 +159,7 @@ extension RunsPresenter {
         case .asks:
             let q = question(r)
             return RunLineModel(key: "Asks you", keyTone: .alert, detail: q.map { "“\($0.text)”" }, figure: figure(c),
-                                time: r.question.map { TimeFormat.compact(now.timeIntervalSince($0.askedAt)) })
+                                time: r.question.map { since($0.askedAt) })
         case .yourTurn:
             return RunLineModel(key: turnKey(r), keyTone: .neutral, detail: openDetail(open: leaves.count, yours: yours, r), figure: figure(c),
                                 time: Self.worked(r) >= 60 ? Self.duration(Self.worked(r)) : nil)
@@ -172,13 +172,13 @@ extension RunsPresenter {
             let key = r.left ? RunWords.left(at: r.hasDeclaredTasks ? shownPercent(r) : nil) : c.stateText
             return RunLineModel(key: key, keyTone: settledTone(c), detail: settledDetail(r, leaves: leaves.count),
                                 figure: c.cost.map { NumberFormat.dollars($0, style: .precise) },
-                                time: TimeFormat.clock(r.updatedAt, calendar: calendar, locale: locale))
+                                time: clock(r.updatedAt))
         }
     }
 
     /// "Your turn · 8m": how long since the turn ended.
     func turnKey(_ r: TaskRun) -> String {
-        RunWords.yourTurn(since: TimeFormat.compact(now.timeIntervalSince(r.turnEndedAt ?? r.updatedAt)))
+        RunWords.yourTurn(since: since(r.turnEndedAt ?? r.updatedAt))
     }
 
     /// "3 open · 1 yours · must-haves done".
@@ -223,7 +223,7 @@ extension RunsPresenter {
         case .settled:
             return nil
         case .asks:
-            let since = r.question.map { TimeFormat.compact(now.timeIntervalSince($0.askedAt)) + " ago" }
+            let since = r.question.map { since($0.askedAt) + " ago" }
             return RunLeadModel(badge: "Asks you", tone: .alert, since: since)
         case .yourTurn:
             // Yours first: those are what the person can do now.
@@ -231,7 +231,7 @@ extension RunsPresenter {
                 let ya = a.element.waitReason == .you && a.element.state == .waiting, yb = b.element.waitReason == .you && b.element.state == .waiting
                 return (ya ? 0 : 1, a.element.attention, a.offset) < (yb ? 0 : 1, b.element.attention, b.offset)
             }.map(\.element)
-            var since = TimeFormat.compact(now.timeIntervalSince(r.turnEndedAt ?? r.updatedAt)) + " ago"
+            var since = since(r.turnEndedAt ?? r.updatedAt) + " ago"
             if let t = r.turnSeconds, t >= 60 { since += " · worked \(Self.duration(t)) this turn" }
             return RunLeadModel(badge: RunWords.yourTurn, tone: .neutral, since: since, rows: ordered.prefix(3).map(row),
                                 rowsTitle: leaves.isEmpty ? nil : "What's left · \(leaves.count)")
@@ -242,7 +242,7 @@ extension RunsPresenter {
             if let limit = c.page?.limit {
                 note = "Pauses at the limit around \(limit.pause), back \(limit.resume)"; noteTone = .warn
             } else if r.state == .waiting, r.waitReason == .limit {
-                let back = r.limitOutlook?.resumeAt.map { TimeFormat.clock($0, calendar: calendar, locale: locale) }
+                let back = r.limitOutlook?.resumeAt.map { clock($0) }
                 note = back.map { "Picks up again around \($0), when the window resets" } ?? "Picks up again when the window resets"; noteTone = .warn
             } else {
                 note = c.verdict?.primary

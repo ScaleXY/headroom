@@ -126,10 +126,6 @@ public struct RunLanesModel: Sendable, Hashable {
     /// Open lanes past the ones drawn.
     public var moreLanes: Int
 
-    public init(lanes: [Lane], now: Double, pause: ClosedRange<Double>? = nil, finish: Double? = nil, ticks: [Tick], moreLanes: Int = 0) {
-        self.lanes = lanes; self.now = now; self.pause = pause; self.finish = finish; self.ticks = ticks; self.moreLanes = moreLanes
-    }
-
     /// The finished lane marks where each task ended up to this many tasks; past it, the dots blur.
     public static let dotCap = 24
 
@@ -184,9 +180,12 @@ extension RunsPresenter {
         let status = self.status(r)
         let limit = finished ? nil : self.limit(r)
         let g = groups(r, showDone: showDone, opened: opened)
-        return RunPageModel(status: status, line: line(r, status: status, limit: limit), facts: facts(r, limit: limit), limit: limit,
-                            groups: g.groups,
-                            groupsTitle: r.left || r.yourTurn ? "What's left" : finished ? "Didn't finish" : r.hasDeclaredTasks ? (r.mirrored ? "Open steps" : "Open tasks") : "Agents",
+        let rc = finished ? receipt(r) : nil, h = hero(r)
+        return RunPageModel(status: status,
+                            line: Self.line(r, receipt: rc, question: question(r)?.text, limit: limit, forecast: r.state == .running && !r.stale, hero: h,
+                                            status: status),
+                            facts: Self.facts(r, receipt: rc, hero: h, working: r.time.working), limit: limit,
+                            groups: g.groups, groupsTitle: Self.groupsTitle(r),
                             openCount: g.open, doneCount: g.done, showDone: showDone && g.done > 0, moreOpen: g.more,
                             lanes: finished ? nil : lanes(r))
     }
@@ -210,7 +209,7 @@ extension RunsPresenter {
         if r.abandoned { return RunStatusModel(key: RunWords.closed, detail: open > 0 ? left(open) + " open" : nil) }
         switch r.state {
         case .running where r.stale:
-            let quietFor = TimeFormat.compact(now.timeIntervalSince(r.updatedAt))
+            let quietFor = since(r.updatedAt)
             let last = leaves.filter { $0.state == .running }.max { ($0.lastActivityAt ?? .distantPast) < ($1.lastActivityAt ?? .distantPast) }
             return RunStatusModel(key: "Quiet \(quietFor)", detail: last.map { "on \($0.title)" })
         case .running:
@@ -224,7 +223,7 @@ extension RunsPresenter {
                     ?? leaves.first { $0.state == .waiting && $0.waitReason == .input }?.title
                 return RunStatusModel(key: "Waiting on you", detail: asker.map { "\($0) asks" })
             case .limit:
-                let resume = r.limitOutlook?.resumeAt.map { "resumes \(TimeFormat.clock($0, calendar: calendar, locale: locale))" }
+                let resume = r.limitOutlook?.resumeAt.map { "resumes \(clock($0))" }
                 return RunStatusModel(key: "Paused at the limit", detail: resume)
             case .dependency, .you:
                 let waiting = leaves.first { $0.state == .waiting }
@@ -247,45 +246,44 @@ extension RunsPresenter {
         }
     }
 
+    /// "Open tasks" while live, what's left once the person moves next, what didn't finish after.
+    static func groupsTitle(_ r: some RunSource) -> String {
+        r.left || r.yourTurn ? "What's left" : r.isSettled ? "Didn't finish" : r.planned ? (r.mirrored ? "Open steps" : "Open tasks") : "Agents"
+    }
+
     /// The Two-line list's second line: the question, the pause, when it's done and what's running.
-    func line(_ r: TaskRun, status: RunStatusModel, limit: RunLimitModel?) -> String? {
-        if Self.isFinished(r) {
-            let rc = receipt(r)
-            return [rc.tasks + " " + rc.tasksNote, rc.duration].joined(separator: " · ")
-        }
-        if r.needsInput, let q = question(r) { return "“\(q.text)”" }
+    /// `forecast` while the run is at work (and, synced, its Mac still heard from).
+    static func line(_ r: some RunSource, receipt rc: RunReceiptModel?, question: String?, limit: RunLimitModel?, forecast: Bool, hero h: RunHeroModel?,
+                     status: RunStatusModel) -> String? {
+        if r.isSettled { return rc.map { [$0.tasks + " " + $0.tasksNote, $0.duration].joined(separator: " · ") } ?? status.detail }
+        if r.needsInput, let question { return "“\(question)”" }
         if let limit { return "Pauses \(limit.pause) at the limit" + (limit.finish.map { " · done \($0)" } ?? "") }
-        if r.state == .running, !r.stale, let caption = hero(r).sideCaption, hero(r).hourglass {
-            return [caption, status.detail].compactMap { $0 }.joined(separator: " · ")
-        }
+        if forecast, let h, h.hourglass, let caption = h.sideCaption { return [caption, status.detail].compactMap { $0 }.joined(separator: " · ") }
         return status.detail
     }
 
     func limit(_ r: TaskRun) -> RunLimitModel? { limit(from: timeline(r)) }
 
     func limit(from tl: RunTimelineModel?) -> RunLimitModel? {
-        guard let tl else { return nil }
-        func tick(_ label: String) -> String? { tl.ticks.first { $0.label == label }?.time }
-        guard let pause = tick("window empty"), let resume = tick("resets") else { return nil }
-        return RunLimitModel(pause: pause, resume: resume, finish: tick("done"), note: tl.note)
+        guard let tl, let pause = tl.pause else { return nil }
+        return RunLimitModel(pause: pause, resume: tl.resume, finish: tl.finish, note: tl.note)
     }
 
     /// The figures beside the percent: when it's done, the must-haves, the tokens; or how long it's
     /// worked; or, finished, how long it took and what it cost.
-    func facts(_ r: TaskRun, limit: RunLimitModel?) -> [RunFactModel] {
+    static func facts(_ r: some RunSource, receipt rc: RunReceiptModel?, hero h: RunHeroModel?, working: Double) -> [RunFactModel] {
         var out: [RunFactModel] = []
-        if Self.isFinished(r) {
-            let rc = receipt(r)
+        if r.isSettled {
+            guard let rc else { return out }
             out.append(RunFactModel(label: "Worked", value: rc.duration))
             out.append(RunFactModel(label: "Tokens", value: rc.tokens))
             if let cost = rc.cost { out.append(RunFactModel(label: "Cost", value: cost.replacingOccurrences(of: "about ", with: "~"))) }
             return out
         }
-        let h = hero(r)
-        if h.hourglass, let caption = h.sideCaption, caption.hasPrefix("done ") {
+        if let h, h.hourglass, let caption = h.sideCaption, caption.hasPrefix("done ") {
             out.append(RunFactModel(label: "Done", value: String(caption.dropFirst(5))))
-        } else if r.time.working >= 60 {
-            out.append(RunFactModel(label: "Working", value: Self.duration(r.time.working)))
+        } else if working >= 60 {
+            out.append(RunFactModel(label: "Working", value: duration(working)))
         }
         if r.mustHaves.total > 0 { out.append(RunFactModel(label: "Must-haves", value: "\(r.mustHaves.done) of \(r.mustHaves.total)", mustHave: true)) }
         if r.tokens > 0 { out.append(RunFactModel(label: "Tokens", value: NumberFormat.tokens(r.tokens))) }
@@ -404,7 +402,7 @@ extension RunsPresenter {
         guard span > 0 else { return nil }
         func at(_ d: Date) -> Double { min(max(d.timeIntervalSince(start) / span, 0), 1) }
         func clock(_ d: Date) -> String {
-            TimeFormat.clock(d, calendar: calendar, locale: locale).replacingOccurrences(of: " AM", with: "").replacingOccurrences(of: " PM", with: "")
+            self.clock(d).replacingOccurrences(of: " AM", with: "").replacingOccurrences(of: " PM", with: "")
         }
         let nowF = at(nowAt)
         var pause: ClosedRange<Double>?
@@ -464,7 +462,7 @@ extension RunsPresenter {
                 // Rose from the question (for this task, or the run's own), else from when it last moved.
                 let asked = r.question.flatMap { $0.task == n.id || $0.task == nil ? $0.askedAt : nil } ?? n.lastActivityAt
                 if let b = began { bars += worked(from: b, turned: asked.map(at), then: .asking) }
-                status = "Asks you" + (asked.map { " · " + TimeFormat.compact(now.timeIntervalSince($0)) } ?? "")
+                status = "Asks you" + (asked.map { " · " + since($0) } ?? "")
             case .waiting where n.waitReason == .limit:
                 if let b = began { bars += worked(from: b, turned: (pauseFrom ?? n.lastActivityAt).map(at), then: .held) }
                 if let p = pause, forecastEnd > p.upperBound { bars += ahead(.forecast, from: nowF, to: workingEnd(left)) }
@@ -473,7 +471,7 @@ extension RunsPresenter {
                 // Quiet, or waiting on something else: amber from when it last moved.
                 if let b = began { bars += worked(from: b, turned: n.lastActivityAt.map(at), then: .held) }
                 if n.stale {
-                    status = "Quiet" + (n.lastActivityAt.map { " " + TimeFormat.compact(now.timeIntervalSince($0)) } ?? "")
+                    status = "Quiet" + (n.lastActivityAt.map { " " + since($0) } ?? "")
                 } else {
                     status = "Waiting"; statusTone = .quiet
                 }

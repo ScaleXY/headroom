@@ -3,9 +3,6 @@ import Foundation
 /// Past weeks and recent 5-hour sessions, as the Activity tab shows them.
 @MainActor
 public enum HistoryPresenter {
-    /// Sessions shown in the 5-hour sessions card.
-    public static let maxSessionBars = 18
-
     /// Finished weeks (up to the last seven) beside this week so far.
     ///
     /// `sessions` are the account's stored 5-hour sessions when it has a 5-hour limit (nil when it
@@ -51,31 +48,5 @@ public enum HistoryPresenter {
         let week = sessions.filter { !$0.inProgress && $0.start > now.addingTimeInterval(-7 * 86400) && $0.start <= now }
         guard !week.isEmpty else { return nil }
         return PastWeeksModel.SessionsHit(hit: week.filter(\.hitLimit).count, total: week.count)
-    }
-
-    /// The 5-hour sessions card from stored sessions (newest last).
-    public static func sessions(_ p: Provider, sessions: [SessionRecord], warnAt: Double, now: Date,
-                                calendar: Calendar = Display.calendar, locale: Locale = Display.locale) -> SessionHistoryModel {
-        let shown = Array(sessions.suffix(maxSessionBars))
-        var lastDay: Int?
-        let bars = shown.map { s -> SessionBar in
-            let day = calendar.ordinality(of: .day, in: .era, for: s.start)
-            let label = day != lastDay ? TimeFormat.weekdayShort(s.start, calendar: calendar, locale: locale).uppercased() : nil
-            lastDay = day
-            let span = TimeFormat.shortDayTime(s.start, now: now, calendar: calendar, locale: locale) + " – " + TimeFormat.shortClock(s.resetsAt, calendar: calendar, locale: locale)
-            var tip = "\(span) · peak \(Int((s.peakUsed * 100).rounded()))%"
-            if let short = s.cutShort, s.hitLimit { tip += " · hit the limit \(Presenter.hoursMinutes(short)) before the reset" }
-            if s.inProgress { tip = "Running now · \(Int((s.peakUsed * 100).rounded()))% used so far" }
-            return SessionBar(peak: min(max(s.peakUsed, 0), 1), hitLimit: s.hitLimit, inProgress: s.inProgress, dayLabel: label, tooltip: tip)
-        }
-        let week = sessions.filter { !$0.inProgress && $0.start > now.addingTimeInterval(-7 * 86400) }
-        var chips: [(color: PastWeeksModel.ChipDot, text: String)] = []
-        if !week.isEmpty {
-            let hits = week.filter(\.hitLimit).count
-            chips.append((.rose, "\(hits) of \(week.count) hit the limit"))
-            let avg = week.map(\.peakUsed).reduce(0, +) / Double(week.count)
-            chips.append((.azure, "\(Int((avg * 100).rounded()))% avg peak"))
-        }
-        return SessionHistoryModel(provider: p, bars: bars, warnAt: warnAt, chips: chips)
     }
 }

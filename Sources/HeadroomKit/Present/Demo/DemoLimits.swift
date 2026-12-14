@@ -49,35 +49,35 @@ extension Demo {
         let ultra = PlanCatalog.claude(subscriptionType: "max", rateLimitTier: "default_claude_max_20x")
         let team = PlanCatalog.claude(subscriptionType: "team", rateLimitTier: "default_claude_max_5x")
         let quiet = (used: 0.42, resetsInHours: 2.53)
-        func claude(_ name: String, _ note: String, session: (used: Double, resetsInHours: Double)? = quiet, plan: PlanInfo? = max, _ limits: [DemoLimit],
+        func claude(_ name: String, session: (used: Double, resetsInHours: Double)? = quiet, plan: PlanInfo? = max, _ limits: [DemoLimit],
                     cost: Int64 = 96_400_000) -> PaceScenario {
-            PaceScenario(name: name, inputs: [everyLimit(.claude, plan: plan, session: session, limits: limits, cost: cost, now: now)], note: note)
+            PaceScenario(name: name, inputs: [everyLimit(.claude, plan: plan, session: session, limits: limits, cost: cost, now: now)])
         }
         return [
-            claude("every-01-calm", "All three limits, Fable not in use", [.init(left: 0.61), .init("Fable", left: 0.70, inUse: false)]),
-            claude("every-02-fable-leads", "Fable 12% left and in use: it takes the lead", [.init(left: 0.61), .init("Fable", left: 0.12)]),
-            claude("every-03-fable-out", "Fable out and in use; other models still work", [.init(left: 0.61), .init("Fable", left: 0)]),
-            claude("every-04-fable-out-quiet", "Fable out, not in use: the week keeps the lead", [.init(left: 0.61), .init("Fable", left: 0, inUse: false)]),
-            claude("every-05-session-rose", "The session nearly used; the week still leads", session: (0.92, 0.8), [.init(left: 0.61), .init("Fable", left: 0.70, inUse: false)]),
-            claude("every-06-session-hit", "Paused until the session resets", session: (1, 2.53), [.init(left: 0.61), .init("Fable", left: 0.70, inUse: false)]),
-            claude("every-07-week-out", "Everything else waits for the week", session: (0.20, 2.53), [.init(left: 0), .init("Fable", left: 0.40)]),
-            claude("every-08-week-tight", "No session; the week very tight, Fable roomy", session: nil, plan: ultra,
+            claude("every-01-calm", [.init(left: 0.61), .init("Fable", left: 0.70, inUse: false)]), // All three limits, Fable not in use
+            claude("every-02-fable-leads", [.init(left: 0.61), .init("Fable", left: 0.12)]), // Fable 12% left and in use: it takes the lead
+            claude("every-03-fable-out", [.init(left: 0.61), .init("Fable", left: 0)]), // Fable out and in use; other models still work
+            claude("every-04-fable-out-quiet", [.init(left: 0.61), .init("Fable", left: 0, inUse: false)]), // Fable out, not in use: the week keeps the lead
+            claude("every-05-session-rose", session: (0.92, 0.8), [.init(left: 0.61), .init("Fable", left: 0.70, inUse: false)]), // The session nearly used; the week still leads
+            claude("every-06-session-hit", session: (1, 2.53), [.init(left: 0.61), .init("Fable", left: 0.70, inUse: false)]), // Paused until the session resets
+            claude("every-07-week-out", session: (0.20, 2.53), [.init(left: 0), .init("Fable", left: 0.40)]), // Everything else waits for the week
+            claude("every-08-week-tight", session: nil, plan: ultra, // No session; the week very tight, Fable roomy
                    [.init(left: 0.17, renews: 46.7), .init("Fable", left: 0.62, renews: 46.68, inUse: false)], cost: 1_505_440_000),
-            claude("every-09-ultra-fable", "No session; Fable 9% left, in use", session: nil, plan: ultra,
+            claude("every-09-ultra-fable", session: nil, plan: ultra, // No session; Fable 9% left, in use
                    [.init(left: 0.55, renews: 46.7), .init("Fable", left: 0.09, renews: 46.68)], cost: 1_180_200_000),
-            claude("every-10-team-session", "No weekly; Fable leads, the session warns", session: (0.84, 2.53), plan: team, [.init("Fable", left: 0.38, renews: 55)], cost: 61_100_000),
-            claude("every-11-team-quiet", "No weekly; Fable leads even when not in use", session: (0.50, 2.53), plan: team,
+            claude("every-10-team-session", session: (0.84, 2.53), plan: team, [.init("Fable", left: 0.38, renews: 55)], cost: 61_100_000), // No weekly; Fable leads, the session warns
+            claude("every-11-team-quiet", session: (0.50, 2.53), plan: team, // No weekly; Fable leads even when not in use
                    [.init("Fable", left: 0.65, renews: 54, inUse: false)], cost: 22_400_000),
-            claude("every-12-renewals-differ", "Fable 5% left but renews tonight: a tick, no line", [.init(left: 0.61), .init("Fable", left: 0.05, renews: 7)]),
+            claude("every-12-renewals-differ", [.init(left: 0.61), .init("Fable", left: 0.05, renews: 7)]), // Fable 5% left but renews tonight: a tick, no line
             PaceScenario(name: "every-13-codex-plus", inputs: [everyLimit(.codex, plan: PlanCatalog.codex(planType: "plus"), session: (0.30, 3.4),
-                         limits: [.init(left: 0.48, renews: 80)], cost: 38_200_000, now: now)], note: "A session and a week, nothing scoped"),
+                         limits: [.init(left: 0.48, renews: 80)], cost: 38_200_000, now: now)]), // A session and a week, nothing scoped
             PaceScenario(name: "every-14-codex-free", inputs: [everyLimit(.codex, plan: PlanCatalog.codex(planType: "free"),
-                         limits: [.init(left: 0.73, renews: 19 * 24, days: 30)], cost: nil, now: now)], note: "One 30-day window, no tiles"),
+                         limits: [.init(left: 0.73, renews: 19 * 24, days: 30)], cost: nil, now: now)]), // One 30-day window, no tiles
             PaceScenario(name: "every-15-codex-model", inputs: [everyLimit(.codex, plan: PlanCatalog.codex(planType: "pro"), session: (0.30, 3.4),
-                         limits: [.init(left: 0.48, renews: 80), .init("GPT-6 Astra", left: 0.22, renews: 80)], cost: 212_700_000, now: now)], note: "A Codex model limit leads"),
+                         limits: [.init(left: 0.48, renews: 80), .init("GPT-6 Astra", left: 0.22, renews: 80)], cost: 212_700_000, now: now)]), // A Codex model limit leads
             PaceScenario(name: "every-16-gemini-pool", inputs: [everyLimit(.gemini, plan: PlanCatalog.gemini(.pro), session: (0.20, 4),
-                         limits: [.init(left: 0.80), .init("Claude and GPT", left: 0.35)], cost: nil, now: now)], note: "The Claude and GPT pool leads"),
-            claude("every-17-three-models", "Three model limits: the tiles become rows",
+                         limits: [.init(left: 0.80), .init("Claude and GPT", left: 0.35)], cost: nil, now: now)]), // The Claude and GPT pool leads
+            claude("every-17-three-models", // Three model limits: the tiles become rows
                    [.init(left: 0.61), .init("Fable", left: 0.70, inUse: false), .init("Sonnet 5.5", left: 0.88, inUse: false), .init("Claude Design", left: 0.54, inUse: false)]),
         ]
     }
