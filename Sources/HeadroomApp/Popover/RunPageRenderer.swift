@@ -105,10 +105,8 @@ private extension Canvas {
         let kx = x + (m.live ? 7 + 8 : 11 + 7)
         let key = Text(s.key, F.sf(12.5, 650), tone)
         key.draw(x: kx, capCenter: mid, in: ctx)
-        if let detail = s.detail, !detail.isEmpty {
-            let dx = kx + key.width + 5
-            Text("· " + detail, F.sf(12.5, 500), t.muted, fit: right - dx).draw(x: dx, capCenter: mid, in: ctx)
-        }
+        let dx = kx + key.width + 5
+        if let detail = s.detail, !detail.isEmpty { text("· " + detail, F.sf(12.5, 500), t.muted, x: dx, mid: mid, fit: right - dx) }
     }
 
     // MARK: Question
@@ -119,16 +117,13 @@ private extension Canvas {
         let pad: CGFloat = 11, inner = w - pad * 2
         let text = TextBlock(q.text, F.sf(13.5, 500), t.ink, width: inner, lineHeight: 18.5, kern: -0.05)
         let offered = offered(q, width: inner)
-        let buttons = RunCardRenderer.answerButtons(m)
-        let headTop = y + 10
-        let textTop = headTop + 16 + 6
-        var bottom = textTop + text.height
-        let offeredTop = bottom + 6
-        if let offered { bottom = offeredTop + offered.height }
-        let buttonsTop = bottom + 11
-        if !buttons.isEmpty { bottom = buttonsTop + 26 }
-        let rect = CGRect(x: x, y: y, width: w, height: bottom + pad - y)
-        y += rect.height
+        let buttons = RunCardRenderer.buttons(m)
+        let top = y, headTop = top + 10, textTop = headTop + 16 + 6, offeredTop = textTop + text.height + 6
+        y = offered.map { offeredTop + $0.height } ?? offeredTop - 6
+        let buttonsTop = y + 11
+        if !buttons.isEmpty { y = buttonsTop + 26 }
+        y += pad
+        let rect = CGRect(x: x, y: top, width: w, height: y - top)
         if let ctx {
             let shape = rounded(rect, 13)
             ctx.fillLinear(shape, [rgb(0xEE3459).fade(t.isDark ? 0.16 : 0.11), rgb(0xEE3459).fade(t.isDark ? 0.06 : 0.035)],
@@ -136,8 +131,7 @@ private extension Canvas {
             ctx.innerStroke(shape, rgb(0xFF6982).fade(t.isDark ? 0.32 : 0.42), width: 0.75)
             glyph(.needsInput, t.rose, center: CGPoint(x: x + pad + 6, y: headTop + 8), size: 12)
             // Another Mac's question without its wording names nobody (and an empty line can't be drawn).
-            Text(q.asker.isEmpty ? RunWords.needsInput : q.asker, F.sf(12, 650), t.rose, fit: inner - 20).draw(x: x + pad + 18,
-                capCenter: headTop + 8, in: ctx)
+            self.text(q.asker.isEmpty ? RunWords.needsInput : q.asker, F.sf(12, 650), t.rose, x: x + pad + 18, mid: headTop + 8, fit: inner - 20)
             text.draw(x: x + pad, top: textTop, in: ctx)
             offered?.draw(x: x + pad, top: offeredTop, in: ctx)
         }
@@ -153,11 +147,7 @@ private extension Canvas {
         let top = y
         y += max(numH + labelGap + labelH, CGFloat(facts.count) * factH)
         guard let ctx else { return }
-        let numFont = F.tab(40, 700), unitFont = F.sf(17, 650)
-        let num = Text(h.number, numFont, t.ink, kern: -1.8)
-        let numBase = baseline(top: top, font: numFont, lineHeight: numH)
-        num.draw(x: x - 1, baseline: numBase, in: ctx)
-        Text(h.unit, unitFont, t.ink.fade(0.85)).draw(x: x - 1 + num.width + 3, baseline: numBase - numFont.capHeight + 2 + unitFont.capHeight, in: ctx)
+        heroNumber(h, 40, unit: 17, kern: -1.8, x: x - 1, baseline: baseline(top: top, font: F.tab(40, 700), lineHeight: numH), gap: 3, lift: 2)
         // Facts: values right-aligned, labels right-aligned before the widest value.
         let labelFont = F.sf(11, 500)
         let values = facts.map { Text($0.value, F.tab(11.5, 650), t.ink) }
@@ -172,8 +162,7 @@ private extension Canvas {
             fy += factH
         }
         let labelRoom = w - (facts.isEmpty ? 0 : valueW + 8 + labelsW + 14)
-        Text(RunPageRenderer.countsOnly(h.label), F.tab(11.5, 500), t.muted, fit: max(labelRoom, 60))
-            .draw(x: x, capCenter: top + numH + labelGap + labelH / 2, in: ctx)
+        text(RunPageRenderer.countsOnly(h.label), F.tab(11.5, 500), t.muted, x: x, mid: top + numH + labelGap + labelH / 2, fit: max(labelRoom, 60))
     }
 
     // MARK: Meter
@@ -184,11 +173,9 @@ private extension Canvas {
         taskMap(m, track)
         y = track.maxY
         guard m.segments.contains(where: \.critical) else { return }
-        if ctx != nil {
-            for (s, cx) in zip(m.segments, RunCardRenderer.centers(m.segments, track: track)) where s.critical {
-                let done = s.fill >= 1 && !s.failed
-                diamond(center: CGPoint(x: cx, y: y + 4 + 4), size: 7.5, done ? t.ink.fade(0.82) : t.muted2, filled: done)
-            }
+        for (s, cell) in zip(m.segments, RunCardRenderer.cells(m.segments, track: track)) where s.critical && ctx != nil {
+            let done = s.fill >= 1 && !s.failed
+            diamond(center: CGPoint(x: cell.minX + cell.width / 2, y: y + 4 + 4), size: 7.5, done ? t.ink.fade(0.82) : t.muted2, filled: done)
         }
         y += 4 + 8
     }
@@ -271,7 +258,7 @@ private extension Canvas {
         y += 14 + 16 + 2
         for group in page.groups {
             if let title = group.title {
-                if ctx != nil { draw(Text(title, F.sf(11, 600), group.id == "~done" ? t.muted : t.muted2, fit: w), x: x, mid: y + 3 + 8) }
+                text(title, F.sf(11, 600), group.id == "~done" ? t.muted : t.muted2, x: x, mid: y + 3 + 8, fit: w)
                 y += 3 + 17
             }
             group.rows.forEach { taskRow($0, run: m.id) }
@@ -290,12 +277,7 @@ private extension Canvas {
         let mid = y + 12
         y += 24
         guard let ctx else { return }
-        let numFont = F.tab(25, 700), unitFont = F.sf(12.5, 650)
-        let num = Text(hero.number, numFont, t.ink, kern: -0.9)
-        let base = mid + numFont.capHeight / 2
-        num.draw(x: x - 0.5, baseline: base, in: ctx)
-        let unit = Text(hero.unit, unitFont, t.ink.fade(0.85))
-        unit.draw(x: x + num.width + 2, baseline: base - numFont.capHeight + unitFont.capHeight + 1, in: ctx)
+        let lx = heroNumber(hero, 25, unit: 12.5, kern: -0.9, x: x - 0.5, baseline: mid + F.tab(25, 700).capHeight / 2, gap: 2.5, lift: 1) + 9
         var edge = right
         if let must = page.facts.first(where: \.mustHave) {
             let v = Text(must.value, F.tab(11.5, 650), t.ink)
@@ -303,8 +285,7 @@ private extension Canvas {
             diamond(center: CGPoint(x: edge - v.width - 7, y: mid), size: 8, t.ink.fade(0.8))
             edge -= v.width + 14 + 10
         }
-        let lx = x + num.width + 2 + unit.width + 9
-        Text(RunPageRenderer.countsOnly(hero.label), F.tab(11.5, 500), t.muted, fit: edge - lx).draw(x: lx, capCenter: mid + 1, in: ctx)
+        text(RunPageRenderer.countsOnly(hero.label), F.tab(11.5, 500), t.muted, x: lx, mid: mid + 1, fit: edge - lx)
     }
 
     /// The chart: times along the top with now as a playhead; a lane per open task with its mark,
@@ -415,10 +396,6 @@ private extension Canvas {
             ctx.fill(rounded(track, trackH / 2), t.ink.fade(t.isDark ? 0.07 : 0.055))
             func bar(_ start: Double, _ end: Double) -> CGRect {
                 CGRect(x: px(start), y: track.minY, width: max(px(end) - px(start), trackH), height: trackH)
-            }
-            func failed(_ shape: CGPath, _ wash: CGFloat, _ lines: CGFloat) {
-                ctx.fill(shape, t.failure.fade(wash))
-                ctx.hatch(shape, t.failure.fade(lines))
             }
             if lane.isFinished {
                 // One band where any finished task ran, a dot where each one ended, failures hatched.

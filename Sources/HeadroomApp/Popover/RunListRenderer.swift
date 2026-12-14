@@ -87,7 +87,7 @@ private extension Canvas {
             out?.add(CGRect(x: r - l.width - 7, y: mid - 10, width: l.width + 14, height: 20), action: action, hover: 7)
             r -= l.width + 10
         }
-        if let total, ctx != nil { draw(Text(total, F.tab(11.5, 550), t.muted, fit: r - (x + 6 + caps.width + 12)), x: r, mid: mid, align: .right) }
+        if let total { text(total, F.tab(11.5, 550), t.muted, x: r, mid: mid, align: .right, fit: r - (x + 6 + caps.width + 12)) }
     }
 
     // MARK: Rows
@@ -121,7 +121,7 @@ private extension Canvas {
                 let disc = CGRect(x: r.minX + Self.tileX - 9, y: r.midY - 9, width: 18, height: 18)
                 ctx?.fill(oval(disc), t.ink.fade(0.07))
                 glyph(.more, t.muted, center: CGPoint(x: disc.midX, y: disc.midY), size: 10)
-                if ctx != nil { draw(Text(fold.line, F.tab(12, 550), t.muted, fit: r.width - Self.textX - 30), x: r.minX + Self.textX, mid: r.midY) }
+                text(fold.line, F.tab(12, 550), t.muted, x: r.minX + Self.textX, mid: r.midY, fit: r.width - Self.textX - 30)
                 chevron(up: fold.open, center: CGPoint(x: r.maxX - 14, y: r.midY), t.muted2)
                 out?.add(r, tooltip: fold.open ? "Fold the short sessions" : "Short sessions that only kept a plan list: show them",
                          action: .toggleFinished, hover: 10)
@@ -235,9 +235,7 @@ private extension Canvas {
                 stroke: color.fade(neutral ? (t.isDark ? 0.16 : 0.12) : 0.3), 0.75)
         dot(x: pill.minX + 8, mid: pill.midY, d: 7, color, glow: lead.tone.calm ? nil : 6)
         label.draw(x: pill.minX + 8 + 7 + 6, capCenter: pill.midY, in: ctx)
-        if let since = lead.since {
-            Text(since, F.tab(11.5, 500), t.muted, fit: right - pill.maxX - 8).draw(x: pill.maxX + 8, capCenter: pill.midY, in: ctx)
-        }
+        if let since = lead.since { text(since, F.tab(11.5, 500), t.muted, x: pill.maxX + 8, mid: pill.midY, fit: right - pill.maxX - 8) }
     }
 
     /// The question in its own words behind a rose rule, the answers offered, and the buttons
@@ -245,7 +243,7 @@ private extension Canvas {
     func leadQuestion(_ q: RunQuestionModel, _ m: RunCardModel) {
         let tx = x + 12, top = y
         if !q.asker.isEmpty {
-            if ctx != nil { draw(Text(q.asker, F.sf(11.5, 600), t.rose, fit: w - 12), x: tx, mid: y + 7) }
+            text(q.asker, F.sf(11.5, 600), t.rose, x: tx, mid: y + 7, fit: w - 12)
             y += 17
         }
         let text = TextBlock(q.text, F.sf(13.5, 500), t.ink, width: w - 12, lineHeight: 18.5, kern: -0.05, lines: 5)
@@ -256,10 +254,7 @@ private extension Canvas {
             draw(offered, x: tx, top: y - offered.height)
         }
         ctx?.fill(rounded(CGRect(x: x, y: top + 1, width: 2.5, height: y - top - 2), 1.25), t.rose)
-        let buttons = RunCardRenderer.answerButtons(m)
-        guard !buttons.isEmpty else { return }
-        pills(buttons, run: m.id, x: x, top: y + 11)
-        y += 11 + 26
+        runButtons(m, gap: 11)
     }
 
     /// 12 pt under what's above: the percent (or agents finished) with its counts, the time on the right, then
@@ -267,26 +262,21 @@ private extension Canvas {
     func leadMeter(_ m: RunCardModel, compact: Bool) {
         y += 12
         guard let hero = m.hero else { return }
-        let numH: CGFloat = compact ? 16 : 30
-        let mapTop = y + numH + (compact ? 6 : 9 + 14 + 6)
-        defer { y += numH + (compact ? 6 : 9) + 14 * (compact ? 0 : 1) + (compact ? 0 : 6) + 12 }
+        let numH: CGFloat = compact ? 16 : 30, map = CGRect(x: x, y: y + numH + (compact ? 6 : 9 + 14 + 6), width: w, height: 12)
+        defer { y = map.maxY }
         guard let ctx else { return }
         if compact {
             Text([Text(hero.number + hero.unit, F.tab(13, 700), t.ink), Text("  " + hero.label, F.tab(11.5, 500), t.muted)])
                 .draw(x: x, capCenter: y + numH / 2, in: ctx)
         } else {
-            let numFont = F.tab(32, 700), unitFont = F.sf(14, 650)
-            let num = Text(hero.number, numFont, t.ink, kern: -1.4)
-            let base = baseline(top: y, font: numFont, lineHeight: numH)
-            num.draw(x: x - 1, baseline: base, in: ctx)
-            Text(hero.unit, unitFont, t.ink.fade(0.85)).draw(x: x - 1 + num.width + 2, baseline: base - numFont.capHeight + 1 + unitFont.capHeight, in: ctx)
-            if let side = hero.side { Text(side, F.tab(20, 700), t.ink, kern: -0.6).draw(x: right, baseline: base, align: .right, in: ctx) }
-            let labelMid = y + numH + 9 + 7
+            let base = baseline(top: y, font: F.tab(32, 700), lineHeight: numH), labelMid = y + numH + 9 + 7
+            heroNumber(hero, 32, unit: 14, kern: -1.4, x: x - 1, baseline: base, gap: 2, lift: 1)
+            if let side = hero.side { text(side, F.tab(20, 700), t.ink, kern: -0.6, x: right, baseline: base, align: .right) }
             let caption = hero.sideCaption.map { Text($0, F.tab(11.5, 500), t.muted) }
             caption?.draw(x: right, capCenter: labelMid, align: .right, in: ctx)
-            Text(hero.label, F.tab(11.5, 500), t.muted, fit: w - (caption.map { $0.width + 12 } ?? 0)).draw(x: x, capCenter: labelMid, in: ctx)
+            text(hero.label, F.tab(11.5, 500), t.muted, x: x, mid: labelMid, fit: w - (caption.map { $0.width + 12 } ?? 0))
         }
-        taskMap(m, CGRect(x: x, y: mapTop, width: w, height: 12), barInset: 2)
+        taskMap(m, map, barInset: 2)
     }
 
     // MARK: The day's receipt
@@ -333,6 +323,6 @@ private extension Canvas {
             }
         }
         y += 10 + 10
-        Text(r.outcomes, F.tab(12, 550), t.ink.fade(0.8), fit: w).draw(x: x, capCenter: y + 7, in: ctx)
+        text(r.outcomes, F.tab(12, 550), t.ink.fade(0.8), x: x, mid: y + 7, fit: w)
     }
 }

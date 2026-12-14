@@ -55,22 +55,16 @@ enum RunCardRenderer {
         CGRect(x: x, y: top, width: Text(label, F.sf(12, 650), .black).width + 26, height: 26)
     }
 
-    /// A question's buttons: to the session where it's answered, and a resume command.
-    static func answerButtons(_ m: RunCardModel) -> [Button] {
-        (m.actions.openSession ? [("Answer in \(appName(m.provider)) \u{2197}", .openSession, .rose,
-            "Opens the session, where the question is answered")] : [])
-            + (m.actions.copyResume ? [copyResume] : [])
-    }
-
-    static let copyResume: Button = ("Copy resume", .copyResume, .plain, "Copies a command that resumes the session")
-
-    static func appName(_ p: Provider?) -> String {
-        switch p {
-        case .claude: "Claude Code"
-        case .codex: "Codex"
-        case .gemini: "Antigravity"
-        case nil: "session"
-        }
+    /// A run's ways forward. A question's (no `verb`): to the session where it's answered, and a resume command.
+    /// Your turn's and a left run's: back to the session ("Reply" on your turn, "Resume" once it has ended), close,
+    /// and the resume command.
+    static func buttons(_ m: RunCardModel, verb: String? = nil) -> [Button] {
+        let app = m.provider?.toolName ?? "session"
+        let open: Button = verb.map { ("\($0) in \(app) \u{2197}", .openSession, .pearl, "Opens the session to pick it up") }
+            ?? ("Answer in \(app) \u{2197}", .openSession, .rose, "Opens the session, where the question is answered")
+        let close: Button = (RunWords.close, .close, .plain, "Closes the run: its open tasks are set aside")
+        return (m.actions.openSession ? [open] : []) + (verb != nil && m.actions.close ? [close] : [])
+            + (m.actions.copyResume ? [("Copy resume", .copyResume, .plain, "Copies a command that resumes the session")] : [])
     }
 
     /// The parts of the run's time worth a mark: working in the pacing azure's quiet cousin
@@ -85,19 +79,14 @@ enum RunCardRenderer {
         return all.filter { $0.seconds >= 30 }
     }
 
-    /// The x of each segment's middle on `track`, as `Canvas.taskMap` lays them out.
-    static func centers(_ segs: [RunSegment], track: CGRect) -> [CGFloat] {
+    /// Each segment's cell on `track`: 3 pt inside it, as wide as its share.
+    static func cells(_ segs: [RunSegment], track: CGRect) -> [CGRect] {
+        let gap: CGFloat = segs.count > 20 ? 2 : 3
         var x = track.minX + 3
-        return mapWidths(segs, track: track).map { bw in
-            defer { x += bw + mapGap(segs) }
-            return x + bw / 2
+        return shareWidths(segs.map(\.weight), avail: track.width - 6, gap: gap, minimum: 5).map { width in
+            defer { x += width + gap }
+            return CGRect(x: x, y: track.minY + 3, width: width, height: track.height - 6)
         }
-    }
-
-    private static func mapGap(_ segs: [RunSegment]) -> CGFloat { segs.count > 20 ? 2 : 3 }
-
-    fileprivate static func mapWidths(_ segs: [RunSegment], track: CGRect) -> [CGFloat] {
-        shareWidths(segs.map(\.weight), avail: track.width - 6, gap: mapGap(segs), minimum: 5)
     }
 }
 
@@ -218,18 +207,12 @@ extension Canvas {
         }
     }
 
-    /// Your turn's (and a left run's) ways forward, 12 pt under what's above: back to the session, close, a
-    /// resume command. `verb` names the first: "Reply" on your turn, "Resume" once the session has ended.
-    func runButtons(_ m: RunCardModel, verb: String) {
-        var buttons: [RunCardRenderer.Button] = []
-        if m.actions.openSession {
-            buttons.append(("\(verb) in \(RunCardRenderer.appName(m.provider)) \u{2197}", .openSession, .pearl, "Opens the session to pick it up"))
-        }
-        if m.actions.close { buttons.append((RunWords.close, .close, .plain, "Closes the run: its open tasks are set aside")) }
-        if m.actions.copyResume { buttons.append(RunCardRenderer.copyResume) }
+    /// The run's buttons (`RunCardRenderer.buttons`) in a row, `gap` under what's above. Your turn's stop at the card's edge.
+    func runButtons(_ m: RunCardModel, verb: String? = nil, gap: CGFloat = 12) {
+        let buttons = RunCardRenderer.buttons(m, verb: verb)
         guard !buttons.isEmpty else { return }
-        pills(buttons, run: m.id, x: x, top: y + 12, limit: right)
-        y += 12 + 26
+        pills(buttons, run: m.id, x: x, top: y + gap, limit: verb == nil ? .infinity : right)
+        y += gap + 26
     }
 
     /// "Offered: A · B": a question's answers as plain text (they're given in the session).
@@ -254,21 +237,13 @@ extension Canvas {
             return progressBar(m.bar ?? TaskProgress(done: f, inFlight: 0, estimate: f), rect.insetBy(dx: 0, dy: barInset))
         }
         ctx.track(rounded(rect, 8), t)
-        let n = segs.count
-        let inner = rect.insetBy(dx: 3, dy: 3)
-        let innerR: CGFloat = n > 12 ? 2 : 3
-        var x = inner.minX
-        for (i, (s, bw)) in zip(segs, RunCardRenderer.mapWidths(segs, track: rect)).enumerated() {
-            let r = CGRect(x: x, y: inner.minY, width: bw, height: inner.height)
-            x += bw + (n > 20 ? 2 : 3)
+        let n = segs.count, innerR: CGFloat = n > 12 ? 2 : 3
+        for (i, (s, r)) in zip(segs, RunCardRenderer.cells(segs, track: rect)).enumerated() {
             let shape = rounded(r, left: i == 0 ? 5 : innerR, right: i == n - 1 ? 5 : innerR)
             ctx.fill(shape, t.meterEmpty)
             let f = CGFloat(min(max(s.fill, 0), 1))
-            if s.failed {
-                ctx.fill(shape, t.failure.fade(0.35))
-                ctx.hatch(shape, t.failure.fade(0.85))
-            }
-            guard !s.failed, f > 0 else { continue }
+            guard !s.failed else { failed(shape, 0.35, 0.85); continue }
+            guard f > 0 else { continue }
             let pc = t.cell(s.tone)
             let (top, bottom) = s.tone == .quiet ? (t.muted.fade(0.7), t.muted.fade(0.5)) : (pc.top, pc.bottom)
             if f >= 1 {
@@ -300,6 +275,28 @@ extension Canvas {
                 ctx.fillVertical(rounded(CGRect(x: r.minX, y: r.minY, width: max(done, r.height), height: r.height), r.height / 2), colors.top, colors.bottom)
             }
         }
+    }
+
+    /// A failure's texture: a wash of the failure colour, hatched in it.
+    func failed(_ shape: CGPath, _ wash: CGFloat, _ lines: CGFloat) {
+        ctx?.fill(shape, t.failure.fade(wash))
+        ctx?.hatch(shape, t.failure.fade(lines))
+    }
+
+    /// One line cut with an ellipsis to `fit`, its capitals centered on `mid`.
+    func text(_ s: String, _ font: NSFont, _ color: NSColor, x: CGFloat, mid: CGFloat, align: NSTextAlignment = .left, fit: CGFloat) {
+        if ctx != nil { draw(Text(s, font, color, fit: fit), x: x, mid: mid, align: align) }
+    }
+
+    /// The hero's number from `x` with its unit raised to the number's cap line, `lift` under it. Returns where the unit ends.
+    @discardableResult
+    func heroNumber(_ h: RunHeroModel, _ size: CGFloat, unit unitSize: CGFloat, kern: CGFloat, x: CGFloat, baseline: CGFloat, gap: CGFloat,
+                    lift: CGFloat) -> CGFloat {
+        let font = F.tab(size, 700), unitFont = F.sf(unitSize, 650)
+        let number = Text(h.number, font, t.ink, kern: kern), unit = Text(h.unit, unitFont, t.ink.fade(0.85))
+        draw(number, x: x, baseline: baseline)
+        draw(unit, x: x + number.width + gap, baseline: baseline - font.capHeight + lift + unitFont.capHeight)
+        return x + number.width + gap + unit.width
     }
 
     /// The must-have mark: a small diamond.
@@ -362,8 +359,8 @@ extension Canvas {
                     ly += value.height + 4
                 }
             } else if let detail = row.detail {
-                Text(detail, F.sf(11, 500), row.detailTone == .quiet ? t.muted : t.run(row.detailTone, glyph: row.glyph), fit: right - titleX)
-                    .draw(x: titleX, capCenter: y + rowHeight + 1, in: ctx)
+                text(detail, F.sf(11, 500), row.detailTone == .quiet ? t.muted : t.run(row.detailTone, glyph: row.glyph), x: titleX,
+                     mid: y + rowHeight + 1, fit: right - titleX)
             }
         }
         if let run, row.opens {
