@@ -63,7 +63,8 @@ private extension Canvas {
             if let facts = page?.facts, !facts.isEmpty {
                 // "56m · 598K tokens · ~$3.83".
                 if ctx != nil {
-                    let parts = facts.map { [Text($0.value, F.tab(12, 650), t.ink.fade(0.9))] + ($0.label == "Tokens" ? [Text(" tokens", F.sf(12, 500), t.muted)] : []) }
+                    let parts = facts.map { [Text($0.value, F.tab(12, 650), t.ink.fade(0.9))] + ($0.label == "Tokens" ? [Text(" tokens", F.sf(12,
+                        500), t.muted)] : []) }
                     draw(Text(Array(parts.joined(separator: [Text(" · ", F.sf(12, 500), t.muted2)]))), x: x, mid: y + 5 + 8)
                 }
                 y += 5 + 16
@@ -135,7 +136,8 @@ private extension Canvas {
             ctx.innerStroke(shape, rgb(0xFF6982).fade(t.isDark ? 0.32 : 0.42), width: 0.75)
             glyph(.needsInput, t.rose, center: CGPoint(x: x + pad + 6, y: headTop + 8), size: 12)
             // Another Mac's question without its wording names nobody (and an empty line can't be drawn).
-            Text(q.asker.isEmpty ? RunWords.needsInput : q.asker, F.sf(12, 650), t.rose, fit: inner - 20).draw(x: x + pad + 18, capCenter: headTop + 8, in: ctx)
+            Text(q.asker.isEmpty ? RunWords.needsInput : q.asker, F.sf(12, 650), t.rose, fit: inner - 20).draw(x: x + pad + 18,
+                capCenter: headTop + 8, in: ctx)
             text.draw(x: x + pad, top: textTop, in: ctx)
             offered?.draw(x: x + pad, top: offeredTop, in: ctx)
         }
@@ -397,7 +399,8 @@ private extension Canvas {
         let trackH: CGFloat = 6
         for (lane, row) in zip(l.lanes, rows) {
             let labelMid = row.top + 4.5
-            glyph(lane.glyph, lane.isFinished && lane.glyph == .done ? t.muted : t.run(lane.tone, glyph: lane.glyph), center: CGPoint(x: x + 5, y: labelMid), size: 10)
+            glyph(lane.glyph, lane.isFinished && lane.glyph == .done ? t.muted : t.run(lane.tone, glyph: lane.glyph), center: CGPoint(x: x + 5,
+                y: labelMid), size: 10)
             row.title.draw(x: x + glyphW, capCenter: labelMid, in: ctx)
             var mx = x + glyphW + row.title.width
             if lane.mustHave {
@@ -426,7 +429,8 @@ private extension Canvas {
                 // A dot per task only while they can be told apart.
                 for b in lane.bars where lane.bars.count <= RunLanesModel.dotCap {
                     let ex = max(px(b.end) - trackH / 2, px(b.start) + trackH / 2)
-                    ctx.fill(oval(CGRect(x: ex - 2, y: track.midY - 2, width: 4, height: 4)), b.kind == .failed ? t.failure : t.ink.fade(t.isDark ? 0.7 : 0.55))
+                    ctx.fill(oval(CGRect(x: ex - 2, y: track.midY - 2, width: 4, height: 4)),
+                        b.kind == .failed ? t.failure : t.ink.fade(t.isDark ? 0.7 : 0.55))
                 }
                 continue
             }

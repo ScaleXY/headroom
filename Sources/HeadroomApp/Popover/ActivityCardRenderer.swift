@@ -50,7 +50,8 @@ enum ActivityCardRenderer {
                 head.draw(x: x0, baseline: baseline(top: c.y, font: F.sf(11, 600), lineHeight: 13), in: ctx)
                 c.out?.add(CGRect(x: x0 - 4, y: c.y - 4, width: head.width + 8, height: 21), tooltip: "Break down by model, project or token class",
                            action: .breakdownMenu(m.provider), hover: 6)
-                c.text("incl. cached reads", F.sf(11, 500), theme.muted2, x: c.right, baseline: baseline(top: c.y, font: F.sf(11, 500), lineHeight: 13), align: .right)
+                c.text("incl. cached reads", F.sf(11, 500), theme.muted2, x: c.right, baseline: baseline(top: c.y, font: F.sf(11, 500),
+                    lineHeight: 13), align: .right)
             }
             c.y += 13 + 3
             let rowH: CGFloat = 22.8
@@ -64,7 +65,8 @@ enum ActivityCardRenderer {
                     ctx.fill(rounded(track, 2.5), theme.isDark ? white(0.06) : black(0.05))
                     ctx.fill(rounded(CGRect(x: barX, y: track.minY, width: max(2, barW * CGFloat(min(max(row.share, 0), 1))), height: 5), 2.5),
                              theme.providerTone(m.provider, CGFloat(ProviderTone.modelBar)))
-                    c.text(NumberFormat.dollars(micros: row.micros, style: .precise), F.tab(12, 650), theme.ink, x: c.right - pctW - gap, baseline: b, align: .right)
+                    c.text(NumberFormat.dollars(micros: row.micros, style: .precise), F.tab(12, 650), theme.ink, x: c.right - pctW - gap, baseline: b,
+                        align: .right)
                     c.text("\(Int((row.share * 100).rounded()))%", F.tab(11, 500), theme.ink.fade(0.5), x: c.right, baseline: b, align: .right)
                 }
                 c.y += rowH
@@ -237,7 +239,8 @@ private extension Canvas {
         let edge = right - max(cost.width, rates.width) - 10
         let short = m.spanLabel.components(separatedBy: " · ").first ?? m.spanLabel
         let rows: [(x: CGFloat, mid: CGFloat)] = [(tx + sub.width + 6, y + 27), (tx + name.width + 8, y + 9)]
-        let fits = [m.spanLabel, short].lazy.flatMap { text in rows.lazy.filter { Text(text, font, .black).width + chrome <= edge - $0.x }.map { ($0.x, $0.mid, text) } }
+        let fits = [m.spanLabel, short].lazy.flatMap { text in rows.lazy.filter { Text(text, font,
+            .black).width + chrome <= edge - $0.x }.map { ($0.x, $0.mid, text) } }
         let place = fits.first ?? (rows[0].x, rows[0].mid, Text.shorten(m.spanLabel, font: font, width: edge - rows[0].x - chrome))
         let label = Text(place.2, font, t.ink)
         let chip = CGRect(x: place.0, y: place.1 - 8, width: chrome + label.width, height: 16)

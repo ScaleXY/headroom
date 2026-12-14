@@ -159,7 +159,8 @@ final class StatusItemController: NSObject {
         let reset = model.nextSessionReset(now: now)
         var items: [NSMenuItem?] = [
             MenuAction(on ? "Turn Off" : "Turn On · \(effective(model.settings.awakeDuration).title)") {
-                if self.caffeinate.isOn { self.caffeinate.stop() } else { self.startAwake(self.model.settings.awakeDuration, modes: self.model.settings.awakeModes) }
+                if self.caffeinate.isOn { self.caffeinate.stop() } else { self.startAwake(self.model.settings.awakeDuration,
+                    modes: self.model.settings.awakeModes) }
             },
             on ? MenuAction(caffeinate.until.map { "On until " + TimeFormat.shortDayTime($0, now: now, calendar: .current, locale: .current) }
                 ?? "On until you turn it off", enabled: false) : nil,
@@ -223,7 +224,8 @@ final class StatusItemController: NSObject {
             model.settings[keyPath: key] = value
             if fans.isOn { fans.start(interactive: false) }
         }
-        func temperature(_ title: String, _ key: ReferenceWritableKeyPath<AppSettings, Int>, choices: [Int], allowed: @escaping (Int) -> Bool, help: String) -> NSMenuItem {
+        func temperature(_ title: String, _ key: ReferenceWritableKeyPath<AppSettings, Int>, choices: [Int], allowed: @escaping (Int) -> Bool,
+            help: String) -> NSMenuItem {
             let value = settings[keyPath: key]
             return MenuAction("\(title): \(value) °C", tip: help, sub: NSMenu(choices.map { choice in
                 MenuAction("\(choice) °C", state: choice == value ? .on : .off, enabled: allowed(choice)) { if allowed(choice) { picked(key, choice) } }

@@ -268,7 +268,8 @@ enum GlideChartRenderer {
         let evenY = Y(1 - (evenAt - from) / span)
         // Leave it out when it would sit on the end label; the dashed line reads on its own.
         guard !CGRect(x: X(evenAt) - 30, y: evenY - 14, width: 60, height: 16).intersects(endRect) else { return }
-        drawOutlined(Text("ON TRACK", F.sf(8.5, 650), theme.chartLabel, kern: 0.6), center: CGPoint(x: X(evenAt), y: evenY - 6), outline: theme.cardSolid, ctx: ctx)
+        drawOutlined(Text("ON TRACK", F.sf(8.5, 650), theme.chartLabel, kern: 0.6), center: CGPoint(x: X(evenAt), y: evenY - 6),
+            outline: theme.cardSolid, ctx: ctx)
     }
 
     private static func drawGhostLabels(_ g: GlideModel, ends: [CGPoint], lead: CGPoint, avoid: [CGRect], width W: CGFloat, bottom: CGFloat,

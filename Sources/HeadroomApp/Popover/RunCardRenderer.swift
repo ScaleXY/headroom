@@ -57,7 +57,8 @@ enum RunCardRenderer {
 
     /// A question's buttons: to the session where it's answered, and a resume command.
     static func answerButtons(_ m: RunCardModel) -> [Button] {
-        (m.actions.openSession ? [("Answer in \(appName(m.provider)) \u{2197}", .openSession, .rose, "Opens the session, where the question is answered")] : [])
+        (m.actions.openSession ? [("Answer in \(appName(m.provider)) \u{2197}", .openSession, .rose,
+            "Opens the session, where the question is answered")] : [])
             + (m.actions.copyResume ? [copyResume] : [])
     }
 
@@ -234,7 +235,8 @@ extension Canvas {
     /// "Offered: A · B": a question's answers as plain text (they're given in the session).
     func offered(_ q: RunQuestionModel, width: CGFloat) -> TextBlock? {
         guard !q.options.isEmpty else { return nil }
-        return TextBlock(Text([Text("Offered: ", F.sf(11.5, 500), t.muted), Text(q.options.joined(separator: " · "), F.sf(11.5, 600), t.ink.fade(0.78))]).string,
+        return TextBlock(Text([Text("Offered: ", F.sf(11.5, 500), t.muted), Text(q.options.joined(separator: " · "), F.sf(11.5, 600),
+            t.ink.fade(0.78))]).string,
                          width: width, lineHeight: 15.5)
     }
 
@@ -316,7 +318,8 @@ extension Canvas {
         // An opened row's labelled lines stand in for the one-line note.
         let px = titleX - 8, pw = right - px
         let lines = run == nil ? nil : row.details?.map {
-            (Text($0.label, F.sf(10.5, 650), t.muted), TextBlock($0.value, F.sf(11.5, 500), t.ink.fade(0.86), width: w - 17 + 8 - 20 - labelWidth, lineHeight: 15))
+            (Text($0.label, F.sf(10.5, 650), t.muted), TextBlock($0.value, F.sf(11.5, 500), t.ink.fade(0.86), width: w - 17 + 8 - 20 - labelWidth,
+                lineHeight: 15))
         }
         let panel = lines.map { 8 + $0.reduce(0) { $0 + $1.1.height } + CGFloat(max($0.count - 1, 0)) * 4 + 8 }
         let h = rowHeight + (panel.map { $0 + 4 } ?? (row.detail == nil ? 0 : RunCardRenderer.detailHeight))
@@ -324,7 +327,8 @@ extension Canvas {
         if let ctx {
             let mid = y + rowHeight / 2
             let summary = row.kind != .task
-            glyph(row.glyph, summary ? t.muted2 : row.glyph == .done ? t.muted : t.run(row.tone, glyph: row.glyph), center: CGPoint(x: ix + 5, y: mid), size: 10)
+            glyph(row.glyph, summary ? t.muted2 : row.glyph == .done ? t.muted : t.run(row.tone, glyph: row.glyph), center: CGPoint(x: ix + 5,
+                y: mid), size: 10)
             // Right side: the disclosure, then tokens, then steps.
             var edge = right
             if row.opens {
@@ -333,7 +337,8 @@ extension Canvas {
                     : polyline([(c.x - 1.5, c.y - 3), (c.x + 1.5, c.y), (c.x - 1.5, c.y + 3)]), t.muted2, width: 1.4, cap: .round, join: .round)
                 edge -= 7 + 8
             }
-            for figure in [row.tokens.map { Text($0, F.tab(11, 500), t.muted2) }, row.steps.map { Text($0, F.tab(11.5, 600), t.ink.fade(row.quiet ? 0.45 : 0.7)) }] {
+            for figure in [row.tokens.map { Text($0, F.tab(11, 500), t.muted2) }, row.steps.map { Text($0, F.tab(11.5, 600),
+                t.ink.fade(row.quiet ? 0.45 : 0.7)) }] {
                 guard let figure else { continue }
                 figure.draw(x: edge, capCenter: mid, align: .right, in: ctx)
                 edge -= figure.width + 8

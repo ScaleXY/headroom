@@ -42,7 +42,8 @@ enum UpdateBannerRenderer {
         func progress(_ p: Double?) {
             let track = CGRect(x: tx, y: r.maxY - 9, width: r.maxX - 16 - tx, height: 3)
             ctx.fill(rounded(track, 1.5), t.meterTrack)
-            ctx.fillVertical(rounded(CGRect(x: track.minX, y: track.minY, width: max(3, track.width * (p ?? 1)), height: track.height), 1.5), accent.top, accent.bottom)
+            ctx.fillVertical(rounded(CGRect(x: track.minX, y: track.minY, width: max(3, track.width * (p ?? 1)), height: track.height), 1.5),
+                accent.top, accent.bottom)
         }
         switch state {
         case .available, .ready:

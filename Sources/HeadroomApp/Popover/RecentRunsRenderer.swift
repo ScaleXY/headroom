@@ -34,7 +34,8 @@ enum RecentRunsRenderer {
                 duration.draw(x: c.right, capCenter: cost == nil ? mid : mid + 8, align: .right, in: ctx)
                 let tx = c.x + 26, room = c.right - max(cost?.width ?? 0, duration.width) - 12 - tx
                 Text(r.title, F.sf(12.5, 600), t.ink, kern: -0.05, fit: room).draw(x: tx, capCenter: mid - 7, in: ctx)
-                Text(r.glyph == .done ? r.when : r.when + " · " + r.outcome.lowercased(), F.sf(11, 500), t.muted, fit: room).draw(x: tx, capCenter: mid + 8, in: ctx)
+                Text(r.glyph == .done ? r.when : r.when + " · " + r.outcome.lowercased(), F.sf(11, 500), t.muted, fit: room).draw(x: tx,
+                    capCenter: mid + 8, in: ctx)
             }
             if m.more > 0 {
                 c.ctx?.fill(CGRect(x: c.x, y: c.y, width: c.w, height: 0.5), t.separator)

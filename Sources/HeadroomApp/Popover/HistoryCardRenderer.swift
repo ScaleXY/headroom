@@ -32,7 +32,8 @@ enum HistoryCardRenderer {
             let glide = GlideModel(hours: hours, windowStart: r.start, nowT: min(endT, hours), points: points,
                                    projectionEnd: (min(endT, hours), max(0, 1 - r.finalUsed)), runsOut: false, endLabel: nil,
                                    state: .onPace, brandLine: provider)
-            GlideChartRenderer.draw(glide, rect: CGRect(x: c.x, y: top + 28 + 14, width: c.w, height: glideH), theme: theme, ctx: ctx, calendar: calendar, locale: locale)
+            GlideChartRenderer.draw(glide, rect: CGRect(x: c.x, y: top + 28 + 14, width: c.w, height: glideH), theme: theme, ctx: ctx,
+                calendar: calendar, locale: locale)
             let rows = Canvas(ctx, theme, x: c.x, y: top + 28 + 14 + glideH + 12, w: c.w)
             rows.detailRows([
                 DetailRowModel(icon: .ring(used: min(r.finalUsed, 1), level: r.ranOut ? .rose : .normal), label: "Outcome", value: outcome(r),

@@ -38,7 +38,8 @@ enum SiblingRenderer {
     /// The recessed track with its fill, then `content` on top.
     private static func tile(_ t: SiblingModel, rect: CGRect, radius: CGFloat, dim: Double, theme: Theme, ctx: CGContext, content: () -> Void) {
         let track = Tile.track(dark: theme.isDark)
-        ReservoirRenderer.recessed(rounded(rect, radius), fill: track.fill, stroke: track.stroke, alpha: CGFloat(dim * (t.moot ? Tile.mootAlpha : 1)), ctx: ctx) {
+        ReservoirRenderer.recessed(rounded(rect, radius), fill: track.fill, stroke: track.stroke, alpha: CGFloat(dim * (t.moot ? Tile.mootAlpha : 1)),
+            ctx: ctx) {
             drawFill(t, rect: rect, theme: theme, ctx: ctx)
             content()
         }

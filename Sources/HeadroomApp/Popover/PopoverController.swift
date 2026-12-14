@@ -578,7 +578,8 @@ final class CardsView: RegionView {
         }
         if page, let week = historyWeek, let records = weekRecords[week.provider], week.index <= records.count {
             stack([week], \.provider) {
-                HistoryCardRenderer.draw(provider: $0.provider, record: $0.index < records.count ? records[$0.index] : nil, origin: $1, width: cw, theme: t, ctx: ctx)
+                HistoryCardRenderer.draw(provider: $0.provider, record: $0.index < records.count ? records[$0.index] : nil, origin: $1, width: cw,
+                    theme: t, ctx: ctx)
             }
             return y + 4
         }
@@ -596,7 +597,8 @@ final class CardsView: RegionView {
         }
         if tab == PopoverRootView.runsTab {
             if let card = detailCard {
-                return RunPageRenderer.draw(card, style: model.settings.runPageStyle, origin: CGPoint(x: pad, y: y), width: cw, theme: t, ctx: ctx, out: out) + 2
+                return RunPageRenderer.draw(card, style: model.settings.runPageStyle, origin: CGPoint(x: pad, y: y), width: cw, theme: t, ctx: ctx,
+                    out: out) + 2
             }
             return RunListRenderer.drawPage(runsPage, showFinished: showFinished, origin: CGPoint(x: pad, y: y), width: cw, theme: t, ctx: ctx, out: out) + 2
         }
@@ -606,7 +608,8 @@ final class CardsView: RegionView {
         stack(activityCards, \.provider) { card, origin in
             var layout = ActivityCardRenderer.Layout()
             defer { chartLayouts[card.provider] = layout }
-            return ActivityCardRenderer.draw(card, mode: model.settings.activityMode, breakdown: model.settings.breakdown, origin: origin, width: cw, theme: t,
+            return ActivityCardRenderer.draw(card, mode: model.settings.activityMode, breakdown: model.settings.breakdown, origin: origin, width: cw,
+                theme: t,
                                              ctx: ctx, out: out, layout: &layout)
         }
         y += 16
@@ -769,7 +772,8 @@ final class CardsView: RegionView {
             // A press on a chart's bars: the whole span from there on a double click; otherwise grab the handle
             // under it, or start a new selection.
             let p = content(v)
-            guard tab == 1, let l = provider(at: p).flatMap({ chartLayouts[$0] }), l.barCount > 0, l.chartRect.insetBy(dx: 0, dy: -6).contains(p) else { return }
+            guard tab == 1, let l = provider(at: p).flatMap({ chartLayouts[$0] }), l.barCount > 0, l.chartRect.insetBy(dx: 0,
+                dy: -6).contains(p) else { return }
             let i = barIndex(p, in: l), s = selection ?? 0..<l.barCount
             if event.clickCount == 2 {
                 (selection, dragAnchor) = (i..<l.barCount, nil)
@@ -817,7 +821,8 @@ final class CardsView: RegionView {
         guard let actions = taskRun(id).map(RunsPresenter.actions) else { return }
         let session = actions.openSession || actions.copyResume
         NSMenu([
-            session ? MenuAction(actions.resume ? "Resume Session" : "Open Session", enabled: actions.openSession) { self.perform(.openSession, on: id) } : nil,
+            session ? MenuAction(actions.resume ? "Resume Session" : "Open Session", enabled: actions.openSession) { self.perform(.openSession,
+                on: id) } : nil,
             session ? MenuAction("Copy Resume Command", enabled: actions.copyResume) { self.perform(.copyResume, on: id) } : nil,
             session ? .separator() : nil,
             MenuAction("Hide This Run") { RunActions.hide(id) },

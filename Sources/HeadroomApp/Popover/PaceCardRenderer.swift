@@ -39,7 +39,8 @@ enum PaceCardRenderer {
             if !m.siblings.isEmpty {
                 let rect = CGRect(x: c.x, y: c.y + 8, width: c.w, height: SiblingRenderer.height(m.siblings.count))
                 if let ctx = c.ctx {
-                    SiblingRenderer.draw(m.siblings, provider: m.provider, dim: m.fault == nil ? 1 : m.meter?.opacity ?? 1, rect: rect, theme: theme, ctx: ctx)
+                    SiblingRenderer.draw(m.siblings, provider: m.provider, dim: m.fault == nil ? 1 : m.meter?.opacity ?? 1, rect: rect, theme: theme,
+                        ctx: ctx)
                 }
                 c.y = rect.maxY
             }
@@ -373,7 +374,8 @@ extension Canvas {
             switch row.icon {
             case .ring(let used, let level):
                 ctx.fill(rounded(icon, 6.5), plain)
-                Glyph.ring(in: icon.insetBy(dx: 4, dy: 4), fraction: CGFloat(used), color: level == .normal ? t.ink.fade(t.isDark ? 0.93 : 0.8) : t.session(level),
+                Glyph.ring(in: icon.insetBy(dx: 4, dy: 4), fraction: CGFloat(used),
+                    color: level == .normal ? t.ink.fade(t.isDark ? 0.93 : 0.8) : t.session(level),
                            track: t.isDark ? white(0.14) : black(0.12), ctx: ctx)
             case .hourglass(let highlight):
                 let lit = highlight || row.highlight
