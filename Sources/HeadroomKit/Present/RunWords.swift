@@ -81,6 +81,9 @@ public enum RunWords {
     /// "1h 26m working": time worked, which is what a run's time means everywhere but its own page.
     public static func working(_ duration: String) -> String { "\(duration) working" }
 
+    /// "1 task", "3 tasks".
+    public static func tasks(_ n: Int) -> String { n == 1 ? "1 task" : "\(n) tasks" }
+
     /// Who is asking, at the top of a question: "Switch the queries over is asking".
     public static func asking(_ task: String?) -> String { task.map { "\($0) is asking" } ?? "The agent is asking" }
     /// A plan read from the harness's own list (`plan.mirror`), not declared by the agent.

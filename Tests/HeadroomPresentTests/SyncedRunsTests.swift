@@ -44,9 +44,6 @@ extension RunDigest {
             } else {
                 #expect(phone.headline == mac.headline)
             }
-            #expect(phone.estimate == nil)
-            // Time left is worded as a range now; everything else in the line is the Mac's.
-            #expect(phone.figures.filter { !$0.hasSuffix(" left") } == mac.figures.filter { !$0.hasSuffix(" left") })
             #expect(phone.warning == mac.warning)
             #expect(phone.bar == mac.bar)
             #expect(phone.glyph == mac.glyph && phone.tone == mac.tone)
@@ -122,7 +119,7 @@ extension RunDigest {
         #expect(!c.needsInput)
         #expect(c.glyph == .stopped && c.tone == .quiet)
         #expect(!d.isLive)
-        #expect(c.question == nil && c.elapsed == nil)
+        #expect(c.question == nil)
     }
 
     @Test func alertsUseTheSameTitle() {
@@ -159,29 +156,11 @@ extension RunDigest {
         #expect(c.segments.map(\.tone) == [.neutral, .progress, .alert])
         #expect(c.segments.map(\.critical) == [true, false, false])
         #expect(c.counts == "5 of 10 tasks · 3 running")
-        #expect(c.elapsed == "1h 12m working")
         // A plan read off the harness counts steps.
         d.mirrored = true
         #expect(presenter.card(d).counts == "5 of 10 steps · 3 running")
-        // Finished: how long it worked (the time open, without a split).
         let done = presenter.card(digest(Demo.finishedRun(now: now), names: false))
-        #expect(done.elapsed == "1h 42m working")
         #expect(done.counts == "4 of 4 tasks")
-    }
-
-    @Test func theEstimateIsARangeOfClockTimesNotSecondsFromTheLastEvent() {
-        var d = digest(Demo.declaredRun(now: now), names: false)
-        d.etaSeconds = 26 * 60
-        // The finish the Mac synced, as time from now: no longer anchored to the last event.
-        d.finishAt = now.addingTimeInterval(26 * 60)
-        #expect(presenter.card(d).figures.contains("about 26m left"))
-        d.finishLow = now.addingTimeInterval(20 * 60); d.finishHigh = now.addingTimeInterval(35 * 60)
-        #expect(presenter.card(d).figures.contains("20–35m left"))
-        d.finishLow = now.addingTimeInterval(40 * 60); d.finishHigh = now.addingTimeInterval(90 * 60)
-        #expect(presenter.card(d).figures.contains("40m–2h left"))
-        // A finish that's passed says nothing.
-        d.finishLow = nil; d.finishHigh = nil; d.finishAt = now.addingTimeInterval(-60)
-        #expect(!presenter.card(d).figures.contains { $0.hasSuffix("left") })
     }
 
     @Test func theLimitTimelineRunsFromNowToTheFinish() throws {
@@ -189,10 +168,7 @@ extension RunDigest {
         d.limit = TaskLimitOutlook(provider: .claude, pauseAt: now.addingTimeInterval(30 * 60), resumeAt: now.addingTimeInterval(80 * 60),
                                    finishAt: now.addingTimeInterval(105 * 60), tokensNeeded: 1_100_000, roomTokens: 600_000, share: 0.62)
         let t = try #require(presenter.card(d).timeline)
-        #expect(t.spans.map(\.kind) == [.working, .paused, .working])
-        #expect(t.ticks.map(\.label) == ["now", "window empty", "resets", "done"])
-        #expect(t.ticks.map(\.time) == ["8 AM", "8:30 AM", "9:20 AM", "~9:45 AM"])
-        #expect(abs(t.spans[0].end - 30.0 / 105) < 1e-9)
+        #expect([t.pause, t.resume, t.finish] == ["8:30 AM", "9:20 AM", "~9:45 AM"])
         #expect(t.note == "Using 62% of what Claude is spending now · needs about 1.1M more tokens, the window has room for 600K")
         // No pause in sight: no timeline.
         d.limit?.pauseAt = nil

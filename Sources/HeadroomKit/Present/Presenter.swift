@@ -63,7 +63,7 @@ public struct Presenter {
         }
 
         let age = now.timeIntervalSince(reading.fetchedAt)
-        let lastGoodClock = TimeFormat.clock(reading.fetchedAt, calendar: calendar, locale: locale)
+        let lastGoodClock = clock(reading.fetchedAt)
         let freshness = Freshness(
             text: TimeFormat.freshness(since: reading.fetchedAt, now: now),
             status: input.fault != nil ? .error : (age <= 300 ? .fresh : .stale),
@@ -77,10 +77,10 @@ public struct Presenter {
         // The banner shows from the warning level up. The detailed session panel no longer takes its
         // place on the Limits card; it is still built (below) for the widgets' session chart.
         if let s = session, s.showsBanner, let resetsAt = s.resetsAt {
-            let clock = TimeFormat.clock(resetsAt, calendar: calendar, locale: locale)
+            let at = clock(resetsAt)
             model.session = SessionBannerModel(
                 level: s.level, used: s.used, title: s.title,
-                subtitle: s.level == .blocked ? "back at \(clock)" : "\(percent(s.remaining)) left · resets \(clock)",
+                subtitle: s.level == .blocked ? "back at \(at)" : "\(percent(s.remaining)) left · resets \(at)",
                 countdown: Self.hoursMinutes(s.countdown ?? 0), caption: "to reset"
             )
         }
@@ -107,7 +107,7 @@ public struct Presenter {
             g.ghosts = stack.ghosts.map { ghost($0, start: a.windowStart, samples: input.samples[$0.window.id] ?? []) }
             g.ticks = stack.renewalTicks.map { e in
                 GlideModel.Tick(t: e.analysis.resetsAt.timeIntervalSince(a.windowStart) / 3600,
-                                label: "\(shortName(e)) renews \(TimeFormat.shortClock(e.analysis.resetsAt, calendar: calendar, locale: locale))".uppercased())
+                                label: "\(shortName(e)) renews \(shortClock(e.analysis.resetsAt))".uppercased())
             }
             model.glide = g
 
@@ -140,7 +140,7 @@ public struct Presenter {
             model.rows.append(DetailRowModel(
                 icon: .ring(used: s.used, level: s.level), label: "5-hour session",
                 value: "\(percent(s.remaining)) left",
-                suffix: w.resetsAt.map { TimeFormat.clock($0, calendar: calendar, locale: locale) }
+                suffix: w.resetsAt.map { clock($0) }
             ))
         }
         if let row = creditsRow(reading) { model.rows.append(row) }
@@ -164,7 +164,6 @@ public struct Presenter {
 
     public func sessionModule(_ s: SessionStatus, forecast f: SessionForecast, weekLeft: Double?, samples: [UsageSample] = [],
                        past: [SessionRecord] = []) -> SessionModuleModel {
-        let clock: (Date) -> String = { TimeFormat.clock($0, calendar: calendar, locale: locale) }
         var m = SessionModuleModel(level: s.level, outlook: f.outlook, tone: f.pacingState, used: f.used, elapsed: f.elapsed,
                                    projectedUsed: nil, title: s.title, subtitle: "", countdown: "", caption: "to reset", forecast: "",
                                    startLabel: f.startedAt.map(clock), endLabel: f.resetsAt.map(clock), onTop: s.showsBanner)
@@ -198,7 +197,7 @@ public struct Presenter {
             m.forecast = left >= 0.01 ? "At this rate it lasts to the reset, with \(percent(left)) to spare." : "At this rate it lasts right up to the reset."
         case .runsOut:
             if let out = f.runsOutAt, let reset = f.resetsAt {
-                m.forecast = "At this rate it runs out around \(TimeFormat.shortClock(out, calendar: calendar, locale: locale)), \(Self.hoursMinutes(reset.timeIntervalSince(out))) before the reset."
+                m.forecast = "At this rate it runs out around \(shortClock(out)), \(Self.hoursMinutes(reset.timeIntervalSince(out))) before the reset."
             }
         }
         if f.outlook != .blocked {
@@ -391,15 +390,13 @@ public struct Presenter {
 
     /// "Tue 9 AM – 2 PM".
     private func sessionSpan(_ start: Date, _ reset: Date) -> String {
-        TimeFormat.weekdayShort(start, calendar: calendar, locale: locale) + " " + TimeFormat.shortClock(start, calendar: calendar, locale: locale)
-            + " – " + TimeFormat.shortClock(reset, calendar: calendar, locale: locale)
+        TimeFormat.weekdayShort(start, calendar: calendar, locale: locale) + " " + shortClock(start) + " – " + shortClock(reset)
     }
 
     /// The 5-hour lane: every stored session that overlaps the window, clipped to it, plus the one running now.
     public func sessionLane(_ g: GlideModel, forecast f: SessionForecast, status: SessionStatus?, input: PaceInput) -> LimitsLaneModel {
         let start = g.windowStart, hours = g.hours
         func t(_ d: Date) -> Double { d.timeIntervalSince(start) / 3600 }
-        let short: (Date) -> String = { TimeFormat.shortClock($0, calendar: calendar, locale: locale) }
         let liveStart = f.isActive ? f.startedAt : nil
 
         var sessions: [LaneSession] = []
@@ -411,7 +408,7 @@ public struct Presenter {
             let peak = min(max(r.peakUsed, 0), 1)
             var tip = sessionSpan(r.start, r.resetsAt)
             if r.hitLimit {
-                tip += r.hitLimitAt.map { " · hit the limit, paused \(short($0)) until \(short(r.resetsAt))" } ?? " · hit the limit"
+                tip += r.hitLimitAt.map { " · hit the limit, paused \(shortClock($0)) until \(shortClock(r.resetsAt))" } ?? " · hit the limit"
             } else {
                 tip += " · peaked at \(percent(peak))"
             }
@@ -426,11 +423,11 @@ public struct Presenter {
             var tip = sessionSpan(s0, reset)
             if blocked {
                 let hit = (input.samples[LimitWindow.sessionID()] ?? []).first { $0.used >= 1 && $0.time >= s0 }?.time
-                tip += hit.map { " · hit the limit, paused \(short($0)) until \(short(reset))" } ?? " · hit the limit, paused until \(short(reset))"
+                tip += hit.map { " · hit the limit, paused \(shortClock($0)) until \(shortClock(reset))" } ?? " · hit the limit, paused until \(shortClock(reset))"
             } else {
                 tip += " · \(percent(f.used)) used so far"
                 if let out = f.runsOutAt {
-                    tip += " · runs out around \(TimeFormat.clock(out, calendar: calendar, locale: locale))"
+                    tip += " · runs out around \(clock(out))"
                 } else if let p = projected {
                     tip += " · about \(percent(p)) used by the reset"
                 }
@@ -527,7 +524,6 @@ public struct Presenter {
     /// The tiles under the reservoir: the 5-hour session, then the stack's siblings in their order.
     public func siblings(_ stack: LimitStack, forecast f: SessionForecast?) -> [SiblingModel] {
         var out: [SiblingModel] = []
-        let clock: (Date) -> String = { TimeFormat.clock($0, calendar: calendar, locale: locale) }
         if let s = stack.session, let f {
             var m = SiblingModel(id: LimitWindow.sessionID(), kind: .session, name: "5-hour", shortName: "5h",
                                  percentLeft: Int((s.remaining * 100).rounded()), lines: [], moot: stack.broadIsOut)
@@ -639,6 +635,9 @@ public struct Presenter {
         case .cliUsage: "agy usage"
         }
     }
+
+    func clock(_ d: Date) -> String { TimeFormat.clock(d, calendar: calendar, locale: locale) }
+    func shortClock(_ d: Date) -> String { TimeFormat.shortClock(d, calendar: calendar, locale: locale) }
 
     public func percent(_ f: Double) -> String { "\(Int((max(0, f) * 100).rounded()))%" }
 

@@ -71,17 +71,14 @@ private func run(_ id: String = "r", title: String? = nil, project: String? = ni
     @Test func declaredRunsShowThePercent() {
         // The best guess (the estimate), rounded down; no separate "by tokens" figure.
         let c = presenter.card(run(title: "Plan"))
-        #expect(c.declared && c.headline == "57%" && c.estimate == nil && c.bar != nil)
-        #expect(c.figures == ["must-haves 1 of 2", "about 25m left", "2.31M tokens"])
+        #expect(c.declared && c.headline == "57%" && c.bar != nil)
     }
 
     @Test func observedRunsCountAgents() {
         let nodes = (0..<7).map { node("~a\($0)", .done, declared: false) } + [node("~r1", .running, declared: false), node("~f", .failed, declared: false)]
         let c = presenter.card(run(declared: false, nodes: nodes))
-        #expect(!c.declared && c.bar == nil && c.estimate == nil)
+        #expect(!c.declared && c.bar == nil)
         #expect(c.headline == "8 of 9 agents finished") // a failed agent has finished too
-        // No ETA: nobody knows how many more agents will come.
-        #expect(c.figures == ["1 running", "1 failed", "2.31M tokens"])
         let compacted = presenter.card(run(declared: false, nodes: [node("~r1", .running, declared: false)], earlier: 900))
         #expect(compacted.headline == "900 of 901 agents finished")
         #expect(presenter.card(run(declared: false)).headline == "No agents yet")

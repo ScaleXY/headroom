@@ -45,22 +45,12 @@ public struct RunQuestionModel: Sendable, Hashable {
 
 /// A live run against its provider's 5-hour window: working, paused at the limit, working again.
 public struct RunTimelineModel: Sendable, Hashable {
-    public enum Kind: Sendable, Hashable { case working, paused }
-    /// Spans along the track, as fractions 0…1 of its width.
-    public struct Span: Sendable, Hashable {
-        public var kind: Kind
-        public var start: Double
-        public var end: Double
-    }
-    /// Labelled ticks: "now 1:40", "window empty 2:10", "resets 3:00", "done ~3:25".
-    public struct Tick: Sendable, Hashable {
-        public var label: String
-        public var time: String
-        public var at: Double
-        public var strong: Bool = false
-    }
-    public var spans: [Span]
-    public var ticks: [Tick]
+    /// When the window empties ("2:10 PM"); nil once it has.
+    public var pause: String?
+    /// When it resets.
+    public var resume: String
+    /// "~3:25 PM", when there's a forecast.
+    public var finish: String?
     /// "Using 62% of what Claude is spending now · needs about 1.1M more tokens, the window has room for 0.6M".
     public var note: String?
 }
@@ -163,8 +153,6 @@ public struct RunHeroModel: Sendable, Hashable {
 /// Under the meter: the state badge with a figure on its right, then a plain sentence and a
 /// quieter one, as Pace's verdict.
 public struct RunVerdictModel: Sendable, Hashable {
-    /// "2.31M tokens".
-    public var figure: String?
     /// "Working on Rewrite the routes and 2 more."
     public var primary: String?
     /// "Must-haves 2 of 3 · done around 2:40–3:00 PM at this rate."
@@ -196,10 +184,6 @@ public struct RunCardModel: Sendable, Hashable, Identifiable {
     public var bar: TaskProgress?
     /// "42%" for a declared run, "7 of 9 agents finished" for an observed one.
     public var headline: String
-    /// "~55%" when token use suggests more than was reported done.
-    public var estimate: String?
-    /// "must-haves 3 of 4", "about 25m left", "1.2M tokens".
-    public var figures: [String] = []
     public var warning: String?
     public var rows: [RunRowModel] = []
     /// Has finished rows to show or hide.
@@ -209,8 +193,6 @@ public struct RunCardModel: Sendable, Hashable, Identifiable {
     public var segments: [RunSegment] = []
     /// "5 of 11 tasks · 3 running", beside the percent.
     public var counts: String?
-    /// "1h 12m working" (live) or how long it took (finished).
-    public var elapsed: String?
     /// What it's asking, while it needs you.
     public var question: RunQuestionModel?
     /// Against the provider's window, while live and there's a forecast.
@@ -288,6 +270,33 @@ public struct RunsMenuBarModel: Sendable, Hashable {
 
 // MARK: - Presenter
 
+/// What this Mac's own runs and the ones other Macs sync have in common, for the words both say alike.
+public protocol RunSource {
+    var harness: String? { get }
+    var mustHaves: TaskMustHaves { get }
+    var tokens: Int64 { get }
+    var startedAt: Date { get }
+    var updatedAt: Date { get }
+    var mirrored: Bool { get }
+    var left: Bool { get }
+    var isSettled: Bool { get }
+    var needsInput: Bool { get }
+    var yourTurn: Bool { get }
+    /// The agent's title for the run, else the session's own.
+    var bestTitle: String? { get }
+    /// There's a plan to measure against: the agent's, or the session's own list.
+    var planned: Bool { get }
+}
+
+extension TaskRun: RunSource {
+    public var planned: Bool { hasDeclaredTasks }
+}
+
+extension RunDigest: RunSource {
+    public var bestTitle: String? { title }
+    public var planned: Bool { hasDeclaredTasks || mirrored }
+}
+
 /// Turns folded runs into cards with every word resolved, for the Mac popover and the iPhone.
 public struct RunsPresenter: Sendable {
     public var now: Date
@@ -312,6 +321,11 @@ public struct RunsPresenter: Sendable {
     public init(now: Date, calendar: Calendar = Display.calendar, locale: Locale = Display.locale, pricing: PricingEngine? = nil) {
         self.now = now; self.calendar = calendar; self.locale = locale; self.pricing = pricing
     }
+
+    /// "2:10 PM", "2 PM" and "18m" since: times as every run surface writes them.
+    func clock(_ d: Date) -> String { TimeFormat.clock(d, calendar: calendar, locale: locale) }
+    func shortClock(_ d: Date) -> String { TimeFormat.shortClock(d, calendar: calendar, locale: locale) }
+    func since(_ d: Date) -> String { TimeFormat.compact(now.timeIntervalSince(d)) }
 
     /// Finished, closed or left: it sits with the finished runs and shows a receipt.
     public static func isFinished(_ r: TaskRun) -> Bool { r.isSettled }
@@ -346,7 +360,7 @@ public struct RunsPresenter: Sendable {
             let (finished, total) = agentCounts(r)
             (fraction, figure, spokenFigure) = (total > 0 ? Double(finished) / Double(total) : 0, "\(finished)/\(total)", "\(finished) of \(total) agents finished.")
         }
-        let quietFor = TimeFormat.compact(now.timeIntervalSince(r.updatedAt))
+        let quietFor = since(r.updatedAt)
         let text = asking > 1 ? RunWords.needYou(asking) : quiet ? RunWords.quietShort(quietFor) : figure
         var spoken = "\(name): " + (quiet ? RunWords.quiet(quietFor) + "." : spokenFigure)
         if live.count > 1 { spoken += " " + RunWords.spokenLive(live.count) }
@@ -361,43 +375,26 @@ public struct RunsPresenter: Sendable {
         let declared = r.hasDeclaredTasks
         let finished = Self.isFinished(r)
         let (glyph, tone) = Self.look(r)
-        var figures: [String] = []
-        var headline: String
-        var counts: String?
-        var segments: [RunSegment] = []
-        if declared {
-            // The best guess, rounded down: the map beside it shows what it's made of.
-            headline = "\(shownPercent(r))%"
-            counts = self.counts(r, live: !finished)
-            if r.mirrored { figures.append(RunWords.fromSessionPlan) }
-            if r.mustHaves.total > 0 { figures.append("must-haves \(r.mustHaves.done) of \(r.mustHaves.total)") }
-            if !finished, let eta = etaText(r) { figures.append(eta) }
-            if !finished || r.left { segments = Self.segments(r) }
-        } else {
-            // No percent and no ETA: nobody knows how many more agents will come.
-            let (done, total) = agentCounts(r)
-            headline = total == 0 ? "No agents yet" : "\(done) of \(total) agent\(total == 1 ? "" : "s") finished"
-            let running = r.nodes.filter { $0.state == .running }.count
-            let failed = r.nodes.filter { $0.state == .failed }.count
-            if running > 0 { figures.append("\(running) running") }
-            if failed > 0 { figures.append("\(failed) failed") }
-        }
-        if r.tokens > 0 { figures.append("\(NumberFormat.tokens(r.tokens)) tokens") }
+        // The best guess, rounded down: the map beside it shows what it's made of. Without a plan,
+        // no percent: nobody knows how many more agents will come.
+        let (done, total) = agentCounts(r)
         let built = rows(r, expanded: expanded, opened: opened)
         let expandable = built.finished > 0 || built.pressing > Self.rowCap
         let timeline = finished ? nil : self.timeline(r)
         // A run given up on while it waited keeps its state, but asks nothing any more.
         let asking = r.needsInput && !r.abandoned
-        var card = RunCardModel(id: r.id, title: displayTitle(r, sayStart: sayStart), subtitle: subtitle(r), stateText: stateText(r), glyph: glyph,
+        var card = RunCardModel(id: r.id, title: displayTitle(r, sayStart: sayStart),
+                            subtitle: subtitle(r, place: Self.place(repo: r.repo, project: r.project, branch: r.branch).filter { $0 != baseTitle(r) }), stateText: stateText(r), glyph: glyph,
                             tone: tone, live: !finished, declared: declared, needsInput: asking,
-                            provider: TaskLimits.provider(named: r.harness), bar: declared ? r.progress : nil, headline: headline,
-                            estimate: nil, figures: figures, warning: timeline == nil ? r.warning : nil, rows: built.rows,
-                            expandable: expandable, expanded: expanded && expandable,
-                            segments: segments, counts: counts, elapsed: elapsed(r), question: asking ? question(r) : nil,
+                            provider: TaskLimits.provider(named: r.harness), bar: declared ? r.progress : nil,
+                            headline: declared ? "\(shownPercent(r))%" : Self.agentsHeadline(done, total),
+                            warning: timeline == nil ? r.warning : nil, rows: built.rows, expandable: expandable, expanded: expanded && expandable,
+                            segments: declared && (!finished || r.left) ? Self.segments(r) : [],
+                            counts: declared ? counts(r, live: !finished) : nil, question: asking ? question(r) : nil,
                             timeline: timeline, receipt: finished ? receipt(r) : nil, actions: Self.actions(r))
         card.hero = hero(r)
         card.verdict = verdict(r, timeline: timeline != nil)
-        card.rowsTitle = !declared ? "Agents" : r.mirrored ? "Steps" : "Tasks"
+        card.rowsTitle = Self.rowsTitle(r)
         card.page = pageModel(r, showDone: expanded, opened: opened)
         card.phase = Self.phase(r)
         card.worked = Self.worked(r)
@@ -414,7 +411,6 @@ public struct RunsPresenter: Sendable {
     func hero(_ r: TaskRun) -> RunHeroModel {
         let finished = Self.isFinished(r)
         var side: String?, caption: String?, hourglass = false
-        func clock(_ d: Date) -> String { TimeFormat.clock(d, calendar: calendar, locale: locale) }
         if finished || r.yourTurn {
             // Time worked: a session reopened days later never reads as days of work.
             let w = Self.worked(r)
@@ -435,15 +431,18 @@ public struct RunsPresenter: Sendable {
         } else if r.time.working >= 60 {
             side = Self.duration(r.time.working); caption = "working"
         }
-        if r.hasDeclaredTasks {
-            return RunHeroModel(number: "\(shownPercent(r))", unit: "%", label: counts(r, live: !finished).map { $0 } ?? "done",
-                                side: side, sideCaption: caption, hourglass: hourglass, fraction: Double(shownPercent(r)) / 100)
-        }
-        let (done, total) = agentCounts(r)
-        let running = r.nodes.filter { $0.state == .running }.count
-        let label = total == 0 ? "no agents yet" : "agent\(total == 1 ? "" : "s") finished" + (running > 0 && !finished ? " · \(running) running" : "")
-        return RunHeroModel(number: "\(done)", unit: "/\(total)", label: label, side: side, sideCaption: caption, hourglass: hourglass,
-                            fraction: total > 0 ? Double(done) / Double(total) : 0)
+        var h = Self.hero(percent: r.hasDeclaredTasks ? shownPercent(r) : nil, counts: counts(r, live: !finished), agents: agentCounts(r),
+                          running: finished ? 0 : r.nodes.filter { $0.state == .running }.count)
+        (h.side, h.sideCaption, h.hourglass) = (side, caption, hourglass)
+        return h
+    }
+
+    /// The hero's left side: the percent over its counts, or the agents finished of those seen.
+    static func hero(percent: Int?, counts: String?, agents: (finished: Int, total: Int), running: Int) -> RunHeroModel {
+        if let percent { return RunHeroModel(number: "\(percent)", unit: "%", label: counts ?? "done", fraction: Double(percent) / 100) }
+        let (done, total) = agents
+        let label = total == 0 ? "no agents yet" : "agent\(total == 1 ? "" : "s") finished" + (running > 0 ? " · \(running) running" : "")
+        return RunHeroModel(number: "\(done)", unit: "/\(total)", label: label, fraction: total > 0 ? Double(done) / Double(total) : 0)
     }
 
     /// "10:15–10:35 AM": one meridiem when both share it.
@@ -454,7 +453,6 @@ public struct RunsPresenter: Sendable {
 
     /// What's happening, in a sentence; then the figures that matter for it.
     func verdict(_ r: TaskRun, timeline: Bool) -> RunVerdictModel {
-        let figure = r.tokens > 0 ? "\(NumberFormat.tokens(r.tokens)) tokens" : nil
         let leaves = r.jobNodes.filter { $0.leaf && ($0.counted || !r.hasDeclaredTasks || ($0.state == .waiting && $0.waitReason == .you)) }
         let open = leaves.filter { !$0.state.isTerminal }.count
         var primary: String?
@@ -464,11 +462,11 @@ public struct RunsPresenter: Sendable {
             return "Working on \(first.title)" + (nodes.count > 1 ? " and \(nodes.count - 1) more." : ".")
         }
         if r.abandoned {
-            primary = open > 0 ? "Closed with \(open) \(open == 1 ? "task" : "tasks") open." : "Closed."
+            primary = open > 0 ? "Closed with \(RunWords.tasks(open)) open." : "Closed."
         } else {
             switch r.state {
             case .running where r.stale:
-                primary = "No activity for \(TimeFormat.compact(now.timeIntervalSince(r.updatedAt))). It may be waiting on something outside Headroom's view."
+                primary = "No activity for \(since(r.updatedAt)). It may be waiting on something outside Headroom's view."
             case .running:
                 primary = working(leaves.filter { $0.state == .running })
             case .waiting:
@@ -478,10 +476,10 @@ public struct RunsPresenter: Sendable {
                 case .dependency, .you: primary = RunWords.waitingOnTask + "."
                 }
             case .stopped where r.left:
-                primary = "\(open) \(open == 1 ? "task" : "tasks") left open when the session ended. Resume it to pick them up, or close the run."
+                primary = "\(RunWords.tasks(open)) left open when the session ended. Resume it to pick them up, or close the run."
             case .stopped:
                 let yours = leaves.filter { $0.state == .waiting && $0.waitReason == .you }.count
-                primary = yours > 0 && yours == open ? "What's left is yours to do." : "The agent ended its turn with \(open) \(open == 1 ? "task" : "tasks") open. Reply in the session to go on."
+                primary = yours > 0 && yours == open ? "What's left is yours to do." : "The agent ended its turn with \(RunWords.tasks(open)) open. Reply in the session to go on."
             case .done:
                 let optionalFailed = r.nodes.filter { $0.leaf && $0.importance == .optional && ($0.state == .failed || $0.state == .partial) }
                 if let first = optionalFailed.first {
@@ -512,20 +510,18 @@ public struct RunsPresenter: Sendable {
             secondary.insert(replaced.count == 1 ? "\(first.title) gave way to \(next)" : "\(replaced.count) approaches gave way to others", at: 0)
         }
         let s = secondary.joined(separator: " · ")
-        return RunVerdictModel(figure: figure, primary: primary, secondary: s.isEmpty ? nil : s.prefix(1).uppercased() + s.dropFirst())
+        return RunVerdictModel(primary: primary, secondary: s.isEmpty ? nil : s.prefix(1).uppercased() + s.dropFirst())
     }
 
     /// What the run is: the agent's declared title, else the title Claude Code or Codex gave the
     /// session. Where it runs (repo, folder, branch, Mac) goes in the subtitle, not here. Never
     /// the session id.
-    public func displayTitle(_ r: TaskRun, sayStart: Bool = false) -> String {
+    public func displayTitle(_ r: some RunSource, sayStart: Bool = false) -> String {
         let base = baseTitle(r)
         return sayStart ? base + " · " + TimeFormat.shortDayTime(r.startedAt, now: now, calendar: calendar, locale: locale) : base
     }
 
-    func baseTitle(_ r: TaskRun) -> String {
-        r.bestTitle ?? Self.untitled(r.harness)
-    }
+    func baseTitle(_ r: some RunSource) -> String { r.bestTitle ?? Self.untitled(r.harness) }
 
     /// A run nobody named: what ran it ("run", not "session": that's the 5-hour window here).
     /// Runs with the same name say when they started.
@@ -563,23 +559,27 @@ public struct RunsPresenter: Sendable {
         }
     }
 
-    func subtitle(_ r: TaskRun) -> String {
-        var parts = Self.place(repo: r.repo, project: r.project, branch: r.branch).filter { $0 != baseTitle(r) }
+    /// Where it runs (the place, or the Mac it synced from), what ran it unless the title already
+    /// says, and how long ago it moved.
+    func subtitle(_ r: some RunSource, place: [String]) -> String {
+        var parts = place
         if let h = Self.harnessName(r.harness), baseTitle(r) != Self.untitled(r.harness) { parts.append(h) }
         let age = TimeFormat.freshness(since: r.updatedAt, now: now)
         let ago = age == "now" ? "just now" : "\(age) ago"
-        parts.append(r.left ? "settled \(ago)" : Self.isFinished(r) ? "finished \(ago)" : "updated \(ago)")
+        parts.append(r.left ? "settled \(ago)" : r.isSettled ? "finished \(ago)" : "updated \(ago)")
         return parts.joined(separator: " · ")
     }
 
     /// The run's state in plain words (`RunWords`). A left run says how far it got, and that its
     /// must-haves are done when they are.
     public func stateText(_ r: TaskRun) -> String {
-        if !r.abandoned, r.state == .running, r.stale { return RunWords.quiet(TimeFormat.compact(now.timeIntervalSince(r.updatedAt))) }
+        if !r.abandoned, r.state == .running, r.stale { return RunWords.quiet(since(r.updatedAt)) }
         let s = RunWords.state(r.state, waitReason: r.waitReason, abandoned: r.abandoned, limitWarning: r.warning, left: r.left,
                                percent: r.hasDeclaredTasks ? shownPercent(r) : nil)
         return r.left && r.mustHavesDone ? s + " · " + RunWords.mustHavesDone : s
     }
+
+    static func rowsTitle(_ r: some RunSource) -> String { !r.planned ? "Agents" : r.mirrored ? "Steps" : "Tasks" }
 
     /// Rose (`.alert` with `.needsInput`) is for a run that needs you; a failure is `.alert` with
     /// `.failed`, which surfaces draw in their failure colour.
@@ -627,25 +627,13 @@ public struct RunsPresenter: Sendable {
         return "\(done) of \(total) \(noun)" + (live && running > 0 ? " · \(running) running" : "")
     }
 
-    /// "20–35m left" from the range, else "about 25m left".
-    func etaText(_ r: TaskRun) -> String? {
-        if let lo = r.etaLowSeconds, let hi = r.etaHighSeconds, hi > lo {
-            let a = TimeFormat.compact(Self.roundDown5(lo)), b = TimeFormat.compact(Self.roundUp5(hi))
-            if a == b { return "about \(a) left" }
-            if a.last == b.last, a.last == "m" || a.last == "h" { return "\(a.dropLast())–\(b) left" }
-            return "\(a)–\(b) left"
-        }
-        return r.etaSeconds.map { "about \(TimeFormat.compact($0)) left" }
+    /// "7 of 9 agents finished".
+    static func agentsHeadline(_ done: Int, _ total: Int) -> String {
+        total == 0 ? "No agents yet" : "\(done) of \(total) agent\(total == 1 ? "" : "s") finished"
     }
 
     static func roundDown5(_ s: Double) -> Double { s < 600 ? s : (s / 300).rounded(.down) * 300 }
     static func roundUp5(_ s: Double) -> Double { s < 600 ? s : (s / 300).rounded(.up) * 300 }
-
-    /// "1h 12m working" while live (working time only); how long it took once finished.
-    func elapsed(_ r: TaskRun) -> String? {
-        if Self.isFinished(r) { return Self.worked(r) >= 60 ? RunWords.working(Self.duration(Self.worked(r))) : nil }
-        return r.time.working >= 60 ? Self.duration(r.time.working) + " working" : nil
-    }
 
     /// "<1m", "48m", "1h 12m", "3h", "2d 4h".
     public static func duration(_ seconds: Double) -> String {
@@ -719,16 +707,6 @@ public struct RunsPresenter: Sendable {
     func timeline(_ r: TaskRun) -> RunTimelineModel? {
         guard let o = r.limitOutlook, let pause = o.pauseAt, let resume = o.resumeAt, let finish = o.finishAt,
               now < pause, pause < resume, resume < finish else { return nil }
-        let span = finish.timeIntervalSince(now)
-        func at(_ d: Date) -> Double { min(max(d.timeIntervalSince(now) / span, 0), 1) }
-        func clock(_ d: Date) -> String { TimeFormat.clock(d, calendar: calendar, locale: locale) }
-        let spans = [RunTimelineModel.Span(kind: .working, start: 0, end: at(pause)),
-                     RunTimelineModel.Span(kind: .paused, start: at(pause), end: at(resume)),
-                     RunTimelineModel.Span(kind: .working, start: at(resume), end: 1)]
-        let ticks = [RunTimelineModel.Tick(label: "now", time: clock(now), at: 0),
-                     RunTimelineModel.Tick(label: "window empty", time: clock(pause), at: at(pause), strong: true),
-                     RunTimelineModel.Tick(label: "resets", time: clock(resume), at: at(resume)),
-                     RunTimelineModel.Tick(label: "done", time: "~" + clock(finish), at: 1, strong: true)]
         var notes: [String] = []
         if let share = o.share, share > 0 {
             notes.append("Using \(NumberFormat.percent(min(share, 1))) of what \(o.provider.displayName) is spending now")
@@ -738,7 +716,7 @@ public struct RunsPresenter: Sendable {
             if let room = o.roomTokens { s += ", the window has room for \(NumberFormat.tokens(max(room, 0)))" }
             notes.append(notes.isEmpty ? s.prefix(1).uppercased() + s.dropFirst() : s)
         }
-        return RunTimelineModel(spans: spans, ticks: ticks, note: notes.isEmpty ? nil : notes.joined(separator: " · "))
+        return RunTimelineModel(pause: clock(pause), resume: clock(resume), finish: "~" + clock(finish), note: notes.isEmpty ? nil : notes.joined(separator: " · "))
     }
 
     // MARK: Receipt
@@ -952,7 +930,7 @@ public struct RunsPresenter: Sendable {
         case .failed: return (n.failure ?? RunWords.failed, n.importance == .optional ? .quiet : .alert)
         case .partial: return (n.failure ?? RunWords.partial, .alert)
         case .running where n.stale:
-            let quiet = RunWords.quiet(TimeFormat.compact(now.timeIntervalSince(n.lastActivityAt ?? now)))
+            let quiet = RunWords.quiet(since(n.lastActivityAt ?? now))
             return (n.note.map { quiet + " · " + $0 } ?? quiet, .warn)
         case .running: return (n.note, .quiet)
         case .parked: return (n.note ?? RunWords.paused, .quiet)

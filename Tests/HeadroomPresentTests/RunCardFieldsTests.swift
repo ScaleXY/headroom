@@ -48,7 +48,7 @@ private func run(_ id: String = "r", state: TaskRunState = .running, wait: TaskW
         // Finished: no "running".
         #expect(p.card(run(state: .done, nodes: nodes)).counts == "2 of 4 tasks")
         let mirrored = p.card(run(nodes: nodes) { $0.mirrored = true })
-        #expect(mirrored.counts == "2 of 4 steps · 1 running" && mirrored.figures.first == RunWords.fromSessionPlan)
+        #expect(mirrored.counts == "2 of 4 steps · 1 running")
     }
 
     @Test func theMapIsTheCountedLeavesByShare() {
@@ -73,23 +73,8 @@ private func run(_ id: String = "r", state: TaskRunState = .running, wait: TaskW
         #expect(p.card(run(state: .done, nodes: nodes)).segments.isEmpty)
     }
 
-    @Test func elapsedIsWorkingTimeWhileLive() {
-        #expect(p.card(run { $0.time = TaskTimeSplit(working: 72 * 60, waitingInput: 600) }).elapsed == "1h 12m working")
-        #expect(p.card(run()).elapsed == nil)
-        // Settled: time worked too; with no split (an older run) the time it was open stands in.
-        #expect(p.card(run(state: .done, updated: 0)).elapsed == "1h 42m working")
-        #expect(p.card(run(state: .done, updated: 0) { $0.time = TaskTimeSplit(working: 83 * 60, idle: 127 * 3600) }).elapsed == "1h 23m working")
+    @Test func durationsAreCompact() {
         #expect(RunsPresenter.duration(30) == "<1m" && RunsPresenter.duration(3 * 3600) == "3h" && RunsPresenter.duration(50 * 3600) == "2d 2h")
-    }
-
-    @Test func theForecastIsARange() {
-        let ranged = p.card(run { $0.etaLowSeconds = 19 * 60; $0.etaHighSeconds = 34 * 60 })
-        #expect(ranged.figures.contains("15–35m left"))
-        let hours = p.card(run { $0.etaLowSeconds = 70 * 60; $0.etaHighSeconds = 2.4 * 3600 })
-        #expect(hours.figures.contains("1–2h left"))
-        let mixed = p.card(run { $0.etaLowSeconds = 40 * 60; $0.etaHighSeconds = 2 * 3600 })
-        #expect(mixed.figures.contains("40m–2h left"))
-        #expect(p.card(run()).figures.contains("about 25m left"))
     }
 }
 
@@ -134,11 +119,7 @@ private func run(_ id: String = "r", state: TaskRunState = .running, wait: TaskW
     @Test func workingPausedWorkingDone() throws {
         let c = p.card(run(warning: "Claude 5-hour limit will likely run out first.") { $0.limitOutlook = outlook(pause: 25, resume: 75, finish: 100) })
         let tl = try #require(c.timeline)
-        #expect(tl.spans.map(\.kind) == [.working, .paused, .working])
-        #expect(tl.spans[0].end == 0.25 && tl.spans[1].start == 0.25 && tl.spans[1].end == 0.75 && tl.spans[2].end == 1)
-        #expect(tl.ticks.map(\.label) == ["now", "window empty", "resets", "done"])
-        #expect(tl.ticks.map(\.at) == [0, 0.25, 0.75, 1] && tl.ticks.map(\.strong) == [false, true, false, true])
-        #expect(tl.ticks[1].time == "8:25 AM" && tl.ticks[3].time == "~9:40 AM")
+        #expect(tl.pause == "8:25 AM" && tl.finish == "~9:40 AM")
         #expect(tl.note == "Using 62% of what Claude is spending now · needs about 1.1M more tokens, the window has room for 600K")
         // The timeline replaces the one-line warning.
         #expect(c.warning == nil)
@@ -340,7 +321,7 @@ private func run(_ id: String = "r", state: TaskRunState = .running, wait: TaskW
     @Test func theVerdictSaysWhatsHappening() {
         let nodes = [leaf("routes", .running), leaf("tests", .running), leaf("docs", .planned)]
         let v = p.card(run(nodes: nodes)).verdict
-        #expect(v?.primary == "Working on Routes and 1 more." && v?.figure == "296K tokens")
+        #expect(v?.primary == "Working on Routes and 1 more.")
         // A run that needs you leads with the question instead.
         #expect(p.card(run(state: .waiting, wait: .input, nodes: nodes)).verdict?.primary == nil)
         // Your turn: what's left, not the state again; left: that the session ended.

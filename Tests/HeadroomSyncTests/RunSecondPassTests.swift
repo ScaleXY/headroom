@@ -80,8 +80,6 @@ private struct FirstPassDevice: Decodable {
         #expect(r.segments == nil && r.finishAt == nil && r.receipt == nil && r.question == nil && r.limit == nil && r.working == nil)
         let digest = r.digest(deviceID: "old", mac: "Old Mac", lastSeen: nil)
         #expect(digest.segments.isEmpty && !digest.mirrored && !digest.abandoned)
-        // The card still says time left, from the seconds it sent.
-        #expect(RunsPresenter(now: Date(timeIntervalSince1970: 0)).card(digest).figures.contains("about 10m left"))
     }
 
     @Test func aRunWithNothingNewWritesTheSameKeysAsBefore() throws {
