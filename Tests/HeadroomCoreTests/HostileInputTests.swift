@@ -3,17 +3,10 @@ import HeadroomKit
 import Testing
 @testable import HeadroomCore
 
-private func withBytes<T>(_ text: String, _ body: (UnsafePointer<UInt8>, Int) -> T) -> T {
-    let bytes = Array(text.utf8)
-    return bytes.withUnsafeBufferPointer { body($0.baseAddress!, $0.count) }
-}
-
 /// Numbers no harness writes, but a damaged or hand-edited log can hold: none of them may trap.
 @Suite struct HostileInputTests {
     @Test func integersOutsideInt64AreNilNotATrap() {
-        func int(_ number: String) -> Int64? {
-            withBytes(number) { p, n in JSONValue(p, n).int }
-        }
+        func int(_ number: String) -> Int64? { withBytes(number) { JSONValue($0, $1).int } }
         #expect(int("1e30") == nil)
         #expect(int("1e999") == nil)
         #expect(int("-1.5e300") == nil)
@@ -23,17 +16,14 @@ private func withBytes<T>(_ text: String, _ body: (UnsafePointer<UInt8>, Int) ->
     }
 
     @Test func claudeUsageWithAbsurdCountsDoesNotOverflow() {
-        let line = #"{"type":"assistant","timestamp":"2026-10-17T10:00:00.000Z","requestId":"req_1","message":{"id":"msg_1","model":"m","usage":{"input_tokens":9223372036854775807,"cache_creation_input_tokens":9223372036854775807,"cache_read_input_tokens":9223372036854775807,"output_tokens":9223372036854775807,"cache_creation":{"ephemeral_5m_input_tokens":9223372036854775807,"ephemeral_1h_input_tokens":9223372036854775807}}}}"#
-        let event = withBytes(line) { p, n in ClaudeLogParser.parse(p, n, fallbackKey: "k") }
-        #expect(event != nil)
+        let event = parseClaude(#"{"type":"assistant","timestamp":"2026-10-17T10:00:00.000Z","requestId":"req_1","message":{"id":"msg_1","model":"m","usage":{"input_tokens":9223372036854775807,"cache_creation_input_tokens":9223372036854775807,"cache_read_input_tokens":9223372036854775807,"output_tokens":9223372036854775807,"cache_creation":{"ephemeral_5m_input_tokens":9223372036854775807,"ephemeral_1h_input_tokens":9223372036854775807}}}}"#)
         #expect(event?.tokens.newInput == Int64(UInt32.max))
         #expect(event?.tokens.output == Int64(UInt32.max))
     }
 
     @Test func codexUsageWithAbsurdCountsDoesNotOverflow() {
-        let line = #"{"timestamp":"2026-10-17T10:00:00.000Z","type":"token_usage_record","payload":{"response_id":"r1","usage":{"input_tokens":-9223372036854775807,"cached_input_tokens":9223372036854775807,"cache_write_input_tokens":9223372036854775807,"output_tokens":7}}}"#
         var state = CodexFileState()
-        let parsed = withBytes(line) { p, n in CodexLogParser.parse(p, n, state: &state, fileKey: "f") }
+        let parsed = parseCodex([#"{"timestamp":"2026-10-17T10:00:00.000Z","type":"token_usage_record","payload":{"response_id":"r1","usage":{"input_tokens":-9223372036854775807,"cached_input_tokens":9223372036854775807,"cache_write_input_tokens":9223372036854775807,"output_tokens":7}}}"#], state: &state)[0]
         guard case .add(let event) = parsed.first else {
             Issue.record("expected an event")
             return
@@ -132,54 +122,45 @@ private func withBytes<T>(_ text: String, _ body: (UnsafePointer<UInt8>, Int) ->
 }
 
 @Suite struct ObserverRereadTests {
+    /// A session that launched an agent, and the agent at work.
+    private func launched(_ h: ObserverHome) throws -> (session: Transcript, agent: Transcript) {
+        let s = h.session("s1"), a = s.agent("a1")
+        try s.write([s.launch(1, "tu1", "a1", "Survey the API", prompt: "look around", tokens: 100)])
+        try a.write([a.says(4, "x1", "working", tokens: 300)])
+        return (s, a)
+    }
+
     /// A sync tool or a restore replaces a transcript with a copy (a new inode): it is read again
     /// from the start, and must not count its tokens twice.
     @Test func replacedTranscriptCountsItsTokensOnce() async throws {
-        let h = try ObserverHome()
-        try h.write("s1.jsonl", [
-            Fx.assistant(1, "s1", id: "m1", tokens: 100, [Fx.agentCall("tu1", "Survey the API", prompt: "look around")]),
-            Fx.user(2, "s1", Fx.toolResult("tu1", "Async agent launched"), result: ["status": "async_launched", "agentId": "a1"]),
-        ])
-        let agent = [Fx.assistant(4, "s1", id: "x1", tokens: 300, [Fx.text("working")], agent: "a1")]
-        try h.write("s1/subagents/agent-a1.jsonl", agent)
-        let o = h.observer()
-        _ = await o.scan(since: Fx.t0.addingTimeInterval(-86400))
-        func tokens(_ key: String) -> Int64? {
-            h.events("s1").lazy.compactMap { if case .activity(key, _, let t?) = $0.op { t } else { nil } }.last
-        }
-        let first = try #require(tokens("agent:a1"))
-        let session = try #require(tokens("session:s1"))
-        for rel in ["s1/subagents/agent-a1.jsonl", "s1.jsonl"] {
-            let url = URL(fileURLWithPath: h.path(rel))
+        let h = try ObserverHome(), (s, a) = try launched(h)
+        let o = await h.scanned(since: Fx.at(-86400))
+        let first = try #require(s.events.tokens("agent:a1"))
+        let session = try #require(s.events.tokens("session:s1"))
+        for path in [a.path, s.path] {
+            let url = URL(fileURLWithPath: path)
             try Data(contentsOf: url).write(to: url, options: .atomic)
         }
         h.clock.now += 120
-        _ = await o.ingest(paths: [h.path("s1.jsonl"), h.path("s1/subagents/agent-a1.jsonl")])
-        #expect(tokens("agent:a1") == first)
-        #expect(tokens("session:s1") == session)
+        _ = await o.ingest(paths: [s.path, a.path])
+        #expect(s.events.tokens("agent:a1") == first)
+        #expect(s.events.tokens("session:s1") == session)
     }
 
     @Test func eventsTheJournalCouldNotTakeAreWrittenOnTheNextPass() async throws {
-        let h = try ObserverHome()
-        try h.write("s1.jsonl", [
-            Fx.assistant(1, "s1", id: "m1", tokens: 100, [Fx.agentCall("tu1", "Survey the API", prompt: "look around")]),
-            Fx.user(2, "s1", Fx.toolResult("tu1", "Async agent launched"), result: ["status": "async_launched", "agentId": "a1"]),
-        ])
-        try h.write("s1/subagents/agent-a1.jsonl", [Fx.assistant(4, "s1", id: "x1", tokens: 300, [Fx.text("working")], agent: "a1")])
+        let h = try ObserverHome(), (s, _) = try launched(h)
         // A file where the observed journals' folder goes: nothing can be appended.
         let folder = TaskJournal.directory(.observed, home: h.home)
         try? FileManager.default.removeItem(at: folder)
         try FileManager.default.createDirectory(at: folder.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data().write(to: folder)
         let o = h.observer()
-        #expect(await o.scan(since: Fx.t0.addingTimeInterval(-86400)).events == 0)
+        #expect(await o.scan(since: Fx.at(-86400)).events == 0)
         try FileManager.default.removeItem(at: folder)
-        #expect(h.events("s1").isEmpty)
+        #expect(s.events.isEmpty)
         // Nothing new in the transcripts: the next pass still writes what the first couldn't.
         h.clock.now += 120
-        #expect(await o.ingest(paths: [h.path("s1.jsonl")]).events > 0)
-        let ops = h.events("s1").map(\.op)
-        #expect(ops.contains { if case .attempt(let a) = $0 { a.key == "agent:a1" } else { false } })
-        #expect(ops.contains { if case .attempt(let a) = $0 { a.key == "session:s1" } else { false } })
+        #expect(await o.ingest(paths: [s.path]).events > 0)
+        #expect(s.events.attempt("agent:a1") != nil && s.events.attempt("session:s1") != nil)
     }
 }

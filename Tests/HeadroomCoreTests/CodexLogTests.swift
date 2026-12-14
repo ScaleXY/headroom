@@ -4,10 +4,7 @@ import Testing
 @testable import HeadroomCore
 
 func parseCodex(_ lines: [String], state: inout CodexFileState, file: String = "/f") -> [[LogItem]] {
-    lines.map { line in
-        let bytes = Array(line.utf8)
-        return bytes.withUnsafeBufferPointer { CodexLogParser.parse($0.baseAddress!, $0.count, state: &state, fileKey: file) }
-    }
+    lines.map { line in withBytes(line) { CodexLogParser.parse($0, $1, state: &state, fileKey: file) } }
 }
 
 enum CodexLines {
