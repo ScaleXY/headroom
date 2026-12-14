@@ -153,7 +153,7 @@ final class Canvas: Painter {
 
     /// A card at the cursor, as wide as the canvas: `body` runs once to measure and, when drawing, again over the card's
     /// surface, with its cursor at the card's top and 14 in from its sides. Returns the height `body` advanced by.
-    /// `region` makes the whole card one region, under the ones `body` adds; a provider's card is one to share.
+    /// `region` makes the whole card one region, under the ones `body` adds.
     @discardableResult
     func card(_ provider: Provider?, state: PacingState? = nil, region: HitRegion? = nil, _ body: () -> Void) -> CGFloat {
         let before = (ctx, out, x, w), top = y
@@ -165,7 +165,6 @@ final class Canvas: Painter {
         }
         let h = pass(nil, nil), rect = CGRect(x, top, w, h)
         if ctx != nil || out != nil {
-            if let provider { out?.add(rect, action: .card(provider)) }
             if let region { out?.add(rect, tooltip: region.tooltip, action: region.action, hover: region.hover) }
             if let ctx { CardChrome.draw(rect, provider: provider, theme: t, ctx: ctx, state: state) }
             _ = pass(ctx, out)
@@ -180,11 +179,13 @@ final class Canvas: Painter {
         return c.card(provider, region: region) { body(c) }
     }
 
-    /// `cards` from the cursor down, 10 pt apart.
-    func column<Card>(_ cards: [Card], _ draw: (Card) -> Void) {
+    /// `cards` from the cursor down, 10 pt apart, each a region to share its provider from, under the ones in it.
+    func column<Card>(_ cards: [Card], _ provider: (Card) -> Provider, _ draw: (Card) -> Void) {
         for (i, card) in cards.enumerated() {
             if i > 0 { y += 10 }
+            let top = y, first = out?.regions.count ?? 0
             draw(card)
+            out?.regions.insert(HitRegion(rect: CGRect(x, top, w, y - top), action: .card(provider(card))), at: first)
         }
     }
 

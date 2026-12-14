@@ -415,7 +415,7 @@ final class PopoverRootView: RegionView {
         let tab = resting ? 0 : tab, settings = model.settings
         var at: CGPoint { CGPoint(x: c.x, y: c.y) }
         if !resting, let week = historyWeek, let records = weekRecords[week.provider], week.index <= records.count {
-            c.historyCard(week.provider, week.index < records.count ? records[week.index] : nil)
+            c.column([week], \.provider) { c.historyCard($0.provider, $0.index < records.count ? records[$0.index] : nil) }
             c.y += 4
         } else if tab == 0, paceCards.isEmpty {
             c.card(nil) {
@@ -423,7 +423,7 @@ final class PopoverRootView: RegionView {
                 c.y += 80
             }
         } else if tab == 0 {
-            c.column(paceCards) { c.paceCard($0) }
+            c.column(paceCards, \.provider) { c.paceCard($0) }
             c.y += 2
         } else if tab == Self.runsTab {
             c.y += 2 + (detailCard.map { RunPageRenderer.draw($0, style: settings.runPageStyle, origin: at, width: c.w, theme: c.t, ctx: c.ctx, out: c.out) }
@@ -433,11 +433,11 @@ final class PopoverRootView: RegionView {
                 c.summaryCard(summary)
                 c.y += 10
             }
-            c.column(activityCards) { c.activityCard($0, mode: settings.activityMode, breakdown: settings.breakdown) }
+            c.column(activityCards, \.provider) { c.activityCard($0, mode: settings.activityMode, breakdown: settings.breakdown) }
             c.y += 16
             if let ctx = c.ctx { PastWeeksRenderer.drawSectionHeader(x: c.x, y: c.y, width: c.w, theme: c.t, ctx: ctx) }
             c.y += PastWeeksRenderer.sectionHeaderHeight
-            c.column(weeks) { c.y += PastWeeksRenderer.draw($0, origin: at, width: c.w, theme: c.t, ctx: c.ctx, out: c.out) }
+            c.column(weeks, \.provider) { c.y += PastWeeksRenderer.draw($0, origin: at, width: c.w, theme: c.t, ctx: c.ctx, out: c.out) }
             if weeks.contains(where: { !$0.collecting }) {
                 if let ctx = c.ctx { PastWeeksRenderer.drawLegend(x: c.x, y: c.y, width: c.w, theme: c.t, ctx: ctx) }
                 c.y += PastWeeksRenderer.legendHeight
@@ -575,8 +575,7 @@ final class PopoverRootView: RegionView {
 
     fileprivate func shareMenu(at p: CGPoint) -> NSMenu? {
         let card = cards.out.regions.first { if case .card = $0.action { $0.rect.contains(p) } else { false } }
-        // A run's page isn't shared.
-        guard tab != Self.runsTab, case .card(let provider) = card?.action else { return nil }
+        guard case .card(let provider) = card?.action else { return nil }
         let shares = { ShareFactory(model: self.model, selection: self.selection).shares() }
         return NSMenu([
             MenuAction("Copy Card") { shares().first { $0.provider == provider }.flatMap(ShareCardRenderer.card).map(Pasteboard.copy) },
