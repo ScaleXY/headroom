@@ -175,7 +175,7 @@ func renderScreens() async {
         for range in ActivityRange.allCases { screen("activity-" + range.label.lowercased(), dark, MobileScreenPreview.activity(demo, range: range, mode: .all)) }
         screen("activity-new-24h", dark, MobileScreenPreview.activity(demo, range: .day, mode: .newOnly))
         screen("activity-selection", dark, MobileScreenPreview.activity(demo, range: .day, mode: .all, selection: 4..<8))
-        screen("pastweeks", dark, MobileScreenPreview.pastWeeks(demo))
+        screen("pastweeks", dark, MobileScreenPreview.pastWeeks(demo, dark: dark))
     }
     // Claude alone: no split on the summary card.
     let solo = await phoneModel(DemoRecords.records([Demo.claudeMockup(now: now)], now: now))
@@ -227,13 +227,13 @@ func renderRuns() {
         // ImageRenderer on macOS ignores Dynamic Type, so the largest sizes are checked in the simulator.
         for dark in [true, false] {
             for style in RunsListStyle.allCases {
-                render(RunsSectionContent(page: page, style: style, showFinished: .constant(true)).page(dark, width: 358, padding: 16), dark: dark,
+                render(MobileScreenPreview.runs(page, style).page(dark, width: 358, padding: 16), dark: dark,
                        to: "mobile-runs-\(label)-\("\(style)".lowercased())")
             }
             // Each live run's own page in both styles, and the first finished one.
             for (i, card) in (page.live + page.recent.prefix(1)).enumerated() {
                 for style in RunPageStyle.allCases where card.live || style == .briefing {
-                    render(RunPageView(card: card, style: style).page(dark, width: 370, padding: 10), dark: dark, to: "mobile-runpage-\(label)-\(i)-\(style)")
+                    render(MobileScreenPreview.run(card, style).page(dark, width: 370, padding: 10), dark: dark, to: "mobile-runpage-\(label)-\(i)-\(style)")
                 }
             }
         }

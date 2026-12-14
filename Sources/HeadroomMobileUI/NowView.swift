@@ -13,36 +13,27 @@ struct NowView: View {
     @Environment(\.palette) private var p
 
     var body: some View {
-        ScrollView {
+        let inactive = model.hiddenOrInactive
+        Screen(title: "Limits", model: model, empty: .current(model), maxWidth: .infinity) {
             VStack(spacing: 14) {
-                if let state = EmptyState.current(model) {
-                    EmptyStateView(model: model, state: state)
-                } else {
-                    banners
-                    RunsSection(model: model)
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14, alignment: .top), count: columns), spacing: 14) {
-                        ForEach(model.orderedAccounts) { account in
-                            NavigationLink(value: account.id) { PaceCardView(model: model, account: account) }.buttonStyle(.plain)
-                        }
-                    }
-                    let inactive = model.hiddenOrInactive
-                    if !inactive.isEmpty {
-                        DisclosureGroup(isExpanded: $showInactive) {
-                            VStack(spacing: 10) {
-                                ForEach(inactive) { a in NavigationLink(value: a.id) { row(a) }.buttonStyle(.plain) }
-                            }
-                            .padding(.top, 8)
-                        } label: {
-                            Text("Not signed in on any Mac, or hidden (\(inactive.count))").set(.footnote.semibold, .secondary)
-                        }
-                        .padding(.horizontal, 4)
+                banners
+                RunsSection(page: RunsPresenter(here: model.reader.now).page(model.reader.runs), model: model)
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14, alignment: .top), count: columns), spacing: 14) {
+                    ForEach(model.orderedAccounts) { account in
+                        NavigationLink(value: account.id) { PaceCardView(model: model, account: account) }.buttonStyle(.plain)
                     }
                 }
+                if !inactive.isEmpty {
+                    DisclosureGroup(isExpanded: $showInactive) {
+                        VStack(spacing: 10) { ForEach(inactive) { a in NavigationLink(value: a.id) { row(a) }.buttonStyle(.plain) } }
+                            .padding(.top, 8)
+                    } label: {
+                        Text("Not signed in on any Mac, or hidden (\(inactive.count))").set(.footnote.semibold, .secondary)
+                    }
+                    .padding(.horizontal, 4)
+                }
             }
-            .padding(16)
         }
-        .background(p.pageBackground)
-        .navigationTitle("Limits")
         .refreshable { await model.reader.reload() }
     }
 
@@ -69,15 +60,15 @@ struct NowView: View {
         return VStack(spacing: 8) {
             // App Store screenshots (`-HeadroomScreenshots YES`) leave out the sample-data note.
             if r.isDemo, !UserDefaults.standard.bool(forKey: "HeadroomScreenshots") {
-                Note(symbol: "sparkles", color: p.azure, text: "Sample data. Turn on sync in Headroom on your Mac to see your own.", banner: true,
-                     button: ("Use iCloud", { Task { await model.setDemo(false) } }))
+                p.banner("sparkles", p.azure, "Sample data. Turn on sync in Headroom on your Mac to see your own.") {
+                    Button("Use iCloud") { Task { await model.setDemo(false) } }
+                }
             }
             if !r.isDemo, r.macsQuiet, let last = r.snapshot.lastHeard {
-                Note(symbol: "moon.zzz", color: p.amber,
-                     text: "Your Macs haven't synced since \(Copy(now: r.now).when(last)). Readings resume when one is awake.", banner: true)
+                p.banner("moon.zzz", p.amber, "Your Macs haven't synced since \(Copy(now: r.now).when(last)). Readings resume when one is awake.")
             }
             if r.snapshot.tooNew > 0 {
-                Note(symbol: "arrow.down.circle", color: p.amber, text: "A Mac sent data this version can't read. Update Headroom on this device.", banner: true)
+                p.banner("arrow.down.circle", p.amber, "A Mac sent data this version can't read. Update Headroom on this device.")
             }
         }
     }

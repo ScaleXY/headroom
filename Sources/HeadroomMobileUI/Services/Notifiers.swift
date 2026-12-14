@@ -66,7 +66,7 @@ public enum RunNotifier {
         guard !isDemo else { return }
         let before = prefs.runAlerts
         var ledger = before
-        let decision = ledger.observe(runs, now: now, needsInput: prefs.notifyRunNeedsInput, finished: prefs.notifyRunFinished, stopped: prefs.notifyRunStopped)
+        let decision = ledger.observe(runs, now: now, needsInput: prefs[.runNeedsInput], finished: prefs[.runFinished], stopped: prefs[.runStopped])
         // Most rebuilds change nothing; skip the encode, the App Group write and the change notification.
         if ledger != before { prefs.runAlerts = ledger }
         let center = UNUserNotificationCenter.current(), prefix = "headroom-run.", held = { prefix + "held." + $0 }

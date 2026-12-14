@@ -40,6 +40,6 @@ final class WatchServices {
 
     private init() {
         model.start()
-        receiver = PhoneRelayReceiver { [model] data in Task { @MainActor in model.receive(data) } }
+        receiver = PhoneRelayReceiver(model)
     }
 }

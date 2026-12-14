@@ -10,17 +10,13 @@ struct MacsView: View {
 
     var body: some View {
         let snapshot = model.reader.snapshot, now = model.reader.now
-        ScrollView {
+        Screen(title: "Macs", model: model, empty: snapshot.devices.isEmpty ? .current(model) : nil) {
             Column(12) {
-                if snapshot.devices.isEmpty, let state = EmptyState.current(model) { EmptyStateView(model: model, state: state) }
                 ForEach(snapshot.devices) { d in
                     Column(10) {
                         HStack(spacing: 12) {
                             Icon(d.symbol, .title2, d.isQuiet(now: now) ? p.muted : p.ink).frame(width: 36)
-                            Column(2) {
-                                Text(d.name).set(.headline, p.ink)
-                                Text(d.status(now: now)).set(.caption, p.muted)
-                            }
+                            p.titled(d.name, .headline, d.status(now: now))
                             Spacer()
                             Text("Headroom \(d.appVersion)").set(.caption2.medium, p.muted2)
                         }
@@ -45,45 +41,15 @@ struct MacsView: View {
                         .set(.caption, p.muted).padding(.horizontal, 4)
                 }
             }
-            .readableColumn()
         }
-        .background(p.pageBackground)
-        .navigationTitle("Macs")
-    }
-}
-
-/// The Macs that report this account, and what each one last said.
-struct MacsPanel: View {
-    var model: MobileModel
-    var account: MergedAccount
-    @Environment(\.palette) private var p
-
-    var body: some View {
-        Column(10) {
-            Text(account.deviceIDs.count == 1 ? "From your Mac" : "From \(account.deviceIDs.count) Macs").set(.headline, p.ink)
-            ForEach(account.deviceIDs, id: \.self) { id in
-                if let d = model.reader.snapshot.device(id) {
-                    let fault = account.deviceFaults[id]?.message(for: account.provider, lastGood: nil)
-                    HStack(spacing: 10) {
-                        Image(systemName: d.symbol).frame(width: 24).foregroundStyle(p.muted)
-                        Column(1) {
-                            Text(d.name).set(.subheadline.medium, p.ink)
-                            Text(fault ?? d.status(now: model.reader.now)).set(.caption, fault == nil ? p.muted : p.rose)
-                        }
-                    }
-                }
-            }
-        }
-        .fullWidth()
-        .panel(p)
     }
 }
 
 extension DeviceInfo {
-    fileprivate var symbol: String { isLaptop ? "laptopcomputer" : "desktopcomputer" }
+    var symbol: String { isLaptop ? "laptopcomputer" : "desktopcomputer" }
 
     /// "Awake · synced 2m ago", "Asleep since 11:02 PM".
-    fileprivate func status(now: Date) -> String {
+    func status(now: Date) -> String {
         let copy = Copy(now: now)
         switch state {
         case .sleeping: return "Asleep since \(copy.when(lastSeenAt))"

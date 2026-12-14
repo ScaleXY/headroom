@@ -135,66 +135,69 @@ public struct WatchAccountPage: View {
 /// Agent runs from every Mac, compact: the title and its Mac, the state, and the percent or
 /// the agent counts. Live runs first, then the last day's finished ones. Drawn without the scroll
 /// view it sits in.
-public struct WatchRunsList: View {
-    var runs: [RunDigest], now: Date
-
-    public init(runs: [RunDigest], now: Date) { self.runs = runs; self.now = now }
-
-    public var body: some View {
-        let presenter = RunsPresenter(here: now), page = presenter.page(runs), listed = page.live + page.recent
-        Column(6) {
-            Text("Agent runs").font(.headline)
-            // Whatever needs an answer leads, wherever the presenter put it.
-            ForEach(listed.filter(\.needsInput) + listed.filter { !$0.needsInput }) { card in
-                if let run = runs.first(where: { $0.id == card.id }) {
-                    NavigationLink { RunPage(runs: runs, id: card.id, now: now) } label: { row(card, run, presenter) }
-                        .buttonStyle(.plain)
-                        .accessibilityHint("Opens the run")
-                }
+@MainActor
+public func WatchRunsList(runs: [RunDigest], now: Date) -> some View {
+    let presenter = RunsPresenter(here: now), page = presenter.page(runs), listed = page.live + page.recent
+    return Column(6) {
+        Text("Agent runs").font(.headline)
+        // Whatever needs an answer leads, wherever the presenter put it.
+        ForEach(listed.filter(\.needsInput) + listed.filter { !$0.needsInput }) { card in
+            if let run = runs.first(where: { $0.id == card.id }) {
+                NavigationLink { RunPage(runs: runs, id: card.id, now: now) } label: { row(card, run, presenter) }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Opens the run")
             }
         }
-        .padding(.horizontal, 4)
     }
+    .padding(.horizontal, 4)
+}
 
-    private func row(_ card: RunCardModel, _ run: RunDigest, _ presenter: RunsPresenter) -> some View {
-        let hue = card.hue
-        return Column(4) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(card.title).font(.footnote.semibold).lineLimit(2).wraps()
-                Spacer(minLength: 2)
-                Text(card.declared ? card.headline : presenter.shortFigure(run)).set(.footnote.semibold.digits, card.live ? .white : p.muted)
-            }
-            if card.live {
-                if !card.segments.isEmpty {
-                    p.taskMap(card.segments.map { RunMapBlock($0, plain: true) }, height: 4, gap: 1.5)
-                } else if card.declared {
-                    p.progress(run.progress.done, inFlight: run.progress.inFlight, height: 4)
-                } else if let hero = card.hero {
-                    // Agents counted with no plan: Pace's five cells, as far along as they've got.
-                    p.meter(.plenty, cells: Int((hero.fraction.unit * 5).rounded()), height: 5)
-                }
-            }
-            // The first line of the question, when the Mac shares its wording.
-            if card.needsInput, let question = run.question?.text.split(whereSeparator: \.isNewline).first {
-                Text(question).set(.caption2, .white).lineLimit(2).wraps()
-            }
-            HStack(spacing: 5) {
-                RunMark.watch(card.glyph).drawn(p.run(hue), 9)
-                Text(card.page?.status.key ?? card.stateText).line(.caption2.medium, hue == .neutral ? p.muted : p.run(hue))
-                Spacer(minLength: 0)
-                Icon("chevron.right", .fixed(9, .bold), p.muted2)
-            }
+@MainActor
+private func row(_ card: RunCardModel, _ run: RunDigest, _ presenter: RunsPresenter) -> some View {
+    let hue = card.hue
+    return Column(4) {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(card.title).font(.footnote.semibold).lineLimit(2).wraps()
+            Spacer(minLength: 2)
+            Text(card.declared ? card.headline : presenter.shortFigure(run)).set(.footnote.semibold.digits, card.live ? .white : p.muted)
         }
-        .inset(9, 7)
-        .fullWidth()
-        .plate(12, card.needsInput ? p.rose.opacity(0.16) : .white.opacity(card.live ? 0.10 : 0.05))
-        .accessibilityElement(children: .combine)
+        meter(card, 4, bar: 4, plain: true)
+        // Agents counted with no plan: Pace's five cells, as far along as they've got.
+        if card.live, card.segments.isEmpty, card.bar == nil, let hero = card.hero {
+            p.meter(.plenty, cells: Int((hero.fraction.unit * 5).rounded()), height: 5)
+        }
+        // The first line of the question, when the Mac shares its wording.
+        if card.needsInput, let question = run.question?.text.split(whereSeparator: \.isNewline).first {
+            Text(question).set(.caption2, .white).lineLimit(2).wraps()
+        }
+        HStack(spacing: 5) {
+            RunMark.watch(card.glyph).drawn(p.run(hue), 9)
+            Text(card.page?.status.key ?? card.stateText).line(.caption2.medium, hue == .neutral ? p.muted : p.run(hue))
+            Spacer(minLength: 0)
+            Icon("chevron.right", .fixed(9, .bold), p.muted2)
+        }
     }
+    .inset(9, 7)
+    .fullWidth()
+    .plate(12, card.needsInput ? p.rose.opacity(0.16) : .white.opacity(card.live ? 0.10 : 0.05))
+    .accessibilityElement(children: .combine)
 }
 
 extension RunMark {
     /// A run that settled with work open keeps the running dot on the Watch.
     fileprivate static func watch(_ glyph: RunGlyph) -> RunMark { glyph == .left ? .running : RunMark(glyph) }
+}
+
+/// A live run's task map, or a plain bar for a plan without one.
+@MainActor @ViewBuilder
+private func meter(_ card: RunCardModel, _ height: CGFloat, bar: CGFloat, plain: Bool = false) -> some View {
+    if card.live {
+        if !card.segments.isEmpty {
+            p.taskMap(card.segments.map { RunMapBlock($0, plain: plain) }, height: height, gap: 1.5)
+        } else if let progress = card.bar {
+            p.progress(progress.done, inFlight: progress.inFlight, height: bar)
+        }
+    }
 }
 
 /// A run's own page, pushed from the list.
@@ -216,63 +219,50 @@ private struct RunPage: View {
 
 /// A run as a short Briefing: its status (or the question), the percent and when it's done, the
 /// task map, the limit, then the open tasks. Drawn without the scroll view it sits in.
-public struct WatchRunPageContent: View {
-    var card: RunCardModel
-
-    public init(card: RunCardModel) { self.card = card }
-
-    public var body: some View {
-        let c = card, tone = p.run(c.hue), page = c.page
-        Column(7) {
-            Text(c.title).font(.headline).lineLimit(3).wraps()
-            if let q = c.question {
-                Column(3) {
-                    Text(q.asker.isEmpty ? RunWords.needsInput : q.asker).set(.caption2.semibold, p.rose)
-                    Text(q.text).font(.footnote).lineLimit(6).wraps()
-                    if !q.options.isEmpty { Text("Offered: " + q.options.joined(separator: " · ")).set(.caption2, .secondary) }
-                }
-                .padding(8)
-                .fullWidth()
-                .plate(10, p.rose.opacity(0.16))
-            } else if let status = page?.status {
-                HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    if c.live { Circle().fill(tone).square(6) } else { RunMark.watch(c.glyph).drawn(tone, 9) }
-                    (Text(status.key).fontWeight(.semibold).foregroundStyle(tone) + Text(status.detail.map { " · " + $0 } ?? "").foregroundStyle(.secondary))
-                        .font(.caption2).lineLimit(3)
-                }
+@MainActor
+public func WatchRunPageContent(card: RunCardModel) -> some View {
+    let c = card, tone = p.run(c.hue), page = c.page
+    return Column(7) {
+        Text(c.title).font(.headline).lineLimit(3).wraps()
+        if let q = c.question {
+            Column(3) {
+                Text(q.asker.isEmpty ? RunWords.needsInput : q.asker).set(.caption2.semibold, p.rose)
+                Text(q.text).font(.footnote).lineLimit(6).wraps()
+                if !q.options.isEmpty { Text("Offered: " + q.options.joined(separator: " · ")).set(.caption2, .secondary) }
             }
-            if let hero = c.hero {
-                let percent = hero.unit == "%"
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(hero.number + (percent ? "%" : "")).font(.title2.semibold.digits)
-                    if !percent { Text(hero.unit).set(.footnote.semibold.digits, .secondary) }
-                    if let done = page?.facts.first(where: { $0.label == "Done" || $0.label == "Took" }) {
-                        Text((done.label == "Done" ? "done " : "") + done.value).line(.caption2.digits, .secondary)
-                    }
-                }
+            .padding(8)
+            .fullWidth()
+            .plate(10, p.rose.opacity(0.16))
+        } else if let status = page?.status {
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                if c.live { Circle().fill(tone).square(6) } else { RunMark.watch(c.glyph).drawn(tone, 9) }
+                (Text(status.key).fontWeight(.semibold).foregroundStyle(tone) + Text(status.detail.map { " · " + $0 } ?? "").foregroundStyle(.secondary))
+                    .font(.caption2).lineLimit(3)
             }
-            if c.live {
-                if !c.segments.isEmpty {
-                    p.taskMap(c.segments.map { RunMapBlock($0) }, height: 6, gap: 1.5)
-                } else if let bar = c.bar {
-                    p.progress(bar.done, inFlight: bar.inFlight, height: 5)
-                }
-            }
-            if let limit = page?.limit {
-                Label("Pauses \(limit.pause) · resumes \(limit.resume)", systemImage: "pause.fill").font(.caption2.digits).foregroundStyle(p.amber)
-            }
-            if let page, !page.groups.isEmpty {
-                Text("\(page.groupsTitle.uppercased()) · \(page.openCount)").set(10, .bold, .secondary).padding(.top, 2)
-                ForEach(page.groups.flatMap(\.rows).prefix(8)) { row in
-                    HStack(alignment: .firstTextBaseline, spacing: 5) {
-                        RunMark.watch(row.glyph).drawn(row.glyph == .done ? p.muted : p.run(row.hue), 8)
-                        Text(row.title).font(.caption2).lineLimit(2)
-                    }
-                }
-                if page.moreOpen > 0 { Text("and \(page.moreOpen) more").set(.caption2, .secondary) }
-            }
-            Text(c.subtitle).set(.system(size: 10), .tertiary).padding(.top, 2)
         }
-        .padding(.horizontal, 4)
+        if let hero = c.hero {
+            let percent = hero.unit == "%"
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(hero.number + (percent ? "%" : "")).font(.title2.semibold.digits)
+                if !percent { Text(hero.unit).set(.footnote.semibold.digits, .secondary) }
+                if let done = page?.facts.first(where: { $0.label == "Done" }) { Text("done " + done.value).line(.caption2.digits, .secondary) }
+            }
+        }
+        meter(c, 6, bar: 5)
+        if let limit = page?.limit {
+            Label("Pauses \(limit.pause) · resumes \(limit.resume)", systemImage: "pause.fill").font(.caption2.digits).foregroundStyle(p.amber)
+        }
+        if let page, !page.groups.isEmpty {
+            Text("\(page.groupsTitle.uppercased()) · \(page.openCount)").set(10, .bold, .secondary).padding(.top, 2)
+            ForEach(page.groups.flatMap(\.rows).prefix(8)) { row in
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    RunMark.watch(row.glyph).drawn(row.glyph == .done ? p.muted : p.run(row.hue), 8)
+                    Text(row.title).font(.caption2).lineLimit(2)
+                }
+            }
+            if page.moreOpen > 0 { Text("and \(page.moreOpen) more").set(.caption2, .secondary) }
+        }
+        Text(c.subtitle).set(.system(size: 10), .tertiary).padding(.top, 2)
     }
+    .padding(.horizontal, 4)
 }

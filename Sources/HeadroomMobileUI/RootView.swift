@@ -21,12 +21,6 @@ enum MobileSection: String, CaseIterable {
 /// The whole app. Layout follows the width it's given, never the device model, so folding and
 /// unfolding a Duo (or resizing a Stage Manager window) keeps the place.
 public struct HeadroomRootView: View {
-    /// Where the sidebar points: a section, or one account.
-    private enum SidebarItem: Hashable {
-        case section(MobileSection)
-        case account(String)
-    }
-
     var model: MobileModel
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -88,15 +82,13 @@ public struct HeadroomRootView: View {
 
     // MARK: iPad and the unfolded Duo
 
-    private var selection: Binding<SidebarItem?> {
+    /// Where the sidebar points: a section by its name, or one account by its ID ("claude:…", never a section's name).
+    private var selection: Binding<String?> {
         Binding {
-            sidebarAccount.map { .account($0) } ?? .section(section)
+            sidebarAccount ?? section.rawValue
         } set: { item in
-            switch item {
-            case .section(let s): section = s; sidebarAccount = nil
-            case .account(let id): sidebarAccount = id
-            case nil: break
-            }
+            guard let item else { return }
+            if let s = MobileSection(rawValue: item) { section = s; sidebarAccount = nil } else { sidebarAccount = item }
         }
     }
 
@@ -104,10 +96,10 @@ public struct HeadroomRootView: View {
         NavigationSplitView {
             List(selection: selection) {
                 Section {
-                    ForEach(MobileSection.allCases, id: \.self) { Label($0.label.title, systemImage: $0.label.symbol).tag(SidebarItem.section($0)) }
+                    ForEach(MobileSection.allCases, id: \.self) { Label($0.label.title, systemImage: $0.label.symbol).tag($0.rawValue) }
                 }
                 if !model.orderedAccounts.isEmpty {
-                    Section("Accounts") { ForEach(model.orderedAccounts) { row($0).tag(SidebarItem.account($0.id)) } }
+                    Section("Accounts") { ForEach(model.orderedAccounts) { row($0).tag($0.id) } }
                 }
             }
             .navigationTitle("Headroom")

@@ -13,13 +13,7 @@ public enum MobileAppearance: String, CaseIterable, Sendable {
     case system, light, dark
 
     public var title: String { rawValue.capitalized }
-    public var scheme: ColorScheme? {
-        switch self {
-        case .system: nil
-        case .light: .light
-        case .dark: .dark
-        }
-    }
+    public var scheme: ColorScheme? { [.light: .light, .dark: .dark][self] }
 }
 
 /// Whether iCloud can bring this device the Macs' records.
@@ -33,46 +27,47 @@ public enum ICloudState: Equatable, Sendable {
     case unknown
 }
 
+/// What this device does on its own, by the key each switch is stored under.
+public enum PhoneSwitch: String, Sendable {
+    /// Sample data instead of iCloud (the empty state's "Explore" button, and App Review).
+    case demo
+    /// "Your 5-hour session is back", at the reset of a session that warned.
+    case sessionBack = "notify.sessionBack"
+    /// An hour before the week renews with a fifth or more unused.
+    case weekRenews = "notify.weekRenews"
+    /// Start the session Live Activity when the app opens during a session.
+    case trackSessions = "liveActivity.auto"
+    /// When a sync brings a run that newly waits for an answer, that finished, or whose agent stopped with tasks still open.
+    case runNeedsInput = "notify.runNeedsInput", runFinished = "notify.runFinished", runStopped = "notify.runStopped"
+    /// Show the most pressing live run as a Live Activity.
+    case trackRuns = "liveActivity.runs"
+}
+
 /// Choices that belong to this device. They live in the App Group so widgets can read them.
 @MainActor
 @Observable
 public final class MobilePreferences {
     @ObservationIgnored private let defaults: UserDefaults
+    private var switches: [PhoneSwitch: Bool] = [:]
 
     public init(defaults: UserDefaults = UserDefaults(suiteName: FeedFile.appGroup) ?? .standard) {
         self.defaults = defaults
-        func onByDefault(_ key: String) -> Bool { defaults.object(forKey: key) as? Bool ?? true }
         appearance = defaults.string(forKey: "appearance").flatMap(MobileAppearance.init(rawValue:)) ?? .system
         hiddenAccounts = Set(defaults.stringArray(forKey: "hiddenAccounts") ?? [])
-        demo = defaults.bool(forKey: "demo")
-        notifySessionBack = onByDefault("notify.sessionBack")
-        notifyWeekRenews = defaults.bool(forKey: "notify.weekRenews")
-        autoTrackSessions = defaults.bool(forKey: "liveActivity.auto")
-        notifyRunNeedsInput = onByDefault("notify.runNeedsInput")
-        notifyRunFinished = defaults.bool(forKey: "notify.runFinished")
-        notifyRunStopped = onByDefault("notify.runStopped")
-        trackRuns = onByDefault("liveActivity.runs")
     }
 
     public var appearance: MobileAppearance { didSet { defaults.set(appearance.rawValue, forKey: "appearance") } }
     /// Accounts hidden from Now (they stay in Settings, to bring back).
     public var hiddenAccounts: Set<String> { didSet { defaults.set(Array(hiddenAccounts).sorted(), forKey: "hiddenAccounts") } }
-    /// Sample data instead of iCloud (the empty state's "Explore" button, and App Review).
-    public var demo: Bool { didSet { defaults.set(demo, forKey: "demo") } }
-    /// "Your 5-hour session is back", at the reset of a session that warned.
-    public var notifySessionBack: Bool { didSet { defaults.set(notifySessionBack, forKey: "notify.sessionBack") } }
-    /// An hour before the week renews with a fifth or more unused.
-    public var notifyWeekRenews: Bool { didSet { defaults.set(notifyWeekRenews, forKey: "notify.weekRenews") } }
-    /// Start the session Live Activity when the app opens during a session.
-    public var autoTrackSessions: Bool { didSet { defaults.set(autoTrackSessions, forKey: "liveActivity.auto") } }
-    /// When a sync brings a run that newly waits for an answer. On by default.
-    public var notifyRunNeedsInput: Bool { didSet { defaults.set(notifyRunNeedsInput, forKey: "notify.runNeedsInput") } }
-    /// When a sync brings a run that finished. Off by default.
-    public var notifyRunFinished: Bool { didSet { defaults.set(notifyRunFinished, forKey: "notify.runFinished") } }
-    /// When a sync brings a run whose agent stopped with tasks still open. On by default.
-    public var notifyRunStopped: Bool { didSet { defaults.set(notifyRunStopped, forKey: "notify.runStopped") } }
-    /// Show the most pressing live run as a Live Activity. On by default.
-    public var trackRuns: Bool { didSet { defaults.set(trackRuns, forKey: "liveActivity.runs") } }
+
+    /// Off until turned on, except the ones that are on until turned off.
+    public subscript(_ s: PhoneSwitch) -> Bool {
+        get {
+            let on = [.sessionBack, .runNeedsInput, .runStopped, .trackRuns].contains(s)
+            return switches[s] ?? (on ? defaults.object(forKey: s.rawValue) as? Bool ?? true : defaults.bool(forKey: s.rawValue))
+        }
+        set { switches[s] = newValue; defaults.set(newValue, forKey: s.rawValue) }
+    }
 
     /// A switch for hiding an account, or (`inverted`) for showing it.
     func hides(_ id: String, inverted: Bool = false) -> Binding<Bool> {
@@ -107,7 +102,7 @@ public final class MobileModel {
     public init(live: (any SyncReading)?, prefs: MobilePreferences = MobilePreferences()) {
         self.live = live
         self.prefs = prefs
-        let demo = prefs.demo || live == nil
+        let demo = prefs[.demo] || live == nil
         reader = SyncReaderModel(source: Self.source(demo ? nil : live), isDemo: demo)
         if live == nil { iCloud = .unsupported }
     }
@@ -124,7 +119,7 @@ public final class MobileModel {
 
     /// Switches between sample data and iCloud.
     public func setDemo(_ on: Bool) async {
-        prefs.demo = on
+        prefs[.demo] = on
         let demo = on || live == nil
         await reader.use(Self.source(demo ? nil : live), isDemo: demo)
     }

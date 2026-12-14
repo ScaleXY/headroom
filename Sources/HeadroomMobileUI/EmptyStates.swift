@@ -19,18 +19,16 @@ enum EmptyState {
     }
 }
 
-struct EmptyStateView: View {
-    var model: MobileModel
-    var state: EmptyState
-    @Environment(\.palette) private var p
-
-    var body: some View {
+@MainActor
+extension Palette {
+    /// The state in words, with what to do about it.
+    func nothingYet(_ state: EmptyState, _ model: MobileModel) -> some View {
         VStack(spacing: 18) {
             HeadroomMark(64).padding(.top, 24)
             switch state {
             case .loading:
                 ProgressView()
-                Text("Reading from iCloud…").set(.subheadline, p.muted)
+                Text("Reading from iCloud…").set(.subheadline, muted)
             case .noICloud:
                 title("Sign in to iCloud")
                 detail("Use the same Apple Account as the Mac running Headroom. Your readings travel through your own private iCloud, and nowhere else.")
@@ -40,7 +38,7 @@ struct EmptyStateView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 #endif
-                explore
+                explore(model)
             case .waitingForMac:
                 title("Waiting for your Mac")
                 Column(12) {
@@ -49,9 +47,9 @@ struct EmptyStateView: View {
                     step(3, "Keep this open", "Your readings appear here within a minute or two.")
                 }
                 .padding(16)
-                .plate(18, p.cardSolid)
-                Text(PrivacyPromise.headline).set(.footnote.semibold, p.muted).multilineTextAlignment(.center)
-                explore
+                .plate(18, cardSolid)
+                Text(PrivacyPromise.headline).set(.footnote.semibold, muted).multilineTextAlignment(.center)
+                explore(model)
             case .noAccounts:
                 title("No accounts yet")
                 detail("Your Mac is syncing, but hasn't read Claude, Codex or Gemini yet. Check that one is signed in on that Mac.")
@@ -62,19 +60,19 @@ struct EmptyStateView: View {
         .frame(maxWidth: .infinity)
     }
 
-    private func title(_ text: String) -> some View { Text(text).set(.title2.semibold, p.ink) }
-    private func detail(_ text: String) -> some View { Text(text).set(.subheadline, p.muted).multilineTextAlignment(.center) }
+    private func title(_ text: String) -> some View { Text(text).set(.title2.semibold, ink) }
+    private func detail(_ text: String) -> some View { Text(text).set(.subheadline, muted).multilineTextAlignment(.center) }
 
-    private var explore: some View {
+    private func explore(_ model: MobileModel) -> some View {
         Button("Explore with Sample Data") { Task { await model.setDemo(true) } }.buttonStyle(.bordered)
     }
 
     private func step(_ n: Int, _ title: String, _ detail: String) -> some View {
         HStack(alignment: .top, spacing: 12) {
-            Text("\(n)").set(.headline.digits, .white).square(28).background(Circle().fill(p.azure))
+            Text("\(n)").set(.headline.digits, .white).square(28).background(Circle().fill(azure))
             Column(2) {
-                Text(title).set(.subheadline.semibold, p.ink)
-                Text(detail).set(.footnote, p.muted)
+                Text(title).set(.subheadline.semibold, ink)
+                Text(detail).set(.footnote, muted)
             }
         }
     }

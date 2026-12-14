@@ -2,29 +2,49 @@ import HeadroomKit
 import HeadroomWidgetUI
 import SwiftUI
 
-/// The tiles under the reservoir, as the Mac draws them (`SiblingRenderer`): every other limit as a
-/// small reservoir of its own. Two side by side, one across the whole row, more than two as rows.
-struct SiblingTiles: View {
-    var tiles: [SiblingModel], provider: Provider
+private typealias Style = Reservoir.Tile
 
-    var body: some View {
-        let rows = tiles.count > Reservoir.Tile.maxAcross
-        let layout = rows ? AnyLayout(VStackLayout(spacing: Reservoir.Tile.rowGap)) : AnyLayout(HStackLayout(spacing: Reservoir.Tile.gap))
-        layout { ForEach(tiles, id: \.id) { SiblingTile(tile: $0, provider: provider, row: rows) } }
+@MainActor
+extension Palette {
+    /// The tiles under the reservoir, as the Mac draws them (`SiblingRenderer`): every other limit as a
+    /// small reservoir of its own. Two side by side, one across the whole row, more than two as rows.
+    func siblings(_ tiles: [SiblingModel], _ provider: Provider) -> some View {
+        let rows = tiles.count > Style.maxAcross
+        let layout = rows ? AnyLayout(VStackLayout(spacing: Style.rowGap)) : AnyLayout(HStackLayout(spacing: Style.gap))
+        return layout { ForEach(tiles, id: \.id) { sibling($0, provider, row: rows) } }
     }
-}
 
-private struct SiblingTile: View {
-    typealias Style = Reservoir.Tile
-    var tile: SiblingModel, provider: Provider, row: Bool
-    @Environment(\.palette) private var p
-
-    var body: some View {
-        let track = Style.track(dark: p.dark), shape = RoundedRectangle(cornerRadius: row ? Style.rowRadius : Style.radius)
-        HStack(spacing: 9) {
-            number.frame(minWidth: row ? 38 : nil, alignment: .leading)
+    private func sibling(_ tile: SiblingModel, _ provider: Provider, row: Bool) -> some View {
+        let track = Style.track(dark: dark), shape = RoundedRectangle(cornerRadius: row ? Style.rowRadius : Style.radius)
+        let number = HStack(alignment: .top, spacing: 0.5) {
+            Text("\(tile.percentLeft)").font(.number(row ? 17 : 22, .bold)).tracking(-0.5)
+            Text("%").font(.fixed(row ? 9.5 : 10.5, .bold)).opacity(0.85).padding(.top, row ? 2.5 : 3.5)
+        }
+        let name = HStack(spacing: 5) {
+            ViewThatFits(in: .horizontal) {
+                Text(tile.name).lineLimit(1).fixedSize()
+                Text(tile.shortName).lineLimit(1)
+            }
+            .font(.fixed(12.5, .semibold)).foregroundStyle(ink(tile.quiet ? 0.82 : 1))
+            if tile.inUse {
+                let tone = providerTone(provider)
+                Circle().fill(tone).square(6).shadow(color: tone.opacity(0.8), radius: 2.5)
+            }
+        }
+        // Each wording at 11 pt, then a hair smaller, before the next shorter one.
+        let line = ViewThatFits(in: .horizontal) {
+            Each(tile.lines) { _, l in
+                Text(l).line(11, muted).fixedSize()
+                Text(l).line(10.3, muted).fixedSize()
+            }
+            Text(tile.lines.last ?? "").line(10.3, muted).minimumScaleFactor(0.8)
+        }
+        return HStack(spacing: 9) {
+            number
+                .foregroundStyle(tile.warning.map { Color(Reservoir.palette($0, dark: dark).text) } ?? (tile.quiet ? muted : ink))
+                .fixedSize().frame(minWidth: row ? 38 : nil, alignment: .leading)
             if row {
-                name
+                name.layoutPriority(1)
                 line.fullWidth()
             } else {
                 // Takes the tile's whole width itself: beside a Spacer it would be offered only half.
@@ -33,7 +53,7 @@ private struct SiblingTile: View {
                     line
                 }
                 .fullWidth()
-                if let note = tile.note { Text(note).line(11, p.muted).fixedSize() }
+                if let note = tile.note { Text(note).line(11, muted).fixedSize() }
             }
         }
         .padding(.leading, 11).padding(.trailing, 8)
@@ -42,7 +62,7 @@ private struct SiblingTile: View {
         .background {
             ZStack(alignment: .leading) {
                 Color(track.fill)
-                GeometryReader { g in fill.frame(width: Reservoir.fillWidth(percentLeft: tile.percentLeft, width: g.size.width)) }
+                GeometryReader { g in level(tile).frame(width: Reservoir.fillWidth(percentLeft: tile.percentLeft, width: g.size.width)) }
             }
             .clipShape(shape)
         }
@@ -50,44 +70,9 @@ private struct SiblingTile: View {
         .opacity(tile.moot ? Style.mootAlpha : 1)
     }
 
-    private var number: some View {
-        HStack(alignment: .top, spacing: 0.5) {
-            Text("\(tile.percentLeft)").font(.number(row ? 17 : 22, .bold)).tracking(-0.5)
-            Text("%").font(.fixed(row ? 9.5 : 10.5, .bold)).opacity(0.85).padding(.top, row ? 2.5 : 3.5)
-        }
-        .foregroundStyle(tile.warning.map { Color(Reservoir.palette($0, dark: p.dark).text) } ?? (tile.quiet ? p.muted : p.ink))
-        .fixedSize()
-    }
-
-    private var name: some View {
-        HStack(spacing: 5) {
-            ViewThatFits(in: .horizontal) {
-                Text(tile.name).lineLimit(1).fixedSize()
-                Text(tile.shortName).lineLimit(1)
-            }
-            .font(.fixed(12.5, .semibold)).foregroundStyle(p.ink(tile.quiet ? 0.82 : 1))
-            if tile.inUse {
-                let tone = p.providerTone(provider)
-                Circle().fill(tone).square(6).shadow(color: tone.opacity(0.8), radius: 2.5)
-            }
-        }
-        .layoutPriority(row ? 1 : 0)
-    }
-
-    private var line: some View {
-        ViewThatFits(in: .horizontal) {
-            // Each wording at 11 pt, then a hair smaller, before the next shorter one.
-            Each(tile.lines) { _, l in
-                Text(l).line(11, p.muted).fixedSize()
-                Text(l).line(10.3, p.muted).fixedSize()
-            }
-            Text(tile.lines.last ?? "").line(10.3, p.muted).minimumScaleFactor(0.8)
-        }
-    }
-
     /// The level, tinted only when the limit itself is getting tight, with a line at its edge.
-    private var fill: some View {
-        let tint = tile.warning.map { Reservoir.palette($0, dark: p.dark) }, plain = Style.fill(dark: p.dark)
+    private func level(_ tile: SiblingModel) -> some View {
+        let tint = tile.warning.map { Reservoir.palette($0, dark: dark) }, plain = Style.fill(dark: dark)
         let ends = tint.map { [Color($0.deep).opacity(Style.warnDeep), Color($0.light).opacity(Style.warnLight)] } ?? [Color(plain.from), Color(plain.to)]
         return LinearGradient(ends, from: .leading, to: .trailing).overlay(alignment: .trailing) {
             if !Reservoir.isFull(percentLeft: tile.percentLeft), tile.percentLeft > 0 {

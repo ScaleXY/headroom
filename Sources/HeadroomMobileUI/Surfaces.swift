@@ -13,79 +13,113 @@ extension Palette {
 
 extension Color {
     init(_ c: Reservoir.Color) { self = hex(c.hex, c.alpha) }
-    /// An early reset's spark.
-    static let spark = hex(0x8CC2FF)
 }
+
+extension Palette {
+    /// A title over a quieter line about it.
+    @MainActor
+    func titled(_ title: String, _ font: Font = .subheadline.semibold, _ note: String? = nil, _ noteColor: Color? = nil, gap: CGFloat = 2) -> some View {
+        Column(gap) {
+            Text(title).set(font, ink)
+            if let note { Text(note).set(.caption, noteColor ?? muted) }
+        }
+    }
+
+    /// What a color stands for, beside its name.
+    @MainActor
+    func swatch(_ color: Color) -> some View { RoundedRectangle(cornerRadius: 2).fill(color).square(7) }
+
+    /// "Done ~11:45 AM": a figure in strong ink, or a state in its color, and the quiet words around it.
+    func said(_ figure: String, _ after: String = "", _ strong: Color? = nil, before: String = "") -> Text {
+        Text(before).foregroundStyle(muted) + Text(figure).fontWeight(.semibold).foregroundStyle(strong ?? ink) + Text(after).foregroundStyle(muted)
+    }
+}
+
+@MainActor
+extension Palette {
+    /// An icon and a sentence on a wash of their color.
+    func note(_ symbol: String, _ color: Color, _ text: String, _ detail: String? = nil, alignment: VerticalAlignment = .top) -> some View {
+        HStack(alignment: alignment, spacing: 8) {
+            Image(systemName: symbol).foregroundStyle(color)
+            titled(text, .footnote.medium, detail).fullWidth()
+        }
+        .padding(10)
+        .plate(12, color.opacity(0.10))
+    }
+
+    /// A note above the cards: roomier, perhaps with a button at the end.
+    func banner(_ symbol: String, _ color: Color, _ text: String, @ViewBuilder button: () -> some View = { EmptyView() }) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: symbol).foregroundStyle(color)
+            Text(text).set(.footnote.medium, ink).fullWidth()
+            button().font(.footnote.semibold)
+        }
+        .padding(12)
+        .plate(14, color.opacity(0.12))
+    }
+}
+
+/// Type and marks on one baseline.
+@MainActor
+func Line(_ spacing: CGFloat? = nil, @ViewBuilder _ parts: () -> some View) -> some View {
+    HStack(alignment: .firstTextBaseline, spacing: spacing, content: parts)
+}
+
+/// A hairline between the rows of a card.
+@MainActor
+func Hairline(_ p: Palette) -> some View { Rectangle().fill(p.separator).frame(height: 0.5) }
 
 extension View {
     /// A card on the phone: the solid card fill with the provider's top-edge light, plus the state
     /// glow on Limits cards (redesign §2 rules 3 and 4).
-    func signatureCard(_ provider: Provider?, state: PacingState? = nil) -> some View { modifier(SignatureCard(provider: provider, state: state)) }
-    /// A plain card: its title over its rows.
-    func panel(_ p: Palette) -> some View { padding(16).plate(20, p.cardSolid) }
-    /// A tab's scrolling column, no wider than reads well.
-    func readableColumn() -> some View { padding(16).frame(maxWidth: 760).frame(maxWidth: .infinity) }
-}
-
-private struct SignatureCard: ViewModifier {
-    var provider: Provider?, state: PacingState?
-    @Environment(\.palette) private var p
-
-    func body(content: Content) -> some View {
+    func signatureCard(_ p: Palette, _ provider: Provider? = nil, state: PacingState? = nil) -> some View {
         let shape = RoundedRectangle(cornerRadius: 20)
-        content
-            .background { shape.fill(p.cardSolid).overlay(p.signature(provider, state: state)).clipShape(shape) }
+        return background { shape.fill(p.cardSolid).overlay(p.signature(provider, state: state)).clipShape(shape) }
             .overlay(shape.strokeBorder(p.groupBorder, lineWidth: 0.5))
     }
+    /// A plain card: its title over its rows.
+    func panel(_ p: Palette) -> some View { padding(16).plate(20, p.cardSolid) }
+    /// The full width, on a wash of `color` with its edge.
+    func washed(_ radius: CGFloat, _ color: Color, _ fill: Double, edge: Double) -> some View {
+        fullWidth().plate(radius, color.opacity(fill), edge: color.opacity(edge))
+    }
+    /// Read as one by VoiceOver.
+    func together() -> some View { accessibilityElement(children: .combine) }
 }
 
-/// An icon and a sentence on a wash of their color.
-struct Note: View {
-    var symbol: String, color: Color, text: String
-    var detail: String?
-    var alignment = VerticalAlignment.top
-    /// The banners above the cards: roomier, with a button at the end.
-    var banner = false
-    var button: (title: String, action: () -> Void)?
+/// A screen: cards in a scrolling column no wider than reads well, or why there's nothing to show yet.
+struct Screen<Content: View>: View {
+    var title: String, model: MobileModel, empty: EmptyState?, maxWidth: CGFloat = 760
+    @ViewBuilder var content: Content
     @Environment(\.palette) private var p
 
     var body: some View {
-        HStack(alignment: alignment, spacing: banner ? 10 : 8) {
-            Image(systemName: symbol).foregroundStyle(color)
-            Column(2) {
-                Text(text).set(.footnote.medium, p.ink)
-                if let detail { Text(detail).set(.caption, p.muted) }
-            }
-            .fullWidth()
-            if let button { Button(button.title, action: button.action).font(.footnote.semibold) }
+        ScrollView {
+            Group { if let empty { p.nothingYet(empty, model) } else { content } }
+                .padding(16).frame(maxWidth: maxWidth).frame(maxWidth: .infinity)
         }
-        .padding(banner ? 12 : 10)
-        .plate(banner ? 14 : 12, color.opacity(banner ? 0.12 : 0.10))
+        .background(p.pageBackground)
+        .navigationTitle(title)
     }
 }
 
-/// Lays its children out left to right, wrapping onto new lines. Measuring and placing break the
-/// lines at the same width, so the height it reports is the height it draws.
+/// Lays its children out left to right, wrapping onto new lines, across the width it's offered.
+/// Measuring and placing break the lines at the same width, so the height it reports is the height it draws.
 struct FlowRow: Layout {
     var spacing: CGFloat, lineSpacing: CGFloat = 5
-    /// A chart's keys: each child at its ideal size however wide that is, centered in its line, and the row as wide as it's offered.
-    var keys = false
 
-    /// Each child's frame and the total size, for children laid out within `width`.
-    private func arrange(_ subviews: Subviews, width: CGFloat) -> (frames: [CGRect], size: CGSize) {
-        var frames: [CGRect] = [], first = 0
-        var x: CGFloat = 0, y: CGFloat = 0, line: CGFloat = 0, widest: CGFloat = 0
-        func center() { if keys { for i in first..<frames.count { frames[i].origin.y += (line - frames[i].height) / 2 } } }
+    /// Each child's origin and the total size, for children laid out within `width`.
+    private func arrange(_ subviews: Subviews, width: CGFloat) -> (origins: [CGPoint], size: CGSize) {
+        var origins: [CGPoint] = [], at = CGPoint.zero, line: CGFloat = 0, widest: CGFloat = 0
         for s in subviews {
-            let size = s.sizeThatFits(ProposedViewSize(width: keys || !width.isFinite ? nil : width, height: nil))
-            if x > 0, x + size.width > width { center(); first = frames.count; y += line + lineSpacing; x = 0; line = 0 }
-            frames.append(CGRect(origin: CGPoint(x, y), size: size))
-            x += size.width + spacing
+            let size = s.sizeThatFits(ProposedViewSize(width: width.isFinite ? width : nil, height: nil))
+            if at.x > 0, at.x + size.width > width { at = CGPoint(0, at.y + line + lineSpacing); line = 0 }
+            origins.append(at)
+            at.x += size.width + spacing
             line = max(line, size.height)
-            widest = max(widest, x - spacing)
+            widest = max(widest, at.x - spacing)
         }
-        center()
-        return (frames, CGSize(width: keys && width.isFinite ? width : min(widest, width), height: y + line))
+        return (origins, CGSize(width: width.isFinite ? width : widest, height: at.y + line))
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -93,9 +127,8 @@ struct FlowRow: Layout {
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        for (s, f) in zip(subviews, arrange(subviews, width: proposal.width ?? bounds.width).frames) {
-            s.place(at: CGPoint(bounds.minX + f.minX, bounds.minY + f.minY),
-                    proposal: keys ? ProposedViewSize(f.size) : ProposedViewSize(width: proposal.width.map { min($0, bounds.width) }, height: nil))
+        for (s, at) in zip(subviews, arrange(subviews, width: proposal.width ?? bounds.width).origins) {
+            s.place(at: CGPoint(bounds.minX + at.x, bounds.minY + at.y), proposal: ProposedViewSize(width: proposal.width, height: nil))
         }
     }
 }

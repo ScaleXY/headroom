@@ -2,24 +2,42 @@ import HeadroomKit
 import HeadroomWidgetUI
 import SwiftUI
 
-/// The Limits card's one chart (redesign §3): the week glide, and under it on the same time axis
-/// the lane, either each 5-hour session this week or each day's share of the week. The glide's
-/// chart is built from the card's own `GlideModel`, so the lane's hours (since the same window
-/// start) land on the same x.
-struct LimitsChartView: View {
-    var glide: GlideModel, lane: LimitsLaneModel?, plotHeight: CGFloat
-    @Environment(\.palette) private var p
-
-    var body: some View {
+@MainActor
+extension Palette {
+    /// The Limits card's one chart (redesign §3): the week glide, and under it on the same time axis
+    /// the lane, either each 5-hour session this week or each day's share of the week. The glide's
+    /// chart is built from the card's own `GlideModel`, so the lane's hours (since the same window
+    /// start) land on the same x.
+    func limitsChart(_ glide: GlideModel, _ lane: LimitsLaneModel?, plotHeight: CGFloat) -> some View {
         let chart = WidgetFeedBuilder(now: Date()).chart(glide, limit: 400)
-        ZStack(alignment: .topLeading) {
-            GlideChartView(chart: chart, tone: p.tone(glide.state), lane: lane != nil, extras: glide.neutral ? glide : nil)
+        return ZStack(alignment: .topLeading) {
+            GlideChartView(chart: chart, tone: tone(glide.state), lane: lane != nil, extras: glide)
             if let lane {
                 LaneView(lane: lane, nowT: chart.nowT, state: glide.state).frame(height: GlideChartView.laneBand)
                     .padding(.top, GlideChartView.height(plot: plotHeight, lane: false) - GlideChartView.labelBand)
             }
         }
         .frame(height: GlideChartView.height(plot: plotHeight, lane: lane != nil))
+    }
+
+    /// "━ This week  ─ Fable  ▮ 5-hour sessions  × 1 limit hit": the first at full strength, the rest dimmed.
+    func keys(_ keys: [LimitsKey]) -> some View {
+        FlowRow(spacing: 12, lineSpacing: 4) {
+            Each(keys) { i, key in
+                HStack(spacing: 6) {
+                    switch key.mark {
+                    case .line: RoundedRectangle(cornerRadius: 1).fill(ink).frame(width: 14, height: 2)
+                    case .bar: UnevenRoundedRectangle(topLeadingRadius: 1.5, topTrailingRadius: 1.5).fill(laneBarStrong).frame(width: 5, height: 9)
+                    case .ghost: Rectangle().fill(ink(0.7)).frame(width: 14, height: 1)
+                    case .cross: Path.cross(3, 3, 2.4).stroke(rose, 1.6, round: true).square(6)
+                    }
+                    Text(key.text).tracking(0.2).line(11, .semibold, ink)
+                }
+                .opacity(i == 0 ? 1 : 0.62)
+                .fixedSize()
+            }
+        }
+        .together()
     }
 }
 
@@ -123,29 +141,5 @@ private struct LaneView: View {
         case .sessions: "5-hour sessions this week. " + (lane.sessions.map(\.tooltip) + [lane.current?.tooltip].compactMap { $0 }).joined(separator: ". ")
         case .daily: "Use each day. " + lane.days.compactMap(\.tooltip).joined(separator: ". ")
         }
-    }
-}
-
-/// "━ This week  ─ Fable  ▮ 5-hour sessions  × 1 limit hit": the first at full strength, the rest dimmed.
-struct LimitsKeysRow: View {
-    var keys: [LimitsKey]
-    @Environment(\.palette) private var p
-
-    var body: some View {
-        FlowRow(spacing: 12, lineSpacing: 4, keys: true) {
-            Each(keys) { i, key in
-                HStack(spacing: 6) {
-                    switch key.mark {
-                    case .line: RoundedRectangle(cornerRadius: 1).fill(p.ink).frame(width: 14, height: 2)
-                    case .bar: UnevenRoundedRectangle(topLeadingRadius: 1.5, topTrailingRadius: 1.5).fill(p.laneBarStrong).frame(width: 5, height: 9)
-                    case .ghost: Rectangle().fill(p.ink(0.7)).frame(width: 14, height: 1)
-                    case .cross: Path.cross(3, 3, 2.4).stroke(p.rose, 1.6, round: true).square(6)
-                    }
-                    Text(key.text).tracking(0.2).line(11, .semibold, p.ink)
-                }
-                .opacity(i == 0 ? 1 : 0.62)
-            }
-        }
-        .accessibilityElement(children: .combine)
     }
 }

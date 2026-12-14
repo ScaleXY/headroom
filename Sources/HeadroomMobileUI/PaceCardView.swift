@@ -18,29 +18,29 @@ struct PaceCardView: View {
         Column(12) {
             header(card)
             if let fault = card.fault {
-                Note(symbol: "exclamationmark.triangle.fill", color: p.rose, text: fault.message, detail: fault.detail)
+                p.note("exclamationmark.triangle.fill", p.rose, fault.message, fault.detail)
             }
             if let banner = card.session { sessionBanner(banner) }
             if let hero = card.hero {
-                ReservoirView(hero: hero, state: card.meter?.state ?? .onPace, filled: card.showsMeter, dim: card.meter?.opacity ?? 1)
+                ReservoirView(hero: hero, state: card.meter?.state ?? .onPace, dim: card.meter?.opacity ?? 1)
             }
             if !card.siblings.isEmpty || card.gapNote != nil {
                 Column(7) {
-                    if !card.siblings.isEmpty { SiblingTiles(tiles: card.siblings, provider: account.provider) }
+                    if !card.siblings.isEmpty { p.siblings(card.siblings, account.provider) }
                     if let note = card.gapNote { Text(note).set(.caption, p.muted).padding(.leading, 3) }
                 }
                 .padding(.top, -4)
             }
-            if card.showsGlide, let glide = card.glide {
+            if let glide = card.glide {
                 Column(8) {
-                    if !card.keys.isEmpty { LimitsKeysRow(keys: card.keys) }
-                    LimitsChartView(glide: glide, lane: card.lane, plotHeight: full ? 150 : 104)
+                    p.keys(card.keys)
+                    p.limitsChart(glide, card.lane, plotHeight: full ? 150 : 104)
                 }
                 .padding(.top, 2)
             }
             if let verdict = card.verdict {
                 Column(3) {
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Line(10) {
                         Text(verdict.primary).set(.subheadline.medium, p.ink).wraps()
                         Spacer(minLength: 0)
                         if !verdict.multipleText.isEmpty {
@@ -51,14 +51,14 @@ struct PaceCardView: View {
                 }
             }
             if let callout = card.callout {
-                Note(symbol: callout.kind == .earlyReset ? "sparkles" : "exclamationmark.circle.fill",
-                     color: callout.kind == .earlyReset ? p.azure : p.rose, text: callout.text, alignment: .center)
+                let early = callout.kind == .earlyReset
+                p.note(early ? "sparkles" : "exclamationmark.circle.fill", early ? p.azure : p.rose, callout.text, alignment: .center)
             }
             if full, !card.rows.isEmpty { VStack(spacing: 8) { Each(card.rows) { _, row in detail(row) } } }
         }
         .padding(16)
-        .signatureCard(account.provider, state: card.meter?.state ?? card.verdict?.state)
-        .accessibilityElement(children: .combine)
+        .signatureCard(p, account.provider, state: card.meter?.state)
+        .together()
         .accessibilityLabel(spoken(card))
     }
 
@@ -82,10 +82,8 @@ struct PaceCardView: View {
                 }
             }
             Spacer(minLength: 0)
-            if let state = card.verdict?.state ?? card.meter?.state, let title = card.verdict?.title {
-                // A long model name is on the reservoir already.
-                p.chip(state, title.count > 20 ? state.title : title)
-            }
+            // A long model name is on the reservoir already.
+            if let v = card.verdict { p.chip(v.state, v.title.count > 20 ? v.state.title : v.title) }
         }
     }
 
@@ -123,14 +121,10 @@ struct PaceCardView: View {
     }
 
     private func spoken(_ card: PaceCardModel) -> String {
-        var parts = ["\(account.provider.displayName), \(account.label)"]
-        if let plan = card.plan { parts.append(plan) }
-        if let hero = card.hero { parts.append(hero.spoken) }
-        parts += card.siblings.map { "\($0.name), \($0.percentLeft) percent left, " + ($0.lines.first ?? "") }
-        if let v = card.verdict { parts.append(v.title + ". " + v.primary) }
-        if let m = card.sessionModule { parts.append("5-hour session: \(m.title). \(m.forecast)") }
-        if let f = card.fault { parts.append(f.message) }
-        return parts.joined(separator: ". ")
+        ([account.provider.displayName + ", " + account.label, card.plan, card.hero?.spoken]
+            + card.siblings.map { "\($0.name), \($0.percentLeft) percent left, " + ($0.lines.first ?? "") }
+            + [card.verdict.map { $0.title + ". " + $0.primary }, card.sessionModule.map { "5-hour session: \($0.title). \($0.forecast)" }, card.fault?.message])
+            .compactMap { $0 }.joined(separator: ". ")
     }
 }
 
