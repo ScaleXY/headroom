@@ -128,13 +128,7 @@ final class OnboardingView: SettingsCanvas {
         let page = Self.steps[step]
         header("STEP \(step + 1) OF \(Self.steps.count) · \(page.name)", page.title, page.body, gap: 24)
         rowStep = step == 3 ? 47 : 50
-        switch step {
-        case 0: welcome()
-        case 1: providers()
-        case 2: menuBarControls(modes: [.both, .mostUrgent])
-        case 3: session()
-        default: ready()
-        }
+        [welcome, providers, { self.menuBarControls(modes: [.both, .mostUrgent]) }, session, ready][step]()
         navigation(mid: bounds.maxY - 34 - 17)
     }
 

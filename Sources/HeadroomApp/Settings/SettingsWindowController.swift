@@ -283,17 +283,8 @@ final class SettingsView: SettingsCanvas, NSTextFieldDelegate {
         let page = section.page
         header("SETTINGS · \(page.name)", page.title, page.body, gap: 26)
         rowStep = 48
-        switch section {
-        case .general: general()
-        case .menuBar: menuBar()
-        case .card: card()
-        case .session: session()
-        case .notifications: notifications()
-        case .sync: sync()
-        case .advanced: advanced()
-        case .updates: updates()
-        case .runs: runs()
-        }
+        // In the order of the cases.
+        [general, menuBar, card, session, notifications, sync, advanced, updates, runs][section.rawValue]()
     }
 
     private func drawSidebar() {
@@ -370,9 +361,7 @@ final class SettingsView: SettingsCanvas, NSTextFieldDelegate {
     /// The card's name and the longest of `statuses` that ends before `right`.
     private func heroText(_ title: String, _ statuses: [String], _ color: NSColor, in r: CGRect, right: CGFloat) {
         let font = F.sf(12, 500), room = right - 14 - (r.minX + 16 + 40 + 14 + 13)
-        var status = Text.first(statuses, font: font, fitting: room)
-        while Text(status, font, .black).width > room, status.count > 4 { status = String(status.dropLast(2)) + "…" }
-        cardText(title, status, color, in: r)
+        cardText(title, Text.shorten(Text.first(statuses, font: font, fitting: room), font: font, width: room), color, in: r)
     }
 
     // MARK: Sections
