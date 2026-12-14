@@ -112,26 +112,13 @@ public actor TaskObserver {
 
     /// Every transcript under the roots modified since `since` (and any known one that grew).
     public func scan(since: Date) -> Report {
-        var paths: [String] = []
         let cutoff = since.timeIntervalSince1970
-        for root in roots.claude + roots.codex {
-            guard let e = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.contentModificationDateKey, .isDirectoryKey],
-                                                         options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { continue }
-            for case let url as URL in e {
-                let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .isDirectoryKey])
-                if values?.isDirectory == true {
-                    // Tool output and worktrees hold no transcripts.
-                    if url.lastPathComponent == "tool-results" || url.lastPathComponent == "scripts" { e.skipDescendants() }
-                    continue
-                }
-                guard url.pathExtension == "jsonl" else { continue }
-                let m = values?.contentModificationDate?.timeIntervalSince1970 ?? 0
-                if m >= cutoff || (identify(url.path).flatMap { state.files[$0.path] }.map { m > $0.mtime || needsRunMetadata($0) } ?? false) {
-                    paths.append(url.path)
-                }
-            }
-        }
-        return ingest(paths: paths)
+        // Tool output and worktrees hold no transcripts.
+        let logs = roots.all.flatMap { LogFileReader.logs(under: $0.root, skipping: ["tool-results", "scripts"]) }
+        return ingest(paths: logs.filter { path in
+            guard let mtime = LogFileReader.fileStat(path)?.mtime else { return false }
+            return mtime >= cutoff || identify(path).flatMap { state.files[$0.path] }.map { mtime > $0.mtime || needsRunMetadata($0) } ?? false
+        })
     }
 
     /// Reads what's new in `paths` (from FSEvents), then writes the events that follow.
@@ -723,78 +710,59 @@ public actor TaskObserver {
 
 /// The remote's host and credentials never enter task metadata.
 enum TaskGit {
+    /// The `owner/name` of a remote: a web or ssh address, or scp's `user@host:path`.
     static func slug(_ remote: String) -> String? {
         let remote = remote.trimmingCharacters(in: .whitespacesAndNewlines)
         let path: String
-        if remote.contains("://") {
-            guard let url = URLComponents(string: remote), let scheme = url.scheme?.lowercased(),
-                  ["http", "https", "ssh"].contains(scheme), let host = url.host, !host.isEmpty else { return nil }
-            path = url.path
+        if !remote.contains("://") {
+            guard let match = remote.wholeMatch(of: /[^@:\/\s]+@[^:\/\s]+:(.*)/) else { return nil }
+            path = String(match.1)
         } else {
-            guard let colon = remote.firstIndex(of: ":") else { return nil }
-            let host = remote[..<colon]
-            guard let at = host.firstIndex(of: "@"), at != host.startIndex, host.index(after: at) != host.endIndex,
-                  !host.contains("/"), !host.contains(where: \.isWhitespace) else { return nil }
-            path = String(remote[remote.index(after: colon)...])
+            guard let url = URLComponents(string: remote), ["http", "https", "ssh"].contains(url.scheme?.lowercased()), url.host?.isEmpty == false else { return nil }
+            path = url.path
         }
         let parts = path.split(separator: "/").suffix(2)
         guard parts.count == 2, let owner = parts.first, var name = parts.last else { return nil }
         if name.hasSuffix(".git") { name = name.dropLast(4) }
-        guard !name.isEmpty, owner != ".", owner != "..", name != ".", name != ".." else { return nil }
-        return TaskText.clean("\(owner)/\(name)", limit: 400)
+        return ["", ".", ".."].contains(name) || [".", ".."].contains(owner) ? nil : TaskText.clean("\(owner)/\(name)", limit: 400)
     }
 
     static func repository(at cwd: String) -> String? {
         guard cwd.hasPrefix("/") else { return nil }
         let home = FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path
         var dir = URL(fileURLWithPath: cwd, isDirectory: true).resolvingSymlinksInPath()
-        while true {
-            // A versioned home folder (dotfiles) isn't the project a session works in.
-            if dir.path == home || dir.path == "/" { return nil }
+        // A versioned home folder (dotfiles) isn't the project a session works in.
+        while dir.path != home, dir.path != "/" {
             let git = dir.appendingPathComponent(".git")
             var isDirectory: ObjCBool = false
             if FileManager.default.fileExists(atPath: git.path, isDirectory: &isDirectory) {
-                if isDirectory.boolValue { return remote(in: git) }
-                guard let pointer = read(git, max: 8192), pointer.hasPrefix("gitdir:") else { return nil }
-                let path = pointer.dropFirst(7).trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !path.isEmpty else { return nil }
-                return remote(in: URL(fileURLWithPath: path, isDirectory: true, relativeTo: dir).standardizedFileURL)
+                return (isDirectory.boolValue ? git : folder(namedIn: git, after: "gitdir:", from: dir)).flatMap(remote)
             }
             dir.deleteLastPathComponent()
         }
+        return nil
     }
 
+    /// The folder a worktree's one-line file names.
+    private static func folder(namedIn file: URL, after prefix: String = "", from dir: URL) -> URL? {
+        guard let line = read(file, max: 8192), line.hasPrefix(prefix) else { return nil }
+        let path = line.dropFirst(prefix.count).trimmingCharacters(in: .whitespacesAndNewlines)
+        return path.isEmpty ? nil : URL(fileURLWithPath: path, isDirectory: true, relativeTo: dir).standardizedFileURL
+    }
+
+    /// The remote in a git folder's config: `origin`, else the first.
     private static func remote(in git: URL) -> String? {
-        var common = git
-        let commonFile = git.appendingPathComponent("commondir")
-        if FileManager.default.fileExists(atPath: commonFile.path) {
-            guard let path = read(commonFile, max: 8192)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !path.isEmpty else { return nil }
-            common = URL(fileURLWithPath: path, isDirectory: true, relativeTo: git).standardizedFileURL
-        }
-        guard let config = read(common.appendingPathComponent("config"), max: 256 * 1024) else { return nil }
-        var remote: Substring?
-        var first: String?
+        let pointer = git.appendingPathComponent("commondir")
+        let common = FileManager.default.fileExists(atPath: pointer.path) ? folder(namedIn: pointer, from: git) : git
+        guard let config = common.flatMap({ read($0.appendingPathComponent("config"), max: 256 * 1024) }) else { return nil }
+        var remote: Substring?, first: String?
         for line in config.split(whereSeparator: \.isNewline) {
-            let line = line.trimmingCharacters(in: .whitespaces)
-            if line.hasPrefix("[") {
-                remote = nil
-                if let quote = line.firstIndex(of: "\""), let end = line[line.index(after: quote)...].firstIndex(of: "\""),
-                   line[line.index(after: line.startIndex)..<quote].trimmingCharacters(in: .whitespaces).lowercased() == "remote" {
-                    remote = line[line.index(after: quote)..<end]
-                }
-            } else if let remote, let equal = line.firstIndex(of: "="),
-                      line[..<equal].trimmingCharacters(in: .whitespaces).lowercased() == "url" {
-                let value = line[line.index(after: equal)...].trimmingCharacters(in: .whitespaces)
-                let url: String
-                if value.hasPrefix("\""), let quote = value.dropFirst().firstIndex(of: "\"") {
-                    url = String(value[value.index(after: value.startIndex)..<quote])
-                } else {
-                    let comment = value.firstIndex { $0 == "#" || $0 == ";" } ?? value.endIndex
-                    url = String(value[..<comment])
-                }
+            if line.contains(/^\s*\[/) {
+                remote = line.firstMatch(of: /^\s*\[\s*remote\s*"([^"]*)"/.ignoresCase())?.1
+            } else if let remote, let match = line.firstMatch(of: /^\s*url\s*=\s*(?:"([^"]*)"|([^#;]*))/.ignoresCase()) {
+                let url = String(match.1 ?? match.2 ?? "")
                 if remote == "origin" { return slug(url) }
-                if first == nil { first = url }
+                first = first ?? url
             }
         }
         return first.flatMap(slug)

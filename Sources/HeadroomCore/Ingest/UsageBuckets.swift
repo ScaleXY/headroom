@@ -39,8 +39,8 @@ public struct UsageBuckets: Sendable {
     public static let slotSeconds: Int = 900
 
     var slots: [SlotKey: UsageTotals] = [:]
-    var models: [String] = []
-    var projects: [String] = []
+    var models = Names()
+    var projects = Names()
 
     public init() {}
 
@@ -48,11 +48,9 @@ public struct UsageBuckets: Sendable {
         Int32(clamping: Int((date.timeIntervalSince1970 / Double(slotSeconds)).rounded(.down)))
     }
 
-    private static func name(_ id: UInt16, in names: [String]) -> String? { Int(id) < names.count ? names[Int(id)] : nil }
-
     /// Every non-empty slot with its model and project names (bench, export, tests).
     public var allSlots: [(key: SlotKey, model: String, project: String, totals: UsageTotals)] {
-        slots.map { k, v in (k, Self.name(k.model, in: models) ?? "unknown", Self.name(k.project, in: projects) ?? "—", v) }
+        slots.map { k, v in (k, models[k.model] ?? "unknown", projects[k.project] ?? "—", v) }
     }
 
     /// The slots of a provider (nil: every one) in [from, to), rounded to quarter-hour slots.
@@ -71,7 +69,7 @@ public struct UsageBuckets: Sendable {
 
     /// Models with any usage in [from, to), on quarter-hour slots.
     public func models(_ provider: Provider, from: Date, to: Date) -> Set<String> {
-        Set(slots(provider, from: from, to: to).filter { $0.value.tokens.total > 0 }.compactMap { Self.name($0.key.model, in: models) })
+        Set(slots(provider, from: from, to: to).filter { $0.value.tokens.total > 0 }.compactMap { models[$0.key.model] })
     }
 
     /// Usage per bin for consecutive `edges` (n edges → n−1 bins).
@@ -92,36 +90,47 @@ public struct UsageBuckets: Sendable {
     }
 }
 
+/// Names by number, in the order they first came.
+struct Names: Sendable {
+    private(set) var all: [String]
+    private var ids: [String: Int]
+
+    init(_ names: [String] = []) {
+        all = names
+        ids = Dictionary(names.enumerated().map { ($1, $0) }, uniquingKeysWith: { $1 })
+    }
+
+    subscript(id: some FixedWidthInteger) -> String? { Int(id) < all.count ? all[Int(id)] : nil }
+
+    /// The number of `name`, a new one on first use.
+    mutating func id<ID: FixedWidthInteger>(of name: String) -> ID {
+        if ids[name] == nil {
+            ids[name] = all.count
+            all.append(name)
+        }
+        return ID(clamping: ids[name]!)
+    }
+}
+
 /// The event ledger plus the buckets derived from it.
 struct UsageLedger: Sendable {
-    var entries = ContributionTable()
-    var buckets = UsageBuckets()
-    var files: [String] = []
-    private var modelIndex: [String: UInt16] = [:]
-    private var projectIndex: [String: UInt16] = [:]
-    private var fileIndex: [String: UInt32] = [:]
+    private(set) var entries = ContributionTable()
+    private(set) var buckets = UsageBuckets()
+    private(set) var files = Names()
 
     init() {}
 
     init(table: ContributionTable, models: [String], projects: [String], files: [String]) {
-        func index<ID: FixedWidthInteger>(_ names: [String]) -> [String: ID] {
-            Dictionary(names.enumerated().map { ($1, ID($0)) }, uniquingKeysWith: { $1 })
-        }
-        buckets.models = models
-        buckets.projects = projects
-        self.files = files
-        (modelIndex, projectIndex, fileIndex) = (index(models), index(projects), index(files))
+        (buckets.models, buckets.projects, self.files) = (Names(models), Names(projects), Names(files))
         entries = table
         table.forEach { count($0.totals, of: $0) }
     }
 
-    /// The index of `name` in `names`, appended on first use.
-    private static func intern<ID: FixedWidthInteger>(_ name: String, _ names: inout [String], _ index: inout [String: ID]) -> ID {
-        if let i = index[name] { return i }
-        let i = ID(clamping: names.count)
-        names.append(name)
-        index[name] = i
-        return i
+    /// Takes the entries from the file they were just written to. False when it doesn't hold them.
+    mutating func map(_ file: URL) -> Bool {
+        guard let table = ContributionTable(mappedFile: file), table.count == entries.count else { return false }
+        entries = table
+        return true
     }
 
     private mutating func count(_ totals: UsageTotals, of c: Contribution) {
@@ -136,21 +145,17 @@ struct UsageLedger: Sendable {
     @discardableResult
     mutating func add(_ event: UsageEvent, file path: String, price: Cost) -> Bool {
         guard LedgerCodec.providerByte(event.provider) != nil else { return false }
-        let fileID = Self.intern(path, &files, &fileIndex)
+        let fileID: UInt32 = files.id(of: path)
         let ts = event.timestamp.timeIntervalSince1970
         let h = Bytes.hash((event.dedupeKey ?? "@\(path):\(ts)").utf8)
         if let old = entries[h] {
-            if old.file != fileID {
-                let oldPath = Int(old.file) < files.count ? files[Int(old.file)] : ""
-                if ts < old.timestamp || (ts == old.timestamp && path < oldPath) { return false }
-            }
+            if old.file != fileID, ts < old.timestamp || ts == old.timestamp && path < files[old.file] ?? "" { return false }
             count(-old.totals, of: old)
         }
         let c = Contribution(
             keyHash: h, provider: event.provider, slot: UsageBuckets.slot(for: event.timestamp),
-            model: Self.intern(event.model, &buckets.models, &modelIndex),
-            project: Self.intern(event.project ?? "—", &buckets.projects, &projectIndex), file: fileID,
-            timestamp: ts, tokens: event.tokens, speed: event.speed, cost: price)
+            model: buckets.models.id(of: event.model), project: buckets.projects.id(of: event.project ?? "—"), file: fileID,
+            timestamp: ts, tokens: event.tokens, speed: event.speed, cost: LedgerCodec.held(price))
         entries[h] = c
         count(c.totals, of: c)
         return true
@@ -158,7 +163,9 @@ struct UsageLedger: Sendable {
 
     mutating func retract(keys: [String]) {
         for k in keys {
-            if let old = entries.removeValue(forKey: Bytes.hash(k.utf8)) { count(-old.totals, of: old) }
+            guard let old = entries[Bytes.hash(k.utf8)] else { continue }
+            entries[old.keyHash] = nil
+            count(-old.totals, of: old)
         }
     }
 
@@ -172,9 +179,9 @@ struct UsageLedger: Sendable {
     mutating func reprice(_ pricer: EventPricer) {
         let models = buckets.models
         entries.update { c in
-            c.cost = pricer(UsageEvent(
+            c.cost = LedgerCodec.held(pricer(UsageEvent(
                 provider: c.provider, timestamp: Date(timeIntervalSince1970: c.timestamp),
-                model: Int(c.model) < models.count ? models[Int(c.model)] : "unknown", tokens: c.tokens, speed: c.speed))
+                model: models[c.model] ?? "unknown", tokens: c.tokens, speed: c.speed)))
         }
         buckets.slots = [:]
         let repriced = entries

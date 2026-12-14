@@ -67,8 +67,7 @@ public final class LogWatcher: @unchecked Sendable {
                 rescan = true
             }
             if i < array.count {
-                let p = array[i]
-                if p.hasSuffix(".jsonl") || p.hasSuffix(".jsonl.zst") { changed.append(p) }
+                if LogFileReader.isLog(array[i]) { changed.append(array[i]) }
             }
         }
         if !changed.isEmpty || rescan { watcher.handler(changed, rescan) }

@@ -168,7 +168,7 @@ struct StoreTests {
         #expect(mapped[a.keyHash] == a)
         mapped[b.keyHash] = b; table[b.keyHash] = b
         mapped[c.keyHash] = c; table[c.keyHash] = c
-        _ = mapped.removeValue(forKey: contribution(20).keyHash); _ = table.removeValue(forKey: contribution(20).keyHash)
+        mapped[contribution(20).keyHash] = nil; table[contribution(20).keyHash] = nil
         #expect(mapped[b.keyHash] == b)
         #expect(mapped[contribution(20).keyHash] == nil)
         #expect(mapped.count == table.count)

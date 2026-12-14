@@ -66,8 +66,19 @@ enum LogFileReader {
         return fstatat(AT_FDCWD, path, &st, 0) == 0 && (st.st_mode & S_IFMT) == S_IFREG ? st : nil
     }
 
-    static func logicalPath(_ path: String) -> String {
-        path.hasSuffix(".zst") ? String(path.dropLast(4)) : path
+    static func isLog(_ path: String) -> Bool { path.hasSuffix(".jsonl") || path.hasSuffix(".jsonl.zst") }
+
+    static func logicalPath(_ path: String) -> String { path.hasSuffix(".zst") ? String(path.dropLast(4)) : path }
+
+    /// Every log below `root`, without those in the `skipped` folders.
+    static func logs(under root: URL, skipping skipped: Set<String> = []) -> [String] {
+        let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles, .skipsPackageDescendants])
+        var logs: [String] = []
+        while let url = files?.nextObject() as? URL {
+            if skipped.contains(url.lastPathComponent) { files?.skipDescendants() }
+            if isLog(url.path) { logs.append(url.path) }
+        }
+        return logs
     }
 
     /// Maps the first `length` bytes of `path` read-only while `body` runs. Nil when it can't be.
@@ -188,10 +199,9 @@ public actor LogIngestor {
     private let parallelism: Int
     private let now: @Sendable () -> Date
 
-    private var cursors: [String: FileCursor] = [:]
+    /// What is saved, but for the ledger and its names.
+    private var saved = IngestState()
     private var ledger = UsageLedger()
-    private var passiveLatest: PassiveCodexLimits?
-    private var passiveTrusted: PassiveCodexLimits?
     /// Bumped whenever anything `exportState()` writes changes (cursors, ledger, passive limits),
     /// so a caller can skip rewriting a state file that is already current.
     public private(set) var persistRevision = 0
@@ -210,11 +220,8 @@ public actor LogIngestor {
         self.parallelism = max(parallelism, 1)
         self.now = now
         if let state, state.version == 1 {
-            cursors = state.cursors
-            ledger = UsageLedger(table: LedgerCodec.decodeTable(state.ledger), models: state.models,
-                                 projects: state.projects, files: state.files)
-            passiveLatest = state.passiveLatest
-            passiveTrusted = state.passiveTrusted
+            ledger = UsageLedger(table: LedgerCodec.decodeTable(state.ledger), models: state.models, projects: state.projects, files: state.files)
+            saved = IngestState(cursors: state.cursors, passiveLatest: state.passiveLatest, passiveTrusted: state.passiveTrusted)
             persistRevision += 1
         }
     }
@@ -224,13 +231,13 @@ public actor LogIngestor {
     public func buckets() -> UsageBuckets { ledger.buckets }
 
     /// Latest passive Codex limits, from sessions on the `openai` provider only.
-    public func passiveLimits() -> PassiveCodexLimits? { passiveTrusted }
+    public func passiveLimits() -> PassiveCodexLimits? { saved.passiveTrusted }
 
     public var eventCount: Int { ledger.entries.count }
 
     public func exportState() -> IngestState {
-        IngestState(cursors: cursors, models: ledger.buckets.models, projects: ledger.buckets.projects, files: ledger.files,
-                    ledger: LedgerCodec.encode(ledger.entries), passiveLatest: passiveLatest, passiveTrusted: passiveTrusted)
+        IngestState(cursors: saved.cursors, models: ledger.buckets.models.all, projects: ledger.buckets.projects.all, files: ledger.files.all,
+                    ledger: LedgerCodec.encode(ledger.entries), passiveLatest: saved.passiveLatest, passiveTrusted: saved.passiveTrusted)
     }
 
     /// Also moves the ledger into a read-only memory-mapped file (written here, atomically), so the
@@ -239,11 +246,7 @@ public actor LogIngestor {
     @discardableResult
     public func exportState(mappingLedgerTo url: URL) -> (state: IngestState, revision: Int, mapped: Bool) {
         let state = exportState()
-        guard (try? writeAtomically(state.ledger, to: url)) != nil, let table = ContributionTable(mappedFile: url), table.count == eventCount else {
-            return (state, persistRevision, false)
-        }
-        ledger.entries = table
-        return (state, persistRevision, true)
+        return (state, persistRevision, (try? writeAtomically(state.ledger, to: url)) != nil && ledger.map(url))
     }
 
     public var ledgerIsMapped: Bool { ledger.entries.isMapped }
@@ -261,44 +264,43 @@ public actor LogIngestor {
     /// Visits every log under the roots. Files never seen before are read only when modified within
     /// the retention window; known files are tailed from their cursor.
     public func scanAll() async -> ScanReport {
-        let t0 = Date()
-        let cutoff = now().addingTimeInterval(-retention).timeIntervalSince1970
-        let candidates = roots.all.flatMap(Self.logs)
+        let start = Date(), cutoff = now().addingTimeInterval(-retention)
+        let candidates = roots.all.flatMap { provider, root in LogFileReader.logs(under: root).map { (path: $0, provider: provider) } }
         let present = Set(candidates.map(\.path))
         let work = candidates.compactMap { c -> Work? in
             let logical = LogFileReader.logicalPath(c.path)
             // While both forms exist (mid-compression), the plain file is authoritative.
             if c.path != logical, present.contains(logical) { return nil }
-            let cursor = cursors[logical]
-            if cursor == nil, (LogFileReader.fileStat(c.path)?.mtime ?? -.infinity) < cutoff { return nil }
+            let cursor = saved.cursors[logical]
+            if cursor == nil, (LogFileReader.fileStat(c.path)?.mtime ?? -.infinity) < cutoff.timeIntervalSince1970 { return nil }
             return (c.path, c.provider, cursor)
         }
         var report = await run(work)
         report.filesVisited = candidates.count
         // Forget cursors of logs that no longer exist in either form.
         let logical = Set(present.map(LogFileReader.logicalPath))
-        let before = (cursors.count, ledger.entries.count)
-        cursors = cursors.filter { logical.contains($0.key) }
-        ledger.prune(before: now().addingTimeInterval(-retention))
-        if before != (cursors.count, ledger.entries.count) { persistRevision += 1 }
-        report.seconds = Date().timeIntervalSince(t0)
+        let before = (saved.cursors.count, eventCount)
+        saved.cursors = saved.cursors.filter { logical.contains($0.key) }
+        ledger.prune(before: cutoff)
+        if before != (saved.cursors.count, eventCount) { persistRevision += 1 }
+        report.seconds = Date().timeIntervalSince(start)
         return report
     }
 
     /// Tails specific files (from FSEvents). Unknown paths outside the roots are ignored.
     public func ingest(paths: [String]) async -> ScanReport {
-        let t0 = Date()
+        let start = Date()
         var seen = Set<String>()
         let work = paths.compactMap { path -> Work? in
-            guard path.hasSuffix(".jsonl") || path.hasSuffix(".jsonl.zst"), 
+            guard LogFileReader.isLog(path),
                   let provider = roots.all.first(where: { path.hasPrefix($0.root.path + "/") })?.provider, seen.insert(path).inserted else { return nil }
             let logical = LogFileReader.logicalPath(path)
             if path != logical, FileManager.default.fileExists(atPath: logical) { return nil }
-            return (path, provider, cursors[logical])
+            return (path, provider, saved.cursors[logical])
         }
         var report = await run(work)
         report.filesVisited = work.count
-        report.seconds = Date().timeIntervalSince(t0)
+        report.seconds = Date().timeIntervalSince(start)
         return report
     }
 
@@ -325,8 +327,8 @@ public actor LogIngestor {
 
     private func merge(_ r: FileResult, into report: inout ScanReport) {
         // Any item may touch persisted state (a refused add still interns its file), so count them too.
-        if cursors[r.logical] != r.cursor || !r.items.isEmpty { persistRevision += 1 }
-        cursors[r.logical] = r.cursor
+        if saved.cursors[r.logical] != r.cursor || !r.items.isEmpty { persistRevision += 1 }
+        saved.cursors[r.logical] = r.cursor
         report.filesRead += 1
         report.bytesProcessed += r.bytes
         if let e = r.error { report.errors.append(e) }
@@ -338,16 +340,9 @@ public actor LogIngestor {
                 ledger.retract(keys: keys)
             case .limits(let l):
                 func newer(than old: PassiveCodexLimits?) -> Bool { old.map { l.timestamp >= $0.timestamp } ?? true }
-                if newer(than: passiveLatest) { passiveLatest = l }
-                if l.providerIsOpenAI, newer(than: passiveTrusted) { passiveTrusted = l }
+                if newer(than: saved.passiveLatest) { saved.passiveLatest = l }
+                if l.providerIsOpenAI, newer(than: saved.passiveTrusted) { saved.passiveTrusted = l }
             }
         }
-    }
-
-    private static func logs(_ provider: Provider, under root: URL) -> [(path: String, provider: Provider)] {
-        let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles, .skipsPackageDescendants])
-        return (files?.allObjects ?? []).compactMap { ($0 as? URL)?.path }
-            .filter { $0.hasSuffix(".jsonl") || (provider == .codex && $0.hasSuffix(".jsonl.zst")) }
-            .map { ($0, provider) }
     }
 }
