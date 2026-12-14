@@ -9,26 +9,15 @@ public enum BrandPaths {
 
     /// `claude`, `openai` or `gemini`; an empty path when the file can't be found.
     public static func path(named name: String) -> CGPath {
-        lock.lock()
-        defer { lock.unlock() }
-        if let p = cache[name] { return p }
-        let p = loadPathData(name).map(SVGPath.parse) ?? CGMutablePath()
-        cache[name] = p
-        return p
-    }
-
-    private static func loadPathData(_ name: String) -> String? {
-        var candidates: [URL] = []
-        if let u = Bundle.main.url(forResource: name, withExtension: "svg", subdirectory: "brand") { candidates.append(u) }
-        // Development runs (`swift run`): read straight from the repository.
-        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        candidates.append(repo.appendingPathComponent("assets/brand/\(name).svg"))
-        for url in candidates {
-            guard let svg = try? String(contentsOf: url, encoding: .utf8),
-                  let r = svg.range(of: #"\sd="([^"]+)""#, options: .regularExpression) else { continue }
-            let attr = svg[r]
-            return String(attr.dropFirst(4).dropLast())
+        lock.withLock {
+            if let path = cache[name] { return path }
+            // Development runs (`swift run`) read straight from the repository.
+            let repo = URL(fileURLWithPath: #filePath).appending(path: "../../../assets/brand/\(name).svg").standardizedFileURL
+            let files = [Bundle.main.url(forResource: name, withExtension: "svg", subdirectory: "brand"), repo]
+            let data = files.lazy.compactMap { $0.flatMap { try? String(contentsOf: $0, encoding: .utf8) }?.firstMatch(of: #/\sd="([^"]+)"/#)?.1 }.first
+            let path = data.map { SVGPath.parse(String($0)) } ?? CGMutablePath()
+            cache[name] = path
+            return path
         }
-        return nil
     }
 }
