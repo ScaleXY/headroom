@@ -1,49 +1,8 @@
 import Foundation
 import HeadroomKit
 
-/// API-equivalent cost of usage, split by token class, in integer micro-dollars (PLAN §6).
-public struct ClassCost: Codable, Sendable, Hashable {
-    public var input: Int64
-    public var cacheWrite: Int64
-    public var cacheRead: Int64
-    public var output: Int64
-
-    public init(input: Int64 = 0, cacheWrite: Int64 = 0, cacheRead: Int64 = 0, output: Int64 = 0) {
-        self.input = input
-        self.cacheWrite = cacheWrite
-        self.cacheRead = cacheRead
-        self.output = output
-    }
-
-    public static let zero = ClassCost()
-    public var total: Int64 { input + cacheWrite + cacheRead + output }
-
-    public static func + (a: ClassCost, b: ClassCost) -> ClassCost {
-        ClassCost(input: a.input + b.input, cacheWrite: a.cacheWrite + b.cacheWrite,
-                  cacheRead: a.cacheRead + b.cacheRead, output: a.output + b.output)
-    }
-
-    public static func - (a: ClassCost, b: ClassCost) -> ClassCost {
-        ClassCost(input: a.input - b.input, cacheWrite: a.cacheWrite - b.cacheWrite,
-                  cacheRead: a.cacheRead - b.cacheRead, output: a.output - b.output)
-    }
-}
-
-/// Price of one event. `priced == false` for models missing from the price table.
-public struct EventPrice: Sendable, Hashable {
-    public var cost: ClassCost
-    public var priced: Bool
-
-    public init(cost: ClassCost, priced: Bool) {
-        self.cost = cost
-        self.priced = priced
-    }
-
-    public static let unpriced = EventPrice(cost: .zero, priced: false)
-}
-
-/// Injected pricing function (implemented by the pricing engine).
-public typealias EventPricer = @Sendable (UsageEvent) -> EventPrice
+/// Prices one event, in the pricing engine's way. `priced` is false for models missing from the price table.
+public typealias EventPricer = @Sendable (UsageEvent) -> Cost
 
 /// Aggregated usage for one provider, quarter-hour slot, model and project.
 public struct SlotKey: Hashable, Sendable {
@@ -56,22 +15,22 @@ public struct SlotKey: Hashable, Sendable {
 
 public struct UsageTotals: Sendable, Hashable {
     public var tokens = TokenCounts.zero
-    public var cost = ClassCost.zero
+    public var cost = Cost.zero
     /// Tokens on models with no price, included in `tokens` but not in `cost`.
     public var unpricedTokens: Int64 = 0
     public var events: Int = 0
 
-    public var micros: Int64 { cost.total }
-    public var dollars: Double { Double(cost.total) / 1_000_000 }
+    public var micros: Int64 { cost.micros }
+    public var dollars: Double { cost.dollars }
 
     public static func + (a: UsageTotals, b: UsageTotals) -> UsageTotals {
-        UsageTotals(tokens: a.tokens + b.tokens, cost: a.cost + b.cost, unpricedTokens: a.unpricedTokens + b.unpricedTokens,
-                    events: a.events + b.events)
+        UsageTotals(tokens: a.tokens + b.tokens, cost: a.cost + b.cost, unpricedTokens: a.unpricedTokens + b.unpricedTokens, events: a.events + b.events)
     }
 
-    public static func - (a: UsageTotals, b: UsageTotals) -> UsageTotals {
-        UsageTotals(tokens: a.tokens - b.tokens, cost: a.cost - b.cost, unpricedTokens: a.unpricedTokens - b.unpricedTokens,
-                    events: a.events - b.events)
+    /// The totals that cancel these out when added.
+    static prefix func - (t: UsageTotals) -> UsageTotals {
+        UsageTotals(tokens: .zero - t.tokens, cost: Cost(input: -t.cost.input, cacheWrite: -t.cost.cacheWrite, cacheRead: -t.cost.cacheRead,
+                                                         output: -t.cost.output), unpricedTokens: -t.unpricedTokens, events: -t.events)
     }
 }
 
@@ -80,8 +39,8 @@ public struct UsageBuckets: Sendable {
     public static let slotSeconds: Int = 900
 
     var slots: [SlotKey: UsageTotals] = [:]
-    var models: [String] = []
-    var projects: [String] = []
+    var models = Names()
+    var projects = Names()
 
     public init() {}
 
@@ -89,20 +48,15 @@ public struct UsageBuckets: Sendable {
         Int32(clamping: Int((date.timeIntervalSince1970 / Double(slotSeconds)).rounded(.down)))
     }
 
-    private static func name(_ id: UInt16, in names: [String]) -> String? { Int(id) < names.count ? names[Int(id)] : nil }
-
     /// Every non-empty slot with its model and project names (bench, export, tests).
     public var allSlots: [(key: SlotKey, model: String, project: String, totals: UsageTotals)] {
-        slots.map { k, v in (k, Self.name(k.model, in: models) ?? "unknown", Self.name(k.project, in: projects) ?? "—", v) }
+        slots.map { k, v in (k, models[k.model] ?? "unknown", projects[k.project] ?? "—", v) }
     }
 
     /// The slots of a provider (nil: every one) in [from, to), rounded to quarter-hour slots.
-    private func slots(_ provider: Provider?, from: Int32, to: Int32) -> some Sequence<(key: SlotKey, value: UsageTotals)> {
-        slots.lazy.filter { $0.key.slot >= from && $0.key.slot < to && (provider == nil || $0.key.provider == provider) }
-    }
-
     private func slots(_ provider: Provider?, from: Date, to: Date) -> some Sequence<(key: SlotKey, value: UsageTotals)> {
-        slots(provider, from: Self.slot(for: from), to: Self.slot(for: to))
+        let (from, to) = (Self.slot(for: from), Self.slot(for: to))
+        return slots.lazy.filter { $0.key.slot >= from && $0.key.slot < to && (provider == nil || $0.key.provider == provider) }
     }
 
     /// Usage in [from, to), rounded to quarter-hour slots.
@@ -112,7 +66,7 @@ public struct UsageBuckets: Sendable {
 
     /// Models with any usage in [from, to), on quarter-hour slots.
     public func models(_ provider: Provider, from: Date, to: Date) -> Set<String> {
-        Set(slots(provider, from: from, to: to).filter { $0.value.tokens.total > 0 }.compactMap { Self.name($0.key.model, in: models) })
+        Set(slots(provider, from: from, to: to).filter { $0.value.tokens.total > 0 }.compactMap { models[$0.key.model] })
     }
 
     /// Usage per bin for consecutive `edges` (n edges → n−1 bins).
@@ -120,7 +74,7 @@ public struct UsageBuckets: Sendable {
         guard edges.count >= 2 else { return [] }
         let bounds = edges.map(Self.slot(for:))
         var out = [UsageTotals](repeating: UsageTotals(), count: edges.count - 1)
-        for (k, v) in slots(provider, from: bounds.first!, to: bounds.last!) {
+        for (k, v) in slots(provider, from: edges.first!, to: edges.last!) {
             // Binary search the bin.
             var l = 0, r = bounds.count - 1
             while r - l > 1 {
@@ -131,180 +85,103 @@ public struct UsageBuckets: Sendable {
         }
         return out
     }
-
-    public enum Dimension: Sendable { case model, project }
-
-    /// Usage grouped by model or project, most expensive first (then most tokens).
-    public func breakdown(_ provider: Provider? = nil, by dimension: Dimension, from: Date, to: Date) -> [(name: String, totals: UsageTotals)] {
-        var acc: [UInt16: UsageTotals] = [:]
-        for (k, v) in slots(provider, from: from, to: to) {
-            let id = dimension == .model ? k.model : k.project
-            acc[id, default: UsageTotals()] = acc[id, default: UsageTotals()] + v
-        }
-        let names = dimension == .model ? models : projects
-        return acc.map { (name: Self.name($0.key, in: names) ?? "unknown", totals: $0.value) }
-            .sorted { ($1.totals.micros, $1.totals.tokens.total, $0.name) < ($0.totals.micros, $0.totals.tokens.total, $1.name) }
-    }
-
-    /// Models with unpriced tokens in the range, with their token counts.
-    public func unpricedModels(_ provider: Provider? = nil, from: Date, to: Date) -> [(name: String, tokens: Int64)] {
-        breakdown(provider, by: .model, from: from, to: to)
-            .filter { $0.totals.unpricedTokens > 0 }
-            .map { (name: $0.name, tokens: $0.totals.unpricedTokens) }
-            .sorted { $0.tokens > $1.tokens }
-    }
-
-    /// The newest slot with usage for a provider, as a date.
-    public func lastActivity(_ provider: Provider? = nil) -> Date? {
-        slots.keys.lazy.filter { provider == nil || $0.provider == provider }.map(\.slot).max()
-            .map { Date(timeIntervalSince1970: TimeInterval(Int($0) * Self.slotSeconds)) }
-    }
-
-    // MARK: Bin layouts (PLAN §7: 24 hourly, 7 days in 4-hour bins, 30 daily)
-
-    /// `count` local-hour bins ending with the hour containing `now`.
-    public static func hourEdges(endingAt now: Date, count: Int = 24, calendar: Calendar = .current) -> [Date] {
-        let startOfHour = calendar.dateInterval(of: .hour, for: now)?.start ?? now
-        let end = calendar.date(byAdding: .hour, value: 1, to: startOfHour)!
-        return (0...count).map { calendar.date(byAdding: .hour, value: $0 - count, to: end)! }
-    }
-
-    /// Seven local days in 4-hour bins (42 bins), ending with the bin containing `now`.
-    public static func fourHourEdges(endingAt now: Date, days: Int = 7, calendar: Calendar = .current) -> [Date] {
-        let day = calendar.startOfDay(for: now)
-        let last = calendar.component(.hour, from: now) / 4 + 1
-        let count = days * 6
-        // Each edge is a wall-clock hour (00, 04, …) of its own local day. Adding `.hour`s counts
-        // elapsed time, which slides every edge by an hour across a DST change.
-        return (0...count).map { i in
-            let bin = last - (count - i)
-            let d = bin >= 0 ? bin / 6 : -((5 - bin) / 6)
-            let hour = (bin - d * 6) * 4
-            let start = calendar.date(byAdding: .day, value: d, to: day)!
-            if hour == 0 { return start }
-            return calendar.date(bySettingHour: hour, minute: 0, second: 0, of: start)
-                ?? calendar.date(byAdding: .hour, value: hour, to: start)!
-        }
-    }
-
-    /// `count` local-day bins ending with today.
-    public static func dayEdges(endingAt now: Date, count: Int = 30, calendar: Calendar = .current) -> [Date] {
-        let end = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now))!
-        return (0...count).map { calendar.date(byAdding: .day, value: $0 - count, to: end)! }
-    }
 }
 
-/// One deduplicated event's stored contribution. The ledger keeps every event in the
-/// retention window, so dedupe is exact and a pricing change can reprice history.
-struct Contribution: Sendable, Hashable {
-    var keyHash: UInt64
-    var provider: Provider
-    var slot: Int32
-    var model: UInt16
-    var project: UInt16
-    var file: UInt32
-    var timestamp: Double
-    var tokens: TokenCounts
-    var speed: Speed
-    var cost: ClassCost
-    var priced: Bool
+/// Names by number, in the order they first came.
+struct Names: Sendable {
+    private(set) var all: [String]
+    private var ids: [String: Int]
 
-    var totals: UsageTotals {
-        UsageTotals(tokens: tokens, cost: cost, unpricedTokens: priced ? 0 : tokens.total, events: 1)
+    init(_ names: [String] = []) {
+        all = names
+        ids = Dictionary(names.enumerated().map { ($1, $0) }, uniquingKeysWith: { $1 })
+    }
+
+    subscript(id: some FixedWidthInteger) -> String? { Int(id) < all.count ? all[Int(id)] : nil }
+
+    /// The number of `name`, a new one on first use.
+    mutating func id<ID: FixedWidthInteger>(of name: String) -> ID {
+        if ids[name] == nil {
+            ids[name] = all.count
+            all.append(name)
+        }
+        return ID(clamping: ids[name]!)
     }
 }
 
 /// The event ledger plus the buckets derived from it.
 struct UsageLedger: Sendable {
-    var entries = ContributionTable()
-    var buckets = UsageBuckets()
-    var files: [String] = []
-    private var modelIndex: [String: UInt16] = [:]
-    private var projectIndex: [String: UInt16] = [:]
-    private var fileIndex: [String: UInt32] = [:]
+    private(set) var entries = ContributionTable()
+    private(set) var buckets = UsageBuckets()
+    private(set) var files = Names()
 
     init() {}
 
     init(table: ContributionTable, models: [String], projects: [String], files: [String]) {
-        func index<ID: FixedWidthInteger>(_ names: [String]) -> [String: ID] {
-            Dictionary(names.enumerated().map { ($1, ID($0)) }, uniquingKeysWith: { $1 })
-        }
-        buckets.models = models
-        buckets.projects = projects
-        self.files = files
-        (modelIndex, projectIndex, fileIndex) = (index(models), index(projects), index(files))
+        (buckets.models, buckets.projects, self.files) = (Names(models), Names(projects), Names(files))
         entries = table
-        table.forEachPacked { apply($0.contribution, sign: 1) }
+        table.forEach { count($0.totals, of: $0) }
     }
 
-    /// The index of `name` in `names`, appended on first use.
-    private static func intern<ID: FixedWidthInteger>(_ name: String, _ names: inout [String], _ index: inout [String: ID]) -> ID {
-        if let i = index[name] { return i }
-        let i = ID(clamping: names.count)
-        names.append(name)
-        index[name] = i
-        return i
+    /// Takes the entries from the file they were just written to. False when it doesn't hold them.
+    mutating func map(_ file: URL) -> Bool {
+        guard let table = ContributionTable(mappedFile: file), table.count == entries.count else { return false }
+        entries = table
+        return true
     }
 
-    private mutating func apply(_ c: Contribution, sign: Int) {
+    private mutating func count(_ totals: UsageTotals, of c: Contribution) {
         let key = SlotKey(provider: c.provider, slot: c.slot, model: c.model, project: c.project)
-        let current = buckets.slots[key] ?? UsageTotals()
-        let next = sign > 0 ? current + c.totals : current - c.totals
-        buckets.slots[key] = next.events <= 0 ? nil : next
+        let sum = buckets.slots[key, default: UsageTotals()] + totals
+        buckets.slots[key] = sum.events <= 0 ? nil : sum
     }
 
     /// Adds an event. A repeated key keeps the last line within a file; across files the later
     /// timestamp wins, with the file path breaking ties (deterministic under parallel scans).
     /// Returns true when the ledger changed.
     @discardableResult
-    mutating func add(_ event: UsageEvent, file path: String, price: EventPrice) -> Bool {
+    mutating func add(_ event: UsageEvent, file path: String, price: Cost) -> Bool {
         guard LedgerCodec.providerByte(event.provider) != nil else { return false }
-        let fileID = Self.intern(path, &files, &fileIndex)
+        let fileID: UInt32 = files.id(of: path)
         let ts = event.timestamp.timeIntervalSince1970
         let h = Bytes.hash((event.dedupeKey ?? "@\(path):\(ts)").utf8)
         if let old = entries[h] {
-            if old.file != fileID {
-                let oldPath = Int(old.file) < files.count ? files[Int(old.file)] : ""
-                if ts < old.timestamp || (ts == old.timestamp && path < oldPath) { return false }
-            }
-            apply(old, sign: -1)
+            if old.file != fileID, ts < old.timestamp || ts == old.timestamp && path < files[old.file] ?? "" { return false }
+            count(-old.totals, of: old)
         }
         let c = Contribution(
             keyHash: h, provider: event.provider, slot: UsageBuckets.slot(for: event.timestamp),
-            model: Self.intern(event.model, &buckets.models, &modelIndex),
-            project: Self.intern(event.project ?? "—", &buckets.projects, &projectIndex), file: fileID,
-            timestamp: ts, tokens: event.tokens, speed: event.speed, cost: price.cost, priced: price.priced)
+            model: buckets.models.id(of: event.model), project: buckets.projects.id(of: event.project ?? "—"), file: fileID,
+            timestamp: ts, tokens: event.tokens, speed: event.speed, cost: LedgerCodec.held(price))
         entries[h] = c
-        apply(c, sign: 1)
+        count(c.totals, of: c)
         return true
     }
 
     mutating func retract(keys: [String]) {
         for k in keys {
-            if let old = entries.removeValue(forKey: Bytes.hash(k.utf8)) { apply(old, sign: -1) }
+            guard let old = entries[Bytes.hash(k.utf8)] else { continue }
+            entries[old.keyHash] = nil
+            count(-old.totals, of: old)
         }
     }
 
     /// Drops events older than `cutoff` (retention).
     mutating func prune(before cutoff: Date) {
         let t = cutoff.timeIntervalSince1970
-        for c in entries.removeAll(where: { $0.timestamp < t }) { apply(c, sign: -1) }
+        for c in entries.removeAll(where: { $0.timestamp < t }) { count(-c.totals, of: c) }
     }
 
     /// Recomputes every event's cost, e.g. after `pricing.override.json` changes.
     mutating func reprice(_ pricer: EventPricer) {
         let models = buckets.models
         entries.update { c in
-            let event = UsageEvent(
+            c.cost = LedgerCodec.held(pricer(UsageEvent(
                 provider: c.provider, timestamp: Date(timeIntervalSince1970: c.timestamp),
-                model: Int(c.model) < models.count ? models[Int(c.model)] : "unknown",
-                project: nil, tokens: c.tokens, speed: c.speed, dedupeKey: nil)
-            let p = pricer(event)
-            c.cost = p.cost
-            c.priced = p.priced
+                model: models[c.model] ?? "unknown", tokens: c.tokens, speed: c.speed)))
         }
         buckets.slots = [:]
         let repriced = entries
-        repriced.forEachPacked { apply($0.contribution, sign: 1) }
+        repriced.forEach { count($0.totals, of: $0) }
     }
 }

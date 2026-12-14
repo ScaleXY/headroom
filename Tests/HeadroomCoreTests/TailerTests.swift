@@ -44,8 +44,7 @@ let fixedNow = Date(timeIntervalSince1970: 1_792_400_000) // 2026-10-19
 let flatPricer: EventPricer = { e in
     // $1 per million tokens of every class, so cost is easy to check. "glm" is unpriced.
     if e.model.hasPrefix("glm") { return .unpriced }
-    return EventPrice(cost: ClassCost(input: e.tokens.newInput, cacheWrite: e.tokens.cacheWrite,
-                                      cacheRead: e.tokens.cacheRead, output: e.tokens.output), priced: true)
+    return Cost(input: e.tokens.newInput, cacheWrite: e.tokens.cacheWrite, cacheRead: e.tokens.cacheRead, output: e.tokens.output)
 }
 
 func ingestor(_ home: TempHome, state: IngestState? = nil) -> LogIngestor {

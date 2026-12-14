@@ -105,10 +105,7 @@ final class AppModel {
     }
 
     nonisolated static func pricer(_ engine: PricingEngine) -> EventPricer {
-        { event in
-            let c = engine.price(event)
-            return EventPrice(cost: ClassCost(input: c.input, cacheWrite: c.cacheWrite, cacheRead: c.cacheRead, output: c.output), priced: c.priced)
-        }
+        { engine.price($0) }
     }
 
     private static func overrideStamp() -> Date? {
@@ -239,7 +236,7 @@ final class AppModel {
         }
         buckets = await ingestor.buckets()
         // File-backed, the ledger's pages don't count toward the resident footprint.
-        await ingestor.mapLedger(file: ledgerURL)
+        await ingestor.exportState(mappingLedgerTo: ledgerURL)
         Memory.relieve()
     }
 
