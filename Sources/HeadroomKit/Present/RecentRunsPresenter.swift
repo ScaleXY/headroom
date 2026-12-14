@@ -1,5 +1,4 @@
 import Foundation
-import HeadroomKit
 
 /// A finished run's receipt, small enough to keep for two weeks after its journal is pruned.
 /// Written by the app's `RunHistory`; read by the Activity tab's "Recent runs".

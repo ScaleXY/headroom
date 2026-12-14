@@ -1,7 +1,6 @@
 import Foundation
 import Testing
-import HeadroomKit
-@testable import HeadroomPresent
+@testable import HeadroomKit
 
 /// Pace's "What's spending it".
 @MainActor @Suite struct PaceSpendTests {

@@ -1,6 +1,5 @@
 import Foundation
 import HeadroomKit
-import HeadroomPresent
 
 /// The widget feed an iPhone, iPad or Watch writes for its widgets and complications: the Mac's
 /// `WidgetFeedBuilder`, run over merged accounts, plus what only the phone's widgets draw.

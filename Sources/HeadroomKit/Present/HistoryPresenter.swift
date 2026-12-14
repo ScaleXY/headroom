@@ -1,5 +1,4 @@
 import Foundation
-import HeadroomKit
 
 /// Past weeks and recent 5-hour sessions, as the Activity tab shows them.
 @MainActor

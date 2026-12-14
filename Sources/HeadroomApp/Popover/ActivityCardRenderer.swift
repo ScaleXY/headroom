@@ -1,6 +1,5 @@
 import AppKit
 import HeadroomKit
-import HeadroomPresent
 
 /// Activity card (redesign §5): the provider's cost leads the header with its tokens under the
 /// name, the chart in the provider's tone ramp, one composition bar with a three-column key, and

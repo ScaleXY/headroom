@@ -1,5 +1,4 @@
 import Foundation
-import HeadroomKit
 
 /// Presentation models: everything a card draws, already formatted. Built by `Presenter`
 /// from live state or by `DemoScenarios` from fixtures, so every UI state is reachable.

@@ -1,7 +1,6 @@
 import Foundation
 import HeadroomCore
 import HeadroomKit
-import HeadroomPresent
 
 /// What runs are read against: each provider's limits as the snapshot states them, and what each
 /// is spending on this Mac right now. Built by the model when its readings change, not per fold.

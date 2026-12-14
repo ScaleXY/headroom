@@ -1,5 +1,4 @@
 import Foundation
-import HeadroomKit
 
 /// The Limits card's reservoir: a rounded track filled from the left to what's left, the big
 /// number, and the renewal in a frosted tag at the right end. One source for the Mac's renderer

@@ -1,5 +1,4 @@
 import Foundation
-import HeadroomKit
 
 /// Tokens and API-equivalent cost in one hourly bin.
 public struct HourTotal: Sendable, Hashable {

@@ -3,7 +3,6 @@ import Foundation
 import Testing
 @testable import HeadroomApp
 import HeadroomKit
-import HeadroomPresent
 
 /// Another Mac's runs on this Mac's Runs tab: listed and opened like its own, with nothing drawn
 /// that would act on a session this Mac doesn't have.

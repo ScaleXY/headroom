@@ -1,5 +1,4 @@
 import Foundation
-import HeadroomKit
 
 // Every way a plan's limits can stand to each other (`--render every`): which one leads, what the
 // others say, and the sentences that go with it.

@@ -1,7 +1,6 @@
 import Foundation
 import Testing
-import HeadroomKit
-@testable import HeadroomPresent
+@testable import HeadroomKit
 
 private let now = Date(timeIntervalSince1970: 1_800_000_000)
 

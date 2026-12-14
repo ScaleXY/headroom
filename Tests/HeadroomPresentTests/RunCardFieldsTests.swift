@@ -1,7 +1,6 @@
 import Foundation
 import Testing
-import HeadroomKit
-@testable import HeadroomPresent
+@testable import HeadroomKit
 
 // The second pass's card fields: the map, counts, elapsed and ETA range, the question, the
 // actions, the limit timeline, the receipt, opened rows, and the menu bar's counts.

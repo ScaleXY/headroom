@@ -1,6 +1,5 @@
 import AppKit
 import HeadroomKit
-import HeadroomPresent
 
 /// "Recent runs" at the end of the Activity tab: the last two weeks of finished runs, one line
 /// each (outcome, title, when, how long, what it cost), with the totals in the header.

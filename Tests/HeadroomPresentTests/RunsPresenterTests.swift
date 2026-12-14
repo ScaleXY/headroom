@@ -1,7 +1,6 @@
 import Foundation
 import Testing
-import HeadroomKit
-@testable import HeadroomPresent
+@testable import HeadroomKit
 
 private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
 private func at(_ minutes: Double) -> Date { t0.addingTimeInterval(minutes * 60) }

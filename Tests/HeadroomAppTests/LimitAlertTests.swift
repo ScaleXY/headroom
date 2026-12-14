@@ -2,7 +2,6 @@ import Foundation
 import Testing
 @testable import HeadroomApp
 import HeadroomKit
-import HeadroomPresent
 
 /// Which limits are worth a notification.
 @MainActor @Suite struct LimitAlertTests {

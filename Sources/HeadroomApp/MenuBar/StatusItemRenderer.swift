@@ -1,6 +1,5 @@
 import AppKit
 import HeadroomKit
-import HeadroomPresent
 
 @MainActor
 enum StatusItemRenderer {

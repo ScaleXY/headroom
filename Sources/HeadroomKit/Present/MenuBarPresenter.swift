@@ -1,5 +1,4 @@
 import Foundation
-import HeadroomKit
 
 extension Presenter {
     /// Menu bar model for one provider, following the binding-constraint order (PLAN §2.3).

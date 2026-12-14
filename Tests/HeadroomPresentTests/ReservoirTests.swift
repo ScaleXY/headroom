@@ -1,7 +1,6 @@
 import Foundation
 import Testing
-@testable import HeadroomPresent
-import HeadroomKit
+@testable import HeadroomKit
 
 /// The reservoir's number never crosses the fill's edge or runs under the renewal tag.
 @MainActor @Suite struct ReservoirTests {

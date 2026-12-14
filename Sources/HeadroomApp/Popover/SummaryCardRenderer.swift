@@ -1,6 +1,5 @@
 import AppKit
 import HeadroomKit
-import HeadroomPresent
 
 /// Activity's summary card (redesign §5): the API value of the range across the enabled
 /// providers, the "Include cached reads" switch, and the split between Claude and Codex in 20

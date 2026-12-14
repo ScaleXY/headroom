@@ -1,6 +1,5 @@
 import AppKit
 import HeadroomKit
-import HeadroomPresent
 
 /// The tiles under the reservoir: every other limit on the plan as a small reservoir of its own.
 /// Two sit side by side, one takes the whole row, and more than two stack as rows. They stay

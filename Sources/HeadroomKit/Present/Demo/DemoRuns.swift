@@ -1,5 +1,4 @@
 import Foundation
-import HeadroomKit
 
 /// Agent-run fixtures for the Runs tab, the menu bar indicator, Activity's recent runs and
 /// Settings (`--render runs`). Every title is an invented, generic example.

@@ -1,7 +1,6 @@
 import CoreData
 import Foundation
 import HeadroomKit
-import HeadroomPresent
 import Observation
 
 /// What the iPhone, iPad and Watch apps show: the merged accounts and the widget feed built from

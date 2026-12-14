@@ -2,7 +2,6 @@ import Foundation
 import Testing
 @testable import HeadroomApp
 import HeadroomKit
-import HeadroomPresent
 
 @MainActor @Suite struct RunHistoryTests {
     let now = Date(timeIntervalSince1970: 1_800_000_000)

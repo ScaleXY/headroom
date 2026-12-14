@@ -1,5 +1,5 @@
 import Testing
-@testable import HeadroomPresent
+@testable import HeadroomKit
 
 /// One height for every tab, and plain scrolling inside it.
 @Suite struct WindowSizingTests {

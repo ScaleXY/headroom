@@ -1,6 +1,5 @@
 import Foundation
 import HeadroomKit
-import HeadroomPresent
 
 /// Receipts of finished runs, kept after their event files are pruned, for the Activity tab's
 /// recent runs. `TaskTracker` calls `record` after every fold; it writes only when a run finished,

@@ -1,7 +1,6 @@
 import Foundation
 import Testing
-@testable import HeadroomPresent
-import HeadroomKit
+@testable import HeadroomKit
 
 @MainActor @Suite struct PlanRenameTests {
     let now = Date(timeIntervalSince1970: 1_796_000_000)

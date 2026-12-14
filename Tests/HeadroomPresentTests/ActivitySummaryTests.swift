@@ -1,7 +1,6 @@
 import Foundation
 import Testing
-import HeadroomKit
-@testable import HeadroomPresent
+@testable import HeadroomKit
 
 /// Activity's summary card, composition, control-row title and the Past weeks sessions chip (redesign §5).
 @MainActor @Suite struct ActivitySummaryTests {

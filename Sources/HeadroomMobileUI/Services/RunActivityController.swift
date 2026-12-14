@@ -1,7 +1,7 @@
 #if canImport(ActivityKit) && os(iOS)
 import ActivityKit
 import Foundation
-import HeadroomPresent
+import HeadroomKit
 import HeadroomSync
 import HeadroomWidgetUI
 

@@ -3,7 +3,6 @@ import Foundation
 import Testing
 @testable import HeadroomApp
 import HeadroomKit
-import HeadroomPresent
 
 /// The Limits card's chart with its lane: measured and drawn heights agree, and lane bars hover.
 @MainActor @Suite struct LimitsCardTests {

@@ -1,5 +1,4 @@
 import Foundation
-import HeadroomKit
 
 /// One bucket of usage for one provider, model and project or Mac.
 public struct HourAggregate: Sendable, Hashable {

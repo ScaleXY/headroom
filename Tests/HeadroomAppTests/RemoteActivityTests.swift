@@ -1,6 +1,5 @@
 import Foundation
 import HeadroomKit
-import HeadroomPresent
 import HeadroomSync
 import Testing
 @testable import HeadroomApp

@@ -1,6 +1,5 @@
 import AppKit
 import HeadroomKit
-import HeadroomPresent
 
 /// Past weeks (redesign §5): each renewal week as a little level meter of 8 cells, lit for the
 /// share used, in the provider's tone. A week that ran out is rose; this week is dimmer with a

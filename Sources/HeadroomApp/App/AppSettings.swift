@@ -1,6 +1,5 @@
 import AppKit
 import HeadroomKit
-import HeadroomPresent
 import HeadroomSMC
 
 /// User preferences (Settings window). Backed by UserDefaults; nothing secret is stored here.

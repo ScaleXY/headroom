@@ -1,6 +1,5 @@
 import Foundation
 import HeadroomKit
-import HeadroomPresent
 import HeadroomSync
 
 /// The other Macs' runs and activity, as this Mac's sync store last imported them.

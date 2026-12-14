@@ -1,5 +1,4 @@
 import Foundation
-import HeadroomKit
 
 /// How the 5-hour session appears on each Pace card.
 public enum SessionDetail: String, CaseIterable, Sendable {

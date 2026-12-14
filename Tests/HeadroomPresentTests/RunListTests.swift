@@ -1,7 +1,6 @@
 import Foundation
 import Testing
-import HeadroomKit
-@testable import HeadroomPresent
+@testable import HeadroomKit
 
 /// The Runs tab's one list: the lead run, sections by who moves next, settled runs by calendar
 /// day with totals that agree with their rows, time worked, and short sessions folded.

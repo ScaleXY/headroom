@@ -1,5 +1,4 @@
 import Foundation
-import HeadroomKit
 
 /// Everything the Pace card needs for one provider, gathered from live state or a fixture.
 public struct PaceInput {

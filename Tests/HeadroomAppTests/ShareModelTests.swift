@@ -2,7 +2,6 @@ import Foundation
 import Testing
 @testable import HeadroomApp
 import HeadroomKit
-import HeadroomPresent
 
 @MainActor @Suite struct ShareModelTests {
     /// `count` bars of `seconds` each, a million tokens in every one.

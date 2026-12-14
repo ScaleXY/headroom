@@ -1,7 +1,6 @@
 import Foundation
 import Testing
-import HeadroomKit
-@testable import HeadroomPresent
+@testable import HeadroomKit
 
 @MainActor @Suite struct ActivityBinsTests {
     @Test func theWeekAxisNamesEveryDayWhenTheClocksChange() throws {

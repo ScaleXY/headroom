@@ -1,6 +1,5 @@
 import Foundation
 import HeadroomKit
-import HeadroomPresent
 
 /// One Mac that syncs, as readers show it.
 public struct DeviceInfo: Identifiable, Sendable, Hashable {

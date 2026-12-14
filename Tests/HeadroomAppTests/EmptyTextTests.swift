@@ -3,7 +3,6 @@ import Foundation
 import Testing
 @testable import HeadroomApp
 import HeadroomKit
-import HeadroomPresent
 
 /// Text that turns out empty (a question with no words, a task with no title) draws nothing;
 /// reading its font used to raise NSRangeException in the middle of a draw.

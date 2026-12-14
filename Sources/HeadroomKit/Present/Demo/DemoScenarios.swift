@@ -1,5 +1,4 @@
 import Foundation
-import HeadroomKit
 
 /// Fixture-driven states for every surface, so the visual pass can reach each one without
 /// waiting for real usage (`HeadroomApp --demo <name>` or `--render <name>`).

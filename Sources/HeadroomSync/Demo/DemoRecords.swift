@@ -1,6 +1,5 @@
 import Foundation
 import HeadroomKit
-import HeadroomPresent
 
 /// Synced records built from the Mac's own mockup scenarios: demo mode, App Review, previews and
 /// the parity tests. Times are relative to `now`, so countdowns tick as they would live.

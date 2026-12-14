@@ -1,7 +1,6 @@
 import Foundation
 import HeadroomCore
 import HeadroomKit
-import HeadroomPresent
 import WidgetKit
 
 extension WidgetFeedBuilder {
