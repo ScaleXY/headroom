@@ -78,7 +78,8 @@ struct RunView {
         if let w = d?.workingSeconds { return w }
         return r.time.total > 0 ? r.time.working : d?.receipt?.seconds ?? max(0, r.updatedAt.timeIntervalSince(r.startedAt))
     }
-    var workedText: String? { worked >= 60 ? RunsPresenter.duration(worked) : nil }
+    var workedText: String? { Self.atLeastAMinute(worked) }
+    static func atLeastAMinute(_ seconds: Double) -> String? { seconds >= 60 ? RunsPresenter.duration(seconds) : nil }
     /// Dollars at API rates, when priced.
     var cost: Double? { d == nil ? p.pricing.flatMap { RunsPresenter.cost(r.tokensByModel, pricing: $0)?.dollars } : d?.cost }
 
@@ -130,7 +131,7 @@ struct RunView {
         }
         if !r.abandoned, r.state == .running, r.stale { return RunWords.quiet(p.since(r.updatedAt)) }
         let words = RunWords.state(r.state, waitReason: r.waitReason, abandoned: r.abandoned, limitWarning: r.warning, left: r.left, percent: percent)
-        return r.left && r.mustHavesDone ? words + " · " + RunWords.mustHavesDone : words
+        return dotted(words, r.left && r.mustHavesDone ? RunWords.mustHavesDone : nil) ?? words
     }
 
     /// Rose (`.alert` with `.needsInput`) is for a run that needs you; a failure is `.alert` with
@@ -188,8 +189,9 @@ struct RunView {
     var countsText: String? {
         guard planned, counts.total > 0 else { return nil }
         let done = d == nil ? r.nodes.count { $0.leaf && $0.counted && $0.state == .done } : counts.done
-        return "\(done) of \(counts.total) \(noun(counts.total))" + (running > 0 ? " · \(running) running" : "")
+        return dotted("\(done) of \(counts.total) \(noun(counts.total))", runningText)
     }
+    private var runningText: String? { running > 0 ? "\(running) running" : nil }
 
     /// The work of a run synced without names, in one line.
     private var countsRow: RunRowModel? {
@@ -204,21 +206,21 @@ struct RunView {
         if let percent {
             h = RunHeroModel(number: "\(percent)", unit: "%", label: countsText ?? "done", fraction: Double(percent) / 100)
         } else if counts.total > 0 {
-            h.label = "\(noun(counts.total)) finished" + (running > 0 ? " · \(running) running" : "")
+            h.label = dotted(noun(counts.total) + " finished", runningText) ?? ""
         }
         if r.isSettled || phase == .yourTurn {
             h.side = workedText
             h.sideCaption = h.side.map { _ in r.isSettled ? "working" : "working so far" }
         } else if let f = forecast {
             (h.side, h.sideCaption, h.hourglass) = ("~" + TimeFormat.compact(f.left), "done " + f.done, true)
-        } else if r.time.working >= 60, !away {
-            (h.side, h.sideCaption) = (RunsPresenter.duration(r.time.working), "working")
+        } else if let time = Self.atLeastAMinute(r.time.working), !away {
+            (h.side, h.sideCaption) = (time, "working")
         }
         return h
     }
 
     /// The seconds left and when it's done ("~11:45 AM", "10:15–10:35 AM"), while a plan is under way.
-    private var forecast: (left: Double, done: String)? {
+    var forecast: (left: Double, done: String)? {
         guard planned, moving else { return nil }
         func clocks(_ at: Date, _ low: Date?, _ high: Date?) -> String {
             guard let low, let high, case let (a, b) = (p.clock(low), p.clock(high)), a != b else { return "~" + p.clock(at) }
@@ -242,21 +244,17 @@ struct RunView {
 
     /// What's happening, in a sentence; then the figures that matter for it.
     var verdict: RunVerdictModel {
-        var more: [String] = []
-        if !r.state.isTerminal {
-            if r.mirrored { more.append(RunWords.fromSessionPlan) }
-            if d == nil, r.mustHavesDone { more.append(RunWords.mustHavesDone) }
-            else if r.mustHaves.total > 0 { more.append("must-haves \(r.mustHaves.done) of \(r.mustHaves.total)") }
-        } else if d == nil, let foot = receipt?.footnote {
-            more.append(foot)
-        }
         // Failures worked around another way: said plainly, not as failures.
         let replaced = r.nodes.filter { $0.leaf && $0.replacedBy != nil }
-        if let first = replaced.first {
-            more.insert(replaced.count == 1 ? "\(first.title) gave way to \(title(of: first.replacedBy!))" : "\(replaced.count) approaches gave way to others", at: 0)
-        }
-        return RunVerdictModel(primary: sentence, secondary: more.joined(separator: " · ").capitalizedFirst.nonEmpty)
+        let gaveWay = replaced.count > 1 ? "\(replaced.count) approaches gave way to others"
+            : replaced.first.map { "\($0.title) gave way to \(name(of: $0.replacedBy!))" }
+        let more = r.state.isTerminal ? dotted(gaveWay, d == nil ? receipt?.footnote : nil)
+            : dotted(gaveWay, r.mirrored ? RunWords.fromSessionPlan : nil, d == nil && r.mustHavesDone ? RunWords.mustHavesDone : mustHavesText.map { "must-haves " + $0 })
+        return RunVerdictModel(primary: sentence, secondary: more?.capitalizedFirst)
     }
+
+    /// "2 of 3".
+    var mustHavesText: String? { r.mustHaves.total > 0 ? "\(r.mustHaves.done) of \(r.mustHaves.total)" : nil }
 
     private var sentence: String? {
         let mac = d?.mac, tasks = leaves.filter(\.leaf)
@@ -265,7 +263,6 @@ struct RunView {
         if away, let mac, let seen = d?.lastSeen {
             return "\(mac) stopped syncing \(TimeFormat.freshness(since: seen, now: p.now)) ago, so this may be out of date."
         }
-        func lost(_ n: TaskNode) -> Bool { n.state == .failed || n.state == .partial }
         switch r.state {
         case .running where r.stale:
             return "No activity for \(p.since(r.updatedAt))." + (mac == nil ? " It may be waiting on something outside Headroom's view." : "")
@@ -287,15 +284,15 @@ struct RunView {
             if d == nil, open > 0, tasks.allSatisfy({ $0.state.isTerminal || $0.yours }) { return "What's left is yours to do." }
             return "The agent ended its turn with \(RunWords.tasks(open)) open. Reply \(mac.map { "on \($0)" } ?? "in the session") to go on."
         case .done:
-            if let first = r.nodes.first(where: { $0.leaf && $0.importance == .optional && lost($0) }), d == nil {
+            if d == nil, let first = r.nodes.first(where: \.lostOptional) {
                 return "Everything that counts is done; \(first.title), which was optional, failed."
             }
-            if let n = d?.receipt?.optionalFailed, n > 0 { return "Everything that counts is done; \(n) optional \(n == 1 ? "task" : "tasks") failed." }
+            if let n = d?.receipt?.optionalFailed, n > 0 { return "Everything that counts is done; \(RunWords.count(n, "optional task")) failed." }
             return !planned ? "Every agent finished." : counts.total == 1 ? "Done." : "All \(counts.total) \(noun(2)) done."
         case .partial, .failed:
-            let failed = tasks.filter { lost($0) && ($0.counted || !planned) }
-            if d != nil { return counts.failed > 0 ? RunWords.tasks(counts.failed) + " failed." : RunWords.partial + "." }
-            return failed.first.map { "\($0.title) failed" + (failed.count > 1 ? ", and \(failed.count - 1) more." : ".") } ?? RunWords.partial + "."
+            let failed = d == nil ? tasks.filter { $0.lost && ($0.counted || !planned) } : []
+            return failed.first.map { "\($0.title) failed" + (failed.count > 1 ? ", and \(failed.count - 1) more." : ".") }
+                ?? (d != nil && counts.failed > 0 ? RunWords.tasks(counts.failed) + " failed." : RunWords.partial + ".")
         }
     }
 
@@ -326,18 +323,17 @@ struct RunView {
     /// to answer.
     var question: RunQuestionModel? {
         guard phase == .asks else { return nil }
-        if let d {
-            guard let q = d.question, !q.text.isEmpty else { return RunQuestionModel(asker: "", text: "Answer it on \(d.mac)") }
-            return RunQuestionModel(asker: RunWords.asking(q.asker), text: q.text, options: q.options)
-        }
-        if let q = r.question {
+        if let d, d.question?.text.nonEmpty == nil { return RunQuestionModel(asker: "", text: "Answer it on \(d.mac)") }
+        if let (text, options) = d?.question.map({ ($0.text, $0.options) }) ?? r.question.map({ ($0.text, $0.options) }) {
             // A run can wait on you without saying why: the block still says something.
-            let asker = q.task.flatMap { id in r.nodes.first { $0.id == id }?.title }
-            return RunQuestionModel(asker: RunWords.asking(asker), text: q.text.isEmpty ? RunWords.waitingForAnswer : q.text, options: q.options)
+            return RunQuestionModel(asker: RunWords.asking(asker), text: text.nonEmpty ?? RunWords.waitingForAnswer, options: options)
         }
         guard let n = r.nodes.first(where: \.asks), let note = n.waitNote, !note.isEmpty else { return nil }
         return RunQuestionModel(asker: RunWords.asking(n.title), text: note)
     }
+
+    /// The title of the task the question names.
+    var asker: String? { d?.question?.asker ?? r.question?.task.flatMap(title(of:)) }
 
     // MARK: Receipt
 
@@ -346,13 +342,13 @@ struct RunView {
         guard r.isSettled, d == nil || d?.receipt != nil else { return nil }
         let (tasks, note) = tally, changes = r.scopeChanges
         let retries = d?.receipt?.retries ?? r.nodes.reduce(0) { $0 + $1.attempts.retries }
-        let foot = [r.jobs.map { "\($0) jobs this session" },
-                    changes > 0 ? "Plan changed \(changes > 1 ? "\(changes) times" : d == nil ? "once" : "1 time") after it started" : nil,
-                    retries > 0 ? (retries == 1 ? "1 retry" : "\(retries) retries") : nil].compactMap { $0 }
+        let foot = dotted(r.jobs.map { "\($0) jobs this session" },
+                          changes > 0 ? "Plan changed \(changes == 1 && d == nil ? "once" : RunWords.count(changes, "time")) after it started" : nil,
+                          retries > 0 ? RunWords.retries(retries) : nil)
         return RunReceiptModel(duration: RunsPresenter.duration(worked),
                                open: RunsPresenter.duration(d?.receipt?.seconds ?? r.updatedAt.timeIntervalSince(r.startedAt)),
                                tokens: NumberFormat.tokens(r.tokens), cost: cost.map { "about " + NumberFormat.dollars($0, style: d == nil ? .precise : .compact) },
-                               tasks: tasks, tasksNote: note, time: d?.receipt?.time ?? r.time, footnote: foot.joined(separator: " · ").nonEmpty)
+                               tasks: tasks, tasksNote: note, time: d?.receipt?.time ?? r.time, footnote: foot)
     }
 
     /// "4 of 5" and "tasks · 1 optional failed": the plan's leaves (or the agents seen) and how
@@ -369,15 +365,16 @@ struct RunView {
         let all = r.jobNodes.filter { $0.leaf && ($0.declared || !planned || (r.mirrored && $0.counted)) }
         // Worked around: neither done nor failed, and out of the total.
         let leaves = all.filter { $0.replacedBy == nil }, earlier = planned ? 0 : r.finishedEarlier ?? 0
-        func ended(_ states: TaskState...) -> [TaskNode] { leaves.filter { states.contains($0.state) } }
-        let failed = ended(.failed, .partial), optional = failed.count { $0.importance == .optional }
-        return words(ended(.done).count + earlier, of: leaves.count + earlier,
-                     [(all.count - leaves.count, "replaced"), (failed.count - optional, "failed"), (optional, "optional failed"),
-                      (ended(.cancelled).count, "cancelled"), (ended(.skipped).count, "skipped"), (leaves.count { !$0.state.isTerminal }, "left open")])
+        func ended(_ state: TaskState) -> Int { leaves.count { $0.state == state } }
+        let optional = leaves.count(where: \.lostOptional)
+        return words(ended(.done) + earlier, of: leaves.count + earlier,
+                     [(all.count - leaves.count, "replaced"), (leaves.count(where: \.lost) - optional, "failed"), (optional, "optional failed"),
+                      (ended(.cancelled), "cancelled"), (ended(.skipped), "skipped"), (leaves.count { !$0.state.isTerminal }, "left open")])
     }
 
+    func title(of id: String) -> String? { r.nodes.first { $0.id == id }?.title }
     /// A task's title from its id; the id itself when it isn't there.
-    func title(of id: String) -> String { r.nodes.first { $0.id == id }?.title ?? id }
+    func name(of id: String) -> String { title(of: id) ?? id }
 }
 
 extension TaskNode {
@@ -385,6 +382,19 @@ extension TaskNode {
     var asks: Bool { state == .waiting && waitReason == .input }
     /// Only a person can do it.
     var yours: Bool { state == .waiting && waitReason == .you }
+    /// Failed, all or in part.
+    var lost: Bool { state == .failed || state == .partial }
+    var lostOptional: Bool { leaf && lost && importance == .optional }
+    /// Skipped or cancelled.
+    var dropped: Bool { state == .skipped || state == .cancelled }
+    /// Doesn't count toward the run.
+    var quiet: Bool { !counted || dropped }
+}
+
+/// The parts that are there, as every run surface strings them together; nil when none are.
+func dotted(_ parts: String?...) -> String? {
+    let said = parts.compactMap { $0 }
+    return said.isEmpty ? nil : said.joined(separator: " · ")
 }
 
 extension String {

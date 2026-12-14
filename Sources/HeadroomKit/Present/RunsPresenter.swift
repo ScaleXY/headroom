@@ -174,7 +174,7 @@ public struct RunsPresenter: Sendable {
 
     /// "4 runs · 7h 36m · $45.53".
     private func total(_ what: String, worked: Double, cost: Double?) -> String {
-        [what, Self.duration(worked), cost.map { NumberFormat.dollars($0, style: .precise) }].compactMap { $0 }.joined(separator: " · ")
+        dotted(what, Self.duration(worked), cost.map { NumberFormat.dollars($0, style: .precise) }) ?? what
     }
 
     private func receipt(_ s: RunDaySection, runs: [RunView]) -> RunDayReceipt {

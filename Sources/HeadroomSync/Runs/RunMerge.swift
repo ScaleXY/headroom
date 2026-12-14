@@ -15,13 +15,11 @@ public enum RunMerge {
         for d in devices {
             guard let runs = d.payload.runs else { continue }
             let quiet = d.payload.state != .awake || now.timeIntervalSince(d.lastSeenAt) > quietAfter
-            var rates: [String: Double]?
+            // Worked out once, and only for a Mac with a receipt to price.
+            lazy var rates = RunCost.rates(activity, deviceID: d.deviceID, now: now)
             for r in runs where now.timeIntervalSince(r.updatedAt) < RunSummaryBuilder.finishedWindow {
                 var digest = r.digest(deviceID: d.deviceID, mac: d.payload.name, lastSeen: quiet ? d.lastSeenAt : nil, activeAt: d.payload.activeAt)
-                if let receipt = digest.receipt, !receipt.tokensByModel.isEmpty {
-                    if rates == nil { rates = RunCost.rates(activity, deviceID: d.deviceID, now: now) }
-                    digest.cost = RunCost.dollars(receipt.tokensByModel, rates: rates ?? [:])
-                }
+                if let models = digest.receipt?.tokensByModel, !models.isEmpty { digest.cost = RunCost.dollars(models, rates: rates) }
                 out.append(digest)
             }
         }
@@ -41,34 +39,25 @@ public enum RunCost {
     /// Micro-dollars per token by model, from one Mac's activity over the last `days`.
     public static func rates(_ activity: [Envelope<ActivityDayPayload>], deviceID: String, now: Date, days: Int = 7) -> [String: Double] {
         let since = Int((now.timeIntervalSince1970 / 86400).rounded(.down)) - days
-        var micros: [String: Int64] = [:], tokens: [String: Int64] = [:]
+        var spent: [String: (micros: Int64, tokens: Int64)] = [:]
         for e in activity where e.deviceID == deviceID && e.payload.day >= since {
-            for s in e.payload.slots {
-                let priced = s.tokens.total - s.unpricedTokens
-                guard priced > 0, s.micros > 0 else { continue }
+            for s in e.payload.slots where s.tokens.total > s.unpricedTokens && s.micros > 0 {
                 // Two spellings of one model are one model: summed, not whichever came last.
-                let model = ModelID.normalize(s.model)
-                micros[model, default: 0] += s.micros
-                tokens[model, default: 0] += priced
+                let model = ModelID.normalize(s.model), sum = spent[model] ?? (0, 0)
+                spent[model] = (sum.micros + s.micros, sum.tokens + s.tokens.total - s.unpricedTokens)
             }
         }
-        return micros.reduce(into: [:]) { out, m in
-            if let t = tokens[m.key], t > 0 { out[m.key] = Double(m.value) / Double(t) }
-        }
+        return spent.mapValues { Double($0.micros) / Double($0.tokens) }
     }
 
     /// Dollars for `tokens`; nil when no model could be priced.
     public static func dollars(_ tokens: [String: Int64], rates: [String: Double], engine: PricingEngine = engine) -> Double? {
-        var micros = 0.0
-        var priced = false
-        for (model, count) in tokens where count > 0 {
-            if let rate = rates[ModelID.normalize(model)] {
-                micros += rate * Double(count); priced = true
-            } else if engine.isPriced(model: model) {
-                micros += Double(engine.price(tokens: mix(count), model: model).micros); priced = true
-            }
+        let micros = tokens.compactMap { model, count -> Double? in
+            guard count > 0 else { return nil }
+            if let rate = rates[ModelID.normalize(model)] { return rate * Double(count) }
+            return engine.isPriced(model: model) ? Double(engine.price(tokens: mix(count), model: model).micros) : nil
         }
-        return priced ? micros / 1_000_000 : nil
+        return micros.isEmpty ? nil : micros.reduce(0, +) / 1_000_000
     }
 
     /// Bundled rates, loaded once.
@@ -102,17 +91,17 @@ public struct RunAlertLedger: Codable, Sendable, Hashable {
 
     /// Off until the first look: runs already waiting or finished then were there before this
     /// device was paying attention, and never alert.
-    public var primed = false
+    @Lenient public var primed = false
     /// Runs in a needs-input episode that's been handled. Leaving the state ends the episode.
-    public var waiting: Set<String> = []
+    @Lenient public var waiting: Set<String> = []
     /// Finished runs already handled, and when they last alerted (forgotten after two days).
-    public var finished: [String: Date] = [:]
+    @Lenient public var finished: [String: Date] = [:]
     /// Runs in a stopped-with-work-left episode that's been handled.
-    public var stopped: Set<String> = []
+    @Lenient public var stopped: Set<String> = []
     /// Finished runs that came back to life: their next finish may alert again.
-    public var reopened: Set<String> = []
+    @Lenient public var reopened: Set<String> = []
     /// Needs-input alerts held while you were at the Mac, and when they go out.
-    public var held: [String: Date] = [:]
+    @Lenient public var held: [String: Date] = [:]
 
     /// A finish older than this when it first arrives is old news.
     public static let finishFreshness: TimeInterval = 3600
@@ -123,70 +112,51 @@ public struct RunAlertLedger: Codable, Sendable, Hashable {
 
     public init() {}
 
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        primed = try c.decodeIfPresent(Bool.self, forKey: .primed) ?? false
-        waiting = try c.decodeIfPresent(Set<String>.self, forKey: .waiting) ?? []
-        finished = try c.decodeIfPresent([String: Date].self, forKey: .finished) ?? [:]
-        stopped = try c.decodeIfPresent(Set<String>.self, forKey: .stopped) ?? []
-        reopened = try c.decodeIfPresent(Set<String>.self, forKey: .reopened) ?? []
-        held = try c.decodeIfPresent([String: Date].self, forKey: .held) ?? [:]
-    }
+    /// As on the Mac: a session's own plan list says it stopped or finished only once it has had a
+    /// quarter of an hour of work; a plan the agent declared always does.
+    static func worthWatching(_ r: RunDigest) -> Bool { !r.mirrored || (r.workingSeconds ?? 0) >= RunsPresenter.shortWork }
 
     /// Notes what `runs` say now and returns the alerts due. A switch that's off still uses up
     /// the episode, so turning it on later never replays old news.
-    /// As on the Mac: a session's own plan list says it stopped or finished only once it has had a
-    /// quarter of an hour of work; a plan the agent declared always does.
-    static func worthWatching(_ r: RunDigest) -> Bool { !r.mirrored || (r.workingSeconds ?? 0) >= 15 * 60 }
-
     public mutating func observe(_ runs: [RunDigest], now: Date, needsInput: Bool, finished notifyFinished: Bool,
                                  stopped notifyStopped: Bool = false) -> Decision {
         var out = Decision()
         var stillWaiting: Set<String> = [], stillStopped: Set<String> = []
+        func post(_ kind: Kind, _ r: RunDigest, at release: Date? = nil) { out.due.append(Alert(kind: kind, run: r, deliverAt: release)) }
+        let asks = primed && needsInput
         for r in runs {
+            let fresh = now.timeIntervalSince(r.updatedAt) < Self.finishFreshness && Self.worthWatching(r)
             if !r.isSettled, r.state == .waiting, r.waitReason == .input {
                 stillWaiting.insert(r.id)
                 // Back at work after finishing, even if first seen asking: its next finish is news.
                 if finished[r.id] != nil { reopened.insert(r.id) }
                 // A quiet Mac can't say the agent is still waiting; it alerts once the Mac is back.
                 guard r.lastSeen == nil else { continue }
-                let release = r.macActiveAt.map { $0.addingTimeInterval(Self.activeHold) }
-                if waiting.contains(r.id) {
+                let release = r.macActiveAt?.addingTimeInterval(Self.activeHold) ?? .distantPast
+                if waiting.insert(r.id).inserted {
+                    // Nothing is held on the first look or with the switch off: the episode is used
+                    // up, so a later sync can't bring it back as a delayed alert.
+                    guard asks else { continue }
+                    if release > now { held[r.id] = release }
+                    post(.needsInput, r, at: release > now ? release : nil)
+                } else if let due = held[r.id], due > now, release > due {
                     // Still at the Mac: push the held alert back.
-                    if let due = held[r.id], due > now, let release, release > due {
-                        held[r.id] = release
-                        if primed, needsInput { out.due.append(Alert(kind: .needsInput, run: r, deliverAt: release)) }
-                    }
-                    continue
-                }
-                waiting.insert(r.id)
-                // Nothing is held on the first look or with the switch off: the episode is used up,
-                // so a later sync can't bring it back as a delayed alert.
-                if let release, release > now {
-                    if primed, needsInput {
-                        held[r.id] = release
-                        out.due.append(Alert(kind: .needsInput, run: r, deliverAt: release))
-                    }
-                } else if primed, needsInput {
-                    out.due.append(Alert(kind: .needsInput, run: r))
+                    held[r.id] = release
+                    if asks { post(.needsInput, r, at: release) }
                 }
             } else if r.isSettled {
-                let fresh = now.timeIntervalSince(r.updatedAt) < Self.finishFreshness
                 if let last = finished[r.id] {
                     guard reopened.remove(r.id) != nil, now.timeIntervalSince(last) >= Self.finishSpacing else { continue }
                 }
                 finished[r.id] = now
-                if primed, notifyFinished, fresh, Self.worthWatching(r) { out.due.append(Alert(kind: .finished, run: r)) }
+                if primed, notifyFinished, fresh { post(.finished, r) }
             } else {
                 if finished[r.id] != nil { reopened.insert(r.id) }
                 // A turn that ended after real work, with the session still there. A session that
                 // simply ends settles without a word.
                 if r.yourTurn {
                     stillStopped.insert(r.id)
-                    if stopped.insert(r.id).inserted, primed, notifyStopped, r.turnWorthTelling, Self.worthWatching(r),
-                       now.timeIntervalSince(r.updatedAt) < Self.finishFreshness {
-                        out.due.append(Alert(kind: .stopped, run: r))
-                    }
+                    if stopped.insert(r.id).inserted, primed, notifyStopped, r.turnWorthTelling, fresh { post(.stopped, r) }
                 }
             }
         }

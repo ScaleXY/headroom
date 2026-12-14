@@ -16,6 +16,7 @@ extension Date: Unsettable { public static var unset: Date { .distantPast } }
 extension Bool: Unsettable { public static var unset: Bool { false } }
 extension Optional: Unsettable where Wrapped: Codable & Hashable { public static var unset: Self { nil } }
 extension Array: Unsettable where Element: Codable & Hashable { public static var unset: Self { [] } }
+extension Set: Unsettable where Element: Codable { public static var unset: Self { [] } }
 extension Dictionary: Unsettable where Key: Codable, Value: Codable & Hashable { public static var unset: Self { [:] } }
 
 /// A payload field that's always written, and reads as unset when it can't be read.

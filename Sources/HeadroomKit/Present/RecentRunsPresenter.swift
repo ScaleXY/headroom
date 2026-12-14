@@ -10,37 +10,19 @@ public struct RunRecord: Codable, Sendable, Hashable, Identifiable {
     public var startedAt: Date
     public var endedAt: Date
     public var state: TaskRunState
-    public var abandoned: Bool
-    public var hidden: Bool
-    public var tokens: Int64
+    public var abandoned = false
+    public var hidden = false
+    public var tokens: Int64 = 0
     /// Kept so the cost can be priced with today's rates when shown.
-    public var tokensByModel: [String: Int64]
-    public var time: TaskTimeSplit
+    public var tokensByModel: [String: Int64] = [:]
+    public var time = TaskTimeSplit.zero
     /// "4 of 5" and "tasks · 1 optional failed", as the receipt said.
-    public var tasks: String
-    public var tasksNote: String
+    public var tasks = ""
+    public var tasksNote = ""
     /// Settled with work open ("Left at 95%"); nil in records written before runs could be left.
     public var left: Bool?
     /// The headline percent, for a run with a plan.
     public var percent: Int?
-
-    public init(id: String, title: String, project: String? = nil, harness: String? = nil, startedAt: Date, endedAt: Date, state: TaskRunState,
-                abandoned: Bool = false, hidden: Bool = false, tokens: Int64 = 0, tokensByModel: [String: Int64] = [:], time: TaskTimeSplit = .zero,
-                tasks: String = "", tasksNote: String = "") {
-        self.id = id; self.title = title; self.project = project; self.harness = harness; self.startedAt = startedAt; self.endedAt = endedAt
-        self.state = state; self.abandoned = abandoned; self.hidden = hidden; self.tokens = tokens; self.tokensByModel = tokensByModel
-        self.time = time; self.tasks = tasks; self.tasksNote = tasksNote
-    }
-
-    /// The summary of a finished run, titled as its card was.
-    public init(_ r: TaskRun) {
-        let p = RunsPresenter(now: r.updatedAt), v = RunView(p, r), (tasks, note) = v.tally
-        self.init(id: r.id, title: p.label(r), project: r.project, harness: r.harness,
-                  startedAt: r.startedAt, endedAt: r.updatedAt, state: r.state, abandoned: r.abandoned, hidden: r.hidden, tokens: r.tokens,
-                  tokensByModel: r.tokensByModel, time: r.time, tasks: tasks, tasksNote: note)
-        if r.left { left = true }
-        percent = v.percent
-    }
 
     /// Seconds worked; a record with no split falls back to the time the run was open.
     public var worked: Double { time.total > 0 ? time.working : max(0, endedAt.timeIntervalSince(startedAt)) }
@@ -51,6 +33,16 @@ public struct RunRecord: Codable, Sendable, Hashable, Identifiable {
         case endedAt = "ended_at"
         case tokensByModel = "tokens_by_model"
         case tasksNote = "tasks_note"
+    }
+}
+
+extension RunRecord {
+    /// The summary of a finished run, titled as its card was.
+    public init(_ r: TaskRun) {
+        let p = RunsPresenter(now: r.updatedAt), v = RunView(p, r), (tasks, note) = v.tally
+        self.init(id: r.id, title: p.label(r), project: r.project, harness: r.harness, startedAt: r.startedAt, endedAt: r.updatedAt, state: r.state,
+                  abandoned: r.abandoned, hidden: r.hidden, tokens: r.tokens, tokensByModel: r.tokensByModel, time: r.time, tasks: tasks, tasksNote: note,
+                  left: r.left ? true : nil, percent: v.percent)
     }
 }
 
@@ -97,16 +89,14 @@ public struct RecentRunsPresenter: Sendable {
     public func model(_ records: [RunRecord]) -> RecentRunsModel? {
         let shown = records.filter { !$0.hidden }.sorted { ($0.endedAt, $1.id) > ($1.endedAt, $0.id) }
         guard !shown.isEmpty else { return nil }
-        var micros: Int64 = 0, priced = false, seconds = 0.0
-        for r in shown {
-            seconds += r.worked
-            if let p = pricing, let c = RunsPresenter.cost(r.tokensByModel, pricing: p) { micros += c.micros; priced = true }
-        }
-        var summary = "\(shown.count) run\(shown.count == 1 ? "" : "s") · \(RunsPresenter.duration(seconds))"
-        if priced { summary += " · " + NumberFormat.dollars(micros: micros) }
+        let costs = shown.compactMap(micros)
+        let summary = dotted(RunWords.runs(shown.count), RunsPresenter.duration(shown.reduce(0) { $0 + $1.worked }),
+                             costs.isEmpty ? nil : NumberFormat.dollars(micros: costs.reduce(0, +)))
         let rows = shown.prefix(Self.cap).map(row)
-        return RecentRunsModel(rows: rows, more: shown.count - rows.count, summary: summary)
+        return RecentRunsModel(rows: rows, more: shown.count - rows.count, summary: summary ?? "")
     }
+
+    private func micros(_ r: RunRecord) -> Int64? { pricing.flatMap { RunsPresenter.cost(r.tokensByModel, pricing: $0)?.micros } }
 
     func row(_ r: RunRecord) -> RecentRunRow {
         let (glyph, tone): (RunGlyph, RunTone) = switch r.state {
@@ -116,9 +106,8 @@ public struct RecentRunsPresenter: Sendable {
         case .failed: (.failed, .alert)
         default: (.left, .neutral)
         }
-        let cost = pricing.flatMap { RunsPresenter.cost(r.tokensByModel, pricing: $0) }.map { NumberFormat.dollars(micros: $0.micros, style: .precise) }
         return RecentRunRow(id: r.id, title: r.title, when: when(r.endedAt), duration: RunsPresenter.duration(r.worked),
-                            cost: cost, glyph: glyph, tone: tone,
+                            cost: micros(r).map { NumberFormat.dollars(micros: $0, style: .precise) }, glyph: glyph, tone: tone,
                             outcome: RunWords.state(r.state, waitReason: nil, abandoned: r.abandoned, left: r.left ?? (r.state == .stopped),
                                                     percent: r.percent))
     }

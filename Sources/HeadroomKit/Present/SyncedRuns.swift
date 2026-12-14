@@ -24,7 +24,7 @@ extension RunsPresenter {
                               // Two names can be cut to the same 60 characters: they add up.
                               tokensByModel: Dictionary(models.map { (String($0.key.prefix(60)), $0.value) }, uniquingKeysWith: +),
                               time: r.time.total > 0 ? r.time : .zero,
-                              optionalFailed: r.nodes.count { $0.leaf && $0.importance == .optional && [.failed, .partial].contains($0.state) },
+                              optionalFailed: r.nodes.count(where: \.lostOptional),
                               scopeChanges: max(0, r.scopeChanges), retries: max(0, r.nodes.reduce(0) { $0 + $1.attempts.retries }))
         } else {
             // Clock times from now, not seconds from the last event, so the finish never reads
@@ -111,7 +111,7 @@ extension RunsPresenter {
                 steps = TaskSteps(done: rolled.count { nodes[$0].state.isTerminal }, total: rolled.count)
             }
             return RunDigest.Row(title: String(n.title.prefix(Self.maxTitle)), state: n.replacedBy != nil ? .skipped : n.state, waitReason: n.waitReason, stale: n.stale, depth: depth,
-                                 steps: steps, importance: n.importance, quiet: !n.counted || n.state == .skipped || n.state == .cancelled,
+                                 steps: steps, importance: n.importance, quiet: n.quiet,
                                  startedAt: n.startedAt, endedAt: n.endedAt, lastActivityAt: n.lastActivityAt,
                                  estimate: n.state.isTerminal ? nil : Self.share(n.progress.estimate, places: 100))
         }
@@ -137,9 +137,9 @@ extension RunsPresenter {
 
     /// "On MacBook Pro. 46% done · must-haves 1 of 2 · 2.31M tokens".
     private func alertBody(_ d: RunDigest) -> String {
-        let facts = [RunView(self, d).percent.map { "\($0)% done" } ?? d.counts.line,
-                     d.planned && d.mustHaves.total > 0 ? "must-haves \(d.mustHaves.done) of \(d.mustHaves.total)" : "",
-                     d.tokens > 0 ? "\(NumberFormat.tokens(d.tokens)) tokens" : ""].filter { !$0.isEmpty }
-        return (["On \(d.mac)."] + (facts.isEmpty ? [] : [facts.joined(separator: " · ")])).joined(separator: " ")
+        let v = RunView(self, d)
+        let facts = dotted(v.percent.map { "\($0)% done" } ?? d.counts.line.nonEmpty, d.planned ? v.mustHavesText.map { "must-haves " + $0 } : nil,
+                           d.tokens > 0 ? "\(NumberFormat.tokens(d.tokens)) tokens" : nil)
+        return "On \(d.mac)." + (facts.map { " " + $0 } ?? "")
     }
 }

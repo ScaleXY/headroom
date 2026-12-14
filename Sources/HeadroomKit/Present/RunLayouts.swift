@@ -34,12 +34,12 @@ extension RunView {
     // MARK: Status
 
     var status: RunStatusModel {
-        func left(_ n: Int) -> String { "\(n) \(noun(n)) left" }
+        let left = open.isEmpty ? nil : "\(open.count) \(noun(open.count)) left"
         func named(_ key: String, _ nodes: [TaskNode]) -> RunStatusModel {
             RunStatusModel(key: key, detail: nodes.isEmpty ? nil : nodes.map(\.title).joined(separator: ", "))
         }
         if away { return RunStatusModel(key: stateText) }
-        if r.abandoned { return RunStatusModel(key: RunWords.closed, detail: open.isEmpty ? nil : left(open.count) + " open") }
+        if r.abandoned { return RunStatusModel(key: RunWords.closed, detail: left.map { $0 + " open" }) }
         let doing = open.filter { $0.state == .running }, waiting = open.filter { $0.state == .waiting }
         switch r.state {
         case .running where r.stale:
@@ -52,8 +52,7 @@ extension RunView {
         case .waiting:
             switch r.waitReason ?? .dependency {
             case .input:
-                let asker = d?.question?.asker ?? r.question?.task.flatMap { id in r.nodes.first { $0.id == id }?.title } ?? waiting.first(where: \.asks)?.title
-                return RunStatusModel(key: "Waiting on you", detail: asker.map { "\($0) asks" })
+                return RunStatusModel(key: "Waiting on you", detail: (asker ?? waiting.first(where: \.asks)?.title).map { "\($0) asks" })
             case .limit:
                 return RunStatusModel(key: "Paused at the limit", detail: r.limitOutlook?.resumeAt.map { "resumes \(p.clock($0))" })
             case .dependency, .you:
@@ -61,11 +60,10 @@ extension RunView {
             }
         case .stopped:
             // Must-haves done is said under a left run's status (the verdict), not twice.
-            let detail = [open.isEmpty ? nil : left(open.count), r.mustHavesDone && !r.left ? RunWords.mustHavesDone : nil, r.left ? "session ended" : nil]
-                .compactMap { $0 }.joined(separator: " · ")
-            return RunStatusModel(key: r.left ? RunWords.left(at: percent) : RunWords.yourTurn, detail: detail.isEmpty ? nil : detail)
+            return RunStatusModel(key: r.left ? RunWords.left(at: percent) : RunWords.yourTurn,
+                                  detail: dotted(left, r.left ? "session ended" : r.mustHavesDone ? RunWords.mustHavesDone : nil))
         case .done, .partial, .failed:
-            let lost = leaves.filter { ($0.state == .failed || $0.state == .partial) && $0.replacedBy == nil }
+            let lost = leaves.filter { $0.lost && $0.replacedBy == nil }
             let ended = r.state == .done || d?.receipt != nil ? tally.tasks + " " + tally.note
                 : lost.first.map { $0.title + (lost.count > 1 ? " and \(lost.count - 1) more failed" : " failed") }
             return RunStatusModel(key: RunWords.state(r.state, waitReason: nil), detail: ended)
@@ -74,10 +72,10 @@ extension RunView {
 
     /// The Two-line list's second line: the question, the pause, when it's done and what's running.
     private var pageLine: String? {
-        if r.isSettled { return receipt.map { $0.tasks + " " + $0.tasksNote + " · " + $0.duration } ?? status.detail }
+        if r.isSettled { return receipt.flatMap { dotted($0.tasks + " " + $0.tasksNote, $0.duration) } ?? status.detail }
         if let q = question, !q.asker.isEmpty { return "“\(q.text)”" }
-        if let limit { return "Pauses \(limit.pause) at the limit" + (limit.finish.map { " · done \($0)" } ?? "") }
-        return [hero.hourglass ? hero.sideCaption : nil, status.detail].compactMap { $0 }.joined(separator: " · ").nonEmpty
+        if let limit { return dotted("Pauses \(limit.pause) at the limit", limit.finish.map { "done " + $0 }) }
+        return dotted(hero.hourglass ? hero.sideCaption : nil, status.detail)?.nonEmpty
     }
 
     /// The figures beside the percent: when it's done, the must-haves, the tokens; or how long it's
@@ -88,10 +86,9 @@ extension RunView {
             return [fact("Worked", receipt?.duration), fact("Tokens", receipt?.tokens),
                     fact("Cost", receipt?.cost?.replacingOccurrences(of: "about ", with: "~"))].compactMap { $0 }
         }
-        let time = hero.hourglass ? fact("Done", hero.sideCaption.map { String($0.dropFirst("done ".count)) })
-            : r.time.working >= 60 ? fact("Working", RunsPresenter.duration(r.time.working)) : nil
-        return [time, fact("Must-haves", r.mustHaves.total > 0 ? "\(r.mustHaves.done) of \(r.mustHaves.total)" : nil),
-                fact("Tokens", r.tokens > 0 ? NumberFormat.tokens(r.tokens) : nil)].compactMap { $0 }
+        let time = hero.hourglass ? fact("Done", forecast?.done)
+            : fact("Working", Self.atLeastAMinute(r.time.working))
+        return [time, fact("Must-haves", mustHavesText), fact("Tokens", r.tokens > 0 ? NumberFormat.tokens(r.tokens) : nil)].compactMap { $0 }
     }
 
     /// The window empties before the run is done: paused until it resets, then at work until the finish.
@@ -105,17 +102,15 @@ extension RunView {
     /// pause still ahead, its finish the run's own forecast when the window has none.
     var limit: RunLimitModel? {
         guard !r.isSettled, !away, let o = r.limitOutlook else { return nil }
-        var notes: [String] = []
-        if let share = o.share, share > 0 {
-            let percent = d == nil ? NumberFormat.percent(min(share, 1)) : "\(Int((share * 100).rounded()))%"
-            notes.append("Using \(percent) of what \(o.provider.displayName) is spending now")
+        let using = o.share.flatMap { share in
+            share <= 0 ? nil : "Using \(d == nil ? NumberFormat.percent(min(share, 1)) : "\(Int((share * 100).rounded()))%") of what \(o.provider.displayName) is spending now"
         }
+        var needs: String?
         if let need = o.tokensNeeded, d == nil ? need > 0 : o.roomTokens != nil {
-            let s = "needs about \(NumberFormat.tokens(need)) more tokens"
+            needs = "needs about \(NumberFormat.tokens(need)) more tokens"
                 + (o.roomTokens.map { ", the window has room for \(NumberFormat.tokens(max($0, 0)))" } ?? "")
-            notes.append(d == nil && notes.isEmpty ? s.capitalizedFirst : s)
         }
-        let note = notes.isEmpty ? nil : notes.joined(separator: " · ")
+        let note = dotted(using, d == nil && using == nil ? needs?.capitalizedFirst : needs)
         if let d {
             guard let pause = o.pauseAt, let resume = o.resumeAt, pause > p.now, resume > p.now else { return nil }
             return RunLimitModel(pause: p.shortClock(pause), resume: p.shortClock(max(resume, pause)),
@@ -129,8 +124,7 @@ extension RunView {
     /// Most pressing first, plan order within each; `yoursFirst` puts what only the person can do
     /// ahead of it all.
     private func pressing(_ nodes: [TaskNode], yoursFirst: Bool) -> [TaskNode] {
-        func rank(_ n: TaskNode) -> (Int, TaskAttention) { (yoursFirst && n.yours ? 0 : 1, n.attention) }
-        return nodes.enumerated().sorted { (rank($0.element).0, rank($0.element).1, $0.offset) < (rank($1.element).0, rank($1.element).1, $1.offset) }.map(\.element)
+        nodes.enumerated().map { i, n in (yoursFirst && n.yours ? 0 : 1, n.attention, i) }.sorted { $0 < $1 }.map { nodes[$0.2] }
     }
 
     /// Open leaves under their parents' names, most pressing first; settled runs list what didn't
@@ -143,7 +137,7 @@ extension RunView {
         let done = leaves.filter(isDone)
         // Live: what's still open, and apart from it what failed. Settled: whatever didn't finish.
         let listed = r.isSettled && !r.left ? leaves.filter { !isDone($0) } : open
-        let failed = r.isSettled ? [] : leaves.filter { $0.state == .failed || $0.state == .partial }
+        let failed = r.isSettled ? [] : leaves.filter(\.lost)
         // Yours first on a run that waits on its person: that's what they can do now.
         let shown = pressing(listed, yoursFirst: r.state == .stopped).prefix(Self.rowCap)
         var groups: [RunGroupModel] = []
@@ -180,18 +174,19 @@ extension RunView {
     // MARK: Rows
 
     private func row(_ n: TaskNode, opened: Bool = false) -> RunRowModel {
-        let (glyph, tone) = Self.look(n), (note, noteTone) = note(n), quiet = !n.counted || n.state == .skipped || n.state == .cancelled
+        let (glyph, tone) = Self.look(n), (note, noteTone) = note(n)
         // Observed agents never report an outcome, so only a declared plan expects one.
         let unconfirmed = planned && !n.confirmed && n.state.isTerminal
-        let detail = [note, n.attempts.retries > 0 ? "retried \(n.attempts.retries)×" : nil, n.attempts.active > 1 ? "\(n.attempts.active) agents" : nil,
-                      unconfirmed ? "unconfirmed" : nil].compactMap { $0 }
+        let detail = dotted(note, n.attempts.retries > 0 ? "retried \(n.attempts.retries)×" : nil, Self.agents(n), unconfirmed ? "unconfirmed" : nil)
         let lines = details(n, unconfirmed: unconfirmed)
-        return RunRowModel(id: n.id, glyph: glyph, tone: quiet && tone != .alert ? .quiet : tone, title: n.title, marker: marker(n),
+        return RunRowModel(id: n.id, glyph: glyph, tone: n.quiet && tone != .alert ? .quiet : tone, title: n.title, marker: marker(n),
                            steps: n.leaf ? n.steps.map { "\($0.done)/\($0.total)" } : nil, tokens: n.tokens > 0 ? NumberFormat.tokens(n.tokens) : nil,
-                           detail: detail.isEmpty ? nil : detail.joined(separator: " · "), detailTone: noteTone, quiet: quiet,
+                           detail: detail, detailTone: noteTone, quiet: n.quiet,
                            details: opened && !lines.isEmpty ? lines : nil, opens: !lines.isEmpty)
     }
 
+    /// "2 agents", when more than one is on it.
+    private static func agents(_ n: TaskNode) -> String? { n.attempts.active > 1 ? "\(n.attempts.active) agents" : nil }
     private func marker(_ n: TaskNode) -> String? { n.yours ? RunWords.yours.lowercased() : n.importance == .normal ? nil : n.importance.rawValue }
 
     /// What an opened row shows, in full: the question or wait, evidence, why it failed or was
@@ -201,40 +196,37 @@ extension RunView {
         func line(_ label: String, _ value: String?) -> RunDetailLine? {
             value?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty.map { RunDetailLine(label: label, value: $0) }
         }
-        let a = n.attempts, dropped = n.state == .cancelled || n.state == .skipped
-        let took = [n.workingSeconds >= 60 ? RunsPresenter.duration(n.workingSeconds) : nil, a.count > 0 ? (a.count == 1 ? "1 agent" : "\(a.count) agents") : nil,
-                    a.count > 0 ? (a.retries == 0 ? "no retries" : a.retries == 1 ? "1 retry" : "\(a.retries) retries") : nil].compactMap { $0 }
+        let a = n.attempts, agents = a.count > 0 ? RunWords.count(a.count, "agent") + " · " + (a.retries == 0 ? "no retries" : RunWords.retries(a.retries)) : nil
         let lines = [line(n.asks ? "Asking" : n.yours ? "Yours" : "Waiting", n.state == .waiting ? n.waitNote : nil), line("Evidence", n.evidence),
-                     line("Replaced by", n.replacedBy.map(title(of:))),
-                     line(dropped ? "Reason" : "Failed because", dropped || n.state == .failed || n.state == .partial ? n.failure : nil),
+                     line("Replaced by", n.replacedBy.map(name(of:))),
+                     line(n.dropped ? "Reason" : "Failed because", n.dropped || n.lost ? n.failure : nil),
                      line("Note", n.note != n.evidence ? n.note : nil),
                      line("Outcome", unconfirmed ? "Inferred from its agents ending, not reported" : nil),
-                     line(n.state.isTerminal ? "Took" : "So far", took.joined(separator: " · "))].compactMap { $0 }
+                     line(n.state.isTerminal ? "Took" : "So far", dotted(Self.atLeastAMinute(n.workingSeconds), agents))].compactMap { $0 }
         return lines.isEmpty || n.tokens <= 0 ? lines : lines + [RunDetailLine(label: "Tokens", value: NumberFormat.tokens(n.tokens))]
     }
 
     /// The note that matters for the node's state, and its tone.
     private func note(_ n: TaskNode) -> (String?, RunTone) {
         // An approach that failed and was worked around: what took over, quietly.
-        if let next = n.replacedBy { return (RunWords.replaced(by: title(of: next)), .quiet) }
-        switch n.state {
+        if let next = n.replacedBy { return (RunWords.replaced(by: name(of: next)), .quiet) }
+        return switch n.state {
         case .waiting:
             switch n.waitReason ?? .dependency {
-            case .input: return (n.waitNote ?? RunWords.needsInput, .alert)
+            case .input: (n.waitNote ?? RunWords.needsInput, .alert)
             // The run's warning names the limit.
-            case .limit: return (n.waitNote ?? RunWords.waitingOnLimit(r.warning), .warn)
-            case .dependency: return (n.waitNote ?? RunWords.waitingOnTask, .neutral)
-            case .you: return (n.waitNote ?? RunWords.yoursNote, .quiet)
+            case .limit: (n.waitNote ?? RunWords.waitingOnLimit(r.warning), .warn)
+            case .dependency: (n.waitNote ?? RunWords.waitingOnTask, .neutral)
+            case .you: (n.waitNote ?? RunWords.yoursNote, .quiet)
             }
-        case .failed: return (n.failure ?? RunWords.failed, n.importance == .optional ? .quiet : .alert)
-        case .partial: return (n.failure ?? RunWords.partial, .alert)
-        case .running where n.stale:
-            return ([RunWords.quiet(p.since(n.lastActivityAt ?? p.now)), n.note].compactMap { $0 }.joined(separator: " · "), .warn)
-        case .running, .planned: return (n.note, .quiet)
-        case .parked: return (n.note ?? RunWords.paused, .quiet)
-        case .done: return (n.evidence ?? n.note, .quiet)
-        case .cancelled: return (n.failure ?? RunWords.cancelled, .quiet)
-        case .skipped: return (n.note ?? RunWords.skipped, .quiet)
+        case .failed: (n.failure ?? RunWords.failed, Self.look(n).1)
+        case .partial: (n.failure ?? RunWords.partial, .alert)
+        case .running where n.stale: (dotted(RunWords.quiet(p.since(n.lastActivityAt ?? p.now)), n.note), .warn)
+        case .running, .planned: (n.note, .quiet)
+        case .parked: (n.note ?? RunWords.paused, .quiet)
+        case .done: (n.evidence ?? n.note, .quiet)
+        case .cancelled: (n.failure ?? RunWords.cancelled, .quiet)
+        case .skipped: (n.note ?? RunWords.skipped, .quiet)
         }
     }
 
@@ -291,37 +283,28 @@ extension RunView {
 
         func lane(_ n: TaskNode) -> RunLanesModel.Lane {
             let (glyph, tone) = Self.look(n), left = workingEnd(1 - min(max(n.progress.estimate, 0), 0.95))
-            let meta = [n.steps.map { "\($0.done)/\($0.total)" }, n.attempts.active > 1 ? "\(n.attempts.active) agents" : nil,
-                        n.importance == .optional ? "optional" : nil].compactMap { $0 }
-            let (status, statusTone, bars): (String, RunTone, [Bar])
-            switch n.state {
+            let meta = dotted(n.steps.map { "\($0.done)/\($0.total)" }, Self.agents(n), n.importance == .optional ? "optional" : nil)
+            let forecast = ahead(.forecast, from: nowF, to: left), moved = n.lastActivityAt
+            // Rose from the question (for this task, or the run's own), else from when it last moved.
+            let asked = r.question.flatMap { $0.task == n.id || $0.task == nil ? $0.askedAt : nil } ?? moved
+            let (status, statusTone, bars): (String, RunTone, [Bar]) = switch n.state {
+            // What's left of it: as far as it has to go, by its own progress, within the run's forecast.
             case .running where !n.stale && forecastEnd > nowF:
-                // What's left of it: as far as it has to go, by its own progress, within the run's forecast.
-                (status, statusTone) = ("~" + clock(start.addingTimeInterval(left * span)), .neutral)
-                bars = worked(n, then: .running) + ahead(.forecast, from: nowF, to: left)
-            case .running where !n.stale:
-                (status, statusTone, bars) = ("Running", tone, worked(n, then: .running))
-            case .waiting where n.waitReason == .input:
-                // Rose from the question (for this task, or the run's own), else from when it last moved.
-                let asked = r.question.flatMap { $0.task == n.id || $0.task == nil ? $0.askedAt : nil } ?? n.lastActivityAt
-                (status, statusTone, bars) = ("Asks you" + (asked.map { " · " + p.since($0) } ?? ""), tone, worked(n, until: asked, then: .asking))
+                ("~" + clock(start.addingTimeInterval(left * span)), .neutral, worked(n, then: .running) + forecast)
+            case .running where !n.stale: ("Running", tone, worked(n, then: .running))
+            case .waiting where n.waitReason == .input: (dotted("Asks you", asked.map(p.since)) ?? "", tone, worked(n, until: asked, then: .asking))
             case .waiting where n.waitReason == .limit:
-                (status, statusTone) = (pause.map { "Back " + clock($0.to) } ?? "At the limit", tone)
-                bars = worked(n, until: pause?.from ?? n.lastActivityAt, then: .held)
-                    + (band.map { forecastEnd > $0.upperBound } ?? false ? ahead(.forecast, from: nowF, to: left) : [])
+                (pause.map { "Back " + clock($0.to) } ?? "At the limit", tone,
+                 worked(n, until: pause?.from ?? moved, then: .held) + (band.map { forecastEnd > $0.upperBound } ?? false ? forecast : []))
+            // Quiet, or waiting on something else: amber from when it last moved.
             case .running, .waiting:
-                // Quiet, or waiting on something else: amber from when it last moved.
-                (status, statusTone) = n.stale ? ("Quiet" + (n.lastActivityAt.map { " " + p.since($0) } ?? ""), tone) : ("Waiting", .quiet)
-                bars = worked(n, until: n.lastActivityAt, then: .held)
+                (n.stale ? "Quiet" + (moved.map { " " + p.since($0) } ?? "") : "Waiting", n.stale ? tone : .quiet, worked(n, until: moved, then: .held))
             case .parked:
-                (status, statusTone) = ("Parked", .quiet)
-                bars = n.startedAt.map(at).map { [Bar(kind: .held, start: $0, end: max(n.lastActivityAt.map(at) ?? $0, $0 + 0.01))] } ?? []
-            default:
-                // Not started: the stretch it's forecast to need, at the end of the forecast.
-                (status, statusTone) = ("Not started", .quiet)
-                bars = ahead(.planned, from: max(nowF, forecastEnd - max((forecastEnd - nowF) * 0.18, 0.04)), to: forecastEnd)
+                ("Parked", .quiet, n.startedAt.map(at).map { [Bar(kind: .held, start: $0, end: max(moved.map(at) ?? $0, $0 + 0.01))] } ?? [])
+            // Not started: the stretch it's forecast to need, at the end of the forecast.
+            default: ("Not started", .quiet, ahead(.planned, from: max(nowF, forecastEnd - max((forecastEnd - nowF) * 0.18, 0.04)), to: forecastEnd))
             }
-            return .init(id: n.id, title: n.title, meta: meta.isEmpty ? nil : meta.joined(separator: " · "), status: status, statusTone: statusTone, tone: tone,
+            return .init(id: n.id, title: n.title, meta: meta, status: status, statusTone: statusTone, tone: tone,
                          glyph: glyph, mustHave: n.importance == .critical, bars: bars)
         }
         var lanes = pressing(open, yoursFirst: false).prefix(Self.laneCap).map(lane)
@@ -362,8 +345,7 @@ extension RunView {
         var line = RunLineModel(key: status.key, keyTone: workTone, detail: status.detail, figure: hero.number + hero.unit, time: hero.side)
         // "3 open · 1 for you · must-haves done".
         func open(_ yours: Int = 0, done: Bool) -> String? {
-            [openCount > 0 ? "\(openCount) open" : nil, yours > 0 ? RunWords.forYou(yours) : nil, done && r.mustHavesDone ? RunWords.mustHavesDone : nil]
-                .compactMap { $0 }.joined(separator: " · ").nonEmpty
+            dotted(openCount > 0 ? "\(openCount) open" : nil, yours > 0 ? RunWords.forYou(yours) : nil, done && r.mustHavesDone ? RunWords.mustHavesDone : nil)
         }
         switch phase {
         case .working: break
@@ -379,7 +361,7 @@ extension RunView {
             line.keyTone = [.failed, .partial].contains(look.0) ? .alert : .neutral
             let n = counts.total + (planned && d == nil ? r.finishedEarlier ?? 0 : 0)
             let what = r.left || (r.abandoned && (d != nil || openCount > 0)) ? open(done: d == nil) : n > 0 ? "\(n) \(noun(d == nil ? n : 2))" : nil
-            line.detail = [what, workedText.map(RunWords.working)].compactMap { $0 }.joined(separator: " · ").nonEmpty
+            line.detail = dotted(what, workedText.map(RunWords.working))
             (line.figure, line.time) = (cost.map { NumberFormat.dollars($0, style: .precise) }, p.clock(r.updatedAt))
         }
         return line

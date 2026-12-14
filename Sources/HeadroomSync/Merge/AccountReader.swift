@@ -38,11 +38,11 @@ public struct AccountReader: Sendable {
         let infos = devices.map { d -> DeviceInfo in
             let mine = accounts.filter { $0.deviceIDs.contains(d.deviceID) }
             let current = Set(d.payload.currentAccounts.map { $0.key + ":" + $0.value })
-            var faults: [String: Fault] = [:]
-            for e in live where e.deviceID == d.deviceID { if let f = e.payload.fault, let id = e.accountID { faults[id] = f } }
+            let faults = live.filter { $0.deviceID == d.deviceID }.compactMap { e in e.accountID.flatMap { id in e.payload.fault.map { (id, $0) } } }
             return DeviceInfo(id: d.deviceID, name: d.payload.name, model: d.payload.model, appVersion: d.payload.appVersion,
                               lastSeenAt: d.lastSeenAt, state: d.payload.state, enabledProviders: d.payload.enabledProviders,
-                              accounts: mine.map(\.id).sorted { current.contains($0) && !current.contains($1) }, faults: faults)
+                              accounts: mine.map(\.id).sorted { current.contains($0) && !current.contains($1) },
+                              faults: Dictionary(faults, uniquingKeysWith: { $1 }))
         }.sorted { $0.lastSeenAt > $1.lastSeenAt }
 
         return SyncSnapshot(accounts: accounts, devices: infos, unreadable: records.unreadable, tooNew: records.tooNew,
@@ -186,8 +186,7 @@ public struct AccountReader: Sendable {
     /// The distinct days of one provider account, keeping the local Mac's copy when it has one.
     static func distinctActivityDays(_ days: [Envelope<ActivityDayPayload>], preferring deviceID: String? = nil) -> [Envelope<ActivityDayPayload>] {
         var mirrored: Set<[String]> = []
-        let byDay = Dictionary(grouping: days, by: \.payload.day)
-        for group in byDay.values {
+        for group in Dictionary(grouping: days, by: \.payload.day).values {
             for (i, a) in group.enumerated() {
                 for b in group[(i + 1)...] where a.deviceID != b.deviceID && a.payload.slots == b.payload.slots
                     && a.payload.slots.filter({ $0.tokens.total > 0 }).count >= 8 {
@@ -238,26 +237,15 @@ public struct AccountReader: Sendable {
         let order = accounts.indices.sorted { accounts[$0].updatedAt < accounts[$1].updatedAt }
         var used: [String: Int] = [:]
         for i in order {
-            let a = accounts[i]
-            if let email = a.email {
-                accounts[i].label = email
-            } else {
-                var base = a.provider.displayName
-                if let pill = a.reading?.plan?.pill { base += " · " + pill }
-                used[base, default: 0] += 1
-                accounts[i].label = used[base]! > 1 ? base + " · \(used[base]!)" : base
-            }
+            let a = accounts[i], base = a.provider.displayName + ((a.reading?.plan).map { " · " + $0.pill } ?? "")
+            if a.email == nil { used[base, default: 0] += 1 }
+            let n = used[base] ?? 0
+            accounts[i].label = a.email ?? (n > 1 ? base + " · \(n)" : base)
         }
-        let perProvider = Dictionary(grouping: accounts.filter(\.isActive), by: \.provider).mapValues(\.count)
         for i in accounts.indices {
-            let a = accounts[i]
-            if (perProvider[a.provider] ?? 0) <= 1 {
-                accounts[i].shortLabel = a.provider.displayName
-            } else if let local = a.email?.split(separator: "@").first {
-                accounts[i].shortLabel = a.provider.displayName + " · " + local
-            } else {
-                accounts[i].shortLabel = a.label
-            }
+            let a = accounts[i], name = a.provider.displayName
+            let alone = accounts.count { $0.isActive && $0.provider == a.provider } <= 1
+            accounts[i].shortLabel = alone ? name : a.email?.split(separator: "@").first.map { "\(name) · \($0)" } ?? a.label
         }
     }
 

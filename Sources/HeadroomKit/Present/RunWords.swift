@@ -75,14 +75,16 @@ public enum RunWords {
     /// The day's receipt when nothing is running.
     public static let nothingRunning = "Nothing running · today so far"
     /// "3 short sessions · 12m": sessions too small to list one by one.
-    public static func shortSessions(_ n: Int) -> String { n == 1 ? "1 short session" : "\(n) short sessions" }
+    public static func shortSessions(_ n: Int) -> String { count(n, "short session") }
     /// "4 runs", "1 run".
-    public static func runs(_ n: Int) -> String { n == 1 ? "1 run" : "\(n) runs" }
+    public static func runs(_ n: Int) -> String { count(n, "run") }
     /// "1h 26m working": time worked, which is what a run's time means everywhere but its own page.
     public static func working(_ duration: String) -> String { "\(duration) working" }
 
     /// "1 task", "3 tasks".
-    public static func tasks(_ n: Int) -> String { n == 1 ? "1 task" : "\(n) tasks" }
+    public static func tasks(_ n: Int) -> String { count(n, "task") }
+    static func retries(_ n: Int) -> String { n == 1 ? "1 retry" : "\(n) retries" }
+    static func count(_ n: Int, _ noun: String) -> String { "\(n) \(noun)" + (n == 1 ? "" : "s") }
 
     /// Who is asking, at the top of a question: "Switch the queries over is asking".
     public static func asking(_ task: String?) -> String { task.map { "\($0) is asking" } ?? "The agent is asking" }
@@ -94,19 +96,19 @@ public enum RunWords {
     public static func state(_ s: TaskRunState, waitReason: TaskWaitReason?, abandoned: Bool = false, limitWarning: String? = nil,
                              left: Bool = false, percent: Int? = nil) -> String {
         if abandoned { return closed }
-        switch s {
-        case .running: return running
+        return switch s {
+        case .running: running
         case .waiting:
             switch waitReason ?? .dependency {
-            case .input: return needsInput
-            case .limit: return waitingOnLimit(limitWarning)
-            case .dependency: return waitingOnTask
-            case .you: return yourTurn
+            case .input: needsInput
+            case .limit: waitingOnLimit(limitWarning)
+            case .dependency: waitingOnTask
+            case .you: yourTurn
             }
-        case .stopped: return left ? Self.left(at: percent) : yourTurn
-        case .done: return done
-        case .partial: return partial
-        case .failed: return failed
+        case .stopped: left ? Self.left(at: percent) : yourTurn
+        case .done: done
+        case .partial: partial
+        case .failed: failed
         }
     }
 }
