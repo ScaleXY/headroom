@@ -49,12 +49,8 @@ final class AppModel {
     private var watcher: LogWatcher?
     private let resolver = CLIResolver()
     private let refresher: ClaudeRefresher
-    private let claude: ClaudeUsageClient
-    private let codex: CodexAppServerClient
-    private let gemini: GeminiUsageClient
     private var geminiPlan: GeminiPlan?
     private var readyToRead = false
-    private let statusClient = StatusClient.live
     private var scheduler: AdaptiveScheduler
     /// Waits for the scheduler's next deadline.
     private var alarm: Task<Void, Never>?
@@ -92,10 +88,7 @@ final class AppModel {
         ingestor = LogIngestor(pricer: Self.pricer(pricingEngine), state: nil)
         scheduler = AdaptiveScheduler(enabled: settings.enabledProviders, statusChecksEnabled: settings.statusChecks)
         refresher = ClaudeRefresher(lastRun: persisted.claudeRefreshLastRun) { [resolver] in await resolver.path(for: .claude) }
-        claude = ClaudeUsageClient(refreshedBy: refresher)
-        codex = CodexAppServerClient { [resolver] in await resolver.path(for: .codex) }
-        gemini = GeminiUsageClient { [resolver] in await resolver.path(for: .agy) }
-        for p in Provider.allCases { faults[p] = FaultMachine(provider: p, lastGood: persisted.lastGood[p.rawValue]) }
+        for p in Provider.allCases { faults[p] = FaultMachine(lastGood: persisted.lastGood[p.rawValue]) }
         faults[.gemini]?.updateLastGoodPlan(PlanCatalog.gemini(geminiPlan))
         notifier.openRun = { [weak self] id in
             // The tracker's runs, else the feed on disk (tracking may have been turned off since).
@@ -387,10 +380,10 @@ final class AppModel {
             let t0 = Date()
             var outcome: ProviderReadOutcome
             switch p {
-            case .claude: outcome = await claude.read(popoverOpen: popoverOpen)
-            case .codex: outcome = await codex.read()
+            case .claude: outcome = await ClaudeUsageClient(refreshedBy: refresher).read(popoverOpen: popoverOpen)
+            case .codex: outcome = await CodexAppServerClient(at: resolver.path(for: .codex)).read()
             case .gemini:
-                outcome = await gemini.read()
+                outcome = await GeminiUsageClient.read(agy: resolver.path(for: .agy))
                 outcome.reading?.plan = PlanCatalog.gemini(geminiPlan)
             }
             let faultText: String = outcome.fault.map { f in if case .failed(let r) = f { return "error: " + r }; return f.code } ?? "ok"
@@ -454,7 +447,7 @@ final class AppModel {
     private func checkStatus(_ p: Provider) {
         guard settings.statusChecks, StatusPage.url(for: p) != nil else { return }
         Task {
-            let status = await statusClient.fetch(p)
+            let status = await StatusClient.fetch(p)
             diag.notice("status \(p.rawValue, privacy: .public) \(status?.level.rawValue ?? -1)")
             scheduler.recordStatusCheck(p, at: Date())
             if let status { serviceStatus[p] = status }
@@ -465,7 +458,7 @@ final class AppModel {
     }
 
     private func pathSatisfied() {
-        scheduler.pathSatisfied(retrying: Set(faults.filter { $0.value.retryPolicy?.onPathSatisfied == true }.keys))
+        scheduler.refreshNow(Set(faults.filter { $0.value.retryPolicy?.onPathSatisfied == true }.keys))
         tick()
     }
 

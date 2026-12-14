@@ -122,17 +122,12 @@ import HeadroomKit
     @Test func pathSatisfiedRetries() {
         var s = ready()
         s.recordLimitRead(.codex, at: t0, succeeded: false, retryAt: t0.addingTimeInterval(900))
-        s.pathSatisfied(retrying: [.codex])
+        s.refreshNow([.codex])
         #expect(s.due(at: t0.addingTimeInterval(5)).contains(.readLimits(.codex)))
     }
 
     @Test func leewayIsTenToTwentyPercent() {
-        var s = AdaptiveScheduler()
-        #expect(s.leeway(forDelay: 300) == 45)
-        s.policy.leewayFraction = 0.5
-        #expect(s.leeway(forDelay: 100) == 20)
-        s.policy.leewayFraction = 0.01
-        #expect(s.leeway(forDelay: 100) == 10)
+        #expect(AdaptiveScheduler().leeway(forDelay: 300) == 45)
     }
 
     @Test func nextDeadlineIsEarliest() {

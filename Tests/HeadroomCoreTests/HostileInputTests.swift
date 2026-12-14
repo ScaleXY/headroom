@@ -55,19 +55,19 @@ private func withBytes<T>(_ text: String, _ body: (UnsafePointer<UInt8>, Int) ->
     /// The `security` output holds every token in the Keychain item: it must be wiped where it
     /// sits, not in a copy.
     @Test func keychainOutputIsZeroedInPlace() async throws {
-        final class OneShot: ProcessRunning, @unchecked Sendable {
+        final class OneShot: @unchecked Sendable {
             let buffer: UnsafeMutableRawBufferPointer
             init(_ json: Data) {
                 buffer = .allocate(byteCount: json.count, alignment: 1)
                 json.copyBytes(to: buffer)
             }
             deinit { buffer.deallocate() }
-            func run(_ executable: String, arguments: [String], currentDirectory: String?, timeout: TimeInterval) async throws -> ProcessResult {
+            @Sendable func run(_ executable: String, _ arguments: [String], in currentDirectory: String?, timeout: TimeInterval) async throws -> ProcessResult {
                 ProcessResult(status: 0, stdout: Data(bytesNoCopy: buffer.baseAddress!, count: buffer.count, deallocator: .none))
             }
         }
         let runner = OneShot(keychainJSON(expiresMs: 1_800_000_000_000))
-        let creds = try await ClaudeCredentialReader(runner: runner).read()
+        let creds = try await ClaudeCredentials.read(run: runner.run)
         #expect(creds.accessToken == "tok-123")
         #expect(runner.buffer.allSatisfy { $0 == 0 })
     }
@@ -78,7 +78,7 @@ private func withBytes<T>(_ text: String, _ body: (UnsafePointer<UInt8>, Int) ->
         // The job left behind sleeps a minute, far longer than a busy CI machine can hold the run
         // up: waiting for it reads as a minute, not as a few slow seconds.
         let t0 = Date()
-        let result = try await SystemProcessRunner().run("/bin/sh", arguments: ["-c", "sleep 60 & echo $!"], currentDirectory: nil, timeout: 45)
+        let result = try await runProcess("/bin/sh", ["-c", "sleep 60 & echo $!"], in: nil, timeout: 45)
         let took = Date().timeIntervalSince(t0)
         let job = pid_t(String(decoding: result.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
         if let job { kill(job, SIGKILL) }
@@ -91,7 +91,7 @@ private func withBytes<T>(_ text: String, _ body: (UnsafePointer<UInt8>, Int) ->
     /// suspends between the throttle's check and its stamp.
     @Test func overlappingRefreshesSpawnOnce() async {
         let runner = FakeRunner(["/bin/claude": ProcessResult(status: 0, stdout: Data("ok".utf8))])
-        let refresher = ClaudeRefresher(runner: runner, clock: FakeClock(Date(timeIntervalSince1970: 1_800_000_000)), locateClaude: {
+        let refresher = ClaudeRefresher(run: runner.run, now: { Date(timeIntervalSince1970: 1_800_000_000) }, locateClaude: {
             try? await Task.sleep(for: .milliseconds(50))
             return "/bin/claude"
         })
@@ -105,8 +105,8 @@ private func withBytes<T>(_ text: String, _ body: (UnsafePointer<UInt8>, Int) ->
     /// A Codex that exits at once (a broken install) must fail the read, not kill Headroom with
     /// SIGPIPE on the next request.
     @Test func sendingToAnExitedServerThrows() async throws {
-        let channel = try ProcessLineChannel(CodexLaunch(mode: .spawn, executable: "/usr/bin/true", arguments: [], workingDirectory: nil))
-        #expect(try await channel.nextLine() == nil)
+        let channel = try ProcessLineChannel(CodexLaunch(mode: .spawn, executable: "/usr/bin/true", workingDirectory: nil))
+        #expect(await channel.nextLine() == nil)
         try await Task.sleep(for: .milliseconds(200))
         await #expect(throws: (any Error).self) { try await channel.send(CodexRequest.encode(.initialize, id: 1)) }
         await channel.close()
@@ -117,7 +117,7 @@ private func withBytes<T>(_ text: String, _ body: (UnsafePointer<UInt8>, Int) ->
     /// More than a pipe holds (64 KB), on both streams at once, arrives whole and in order.
     @Test func largeOutputOnBothStreamsArrivesWhole() async throws {
         let script = "i=0; while [ $i -lt 4000 ]; do echo \"line $i 0123456789012345678901234567890123456789012345678901234567890123456789\"; echo \"err $i\" >&2; i=$((i+1)); done"
-        let result = try await SystemProcessRunner().run("/bin/sh", arguments: ["-c", script], currentDirectory: nil, timeout: 30)
+        let result = try await runProcess("/bin/sh", ["-c", script], in: nil, timeout: 30)
         let lines = String(decoding: result.stdout, as: UTF8.self).split(separator: "\n")
         #expect(result.status == 0 && !result.timedOut)
         #expect(lines.count == 4000)
@@ -126,7 +126,7 @@ private func withBytes<T>(_ text: String, _ body: (UnsafePointer<UInt8>, Int) ->
     }
 
     @Test func timeoutStillEndsARunawayChild() async throws {
-        let result = try await SystemProcessRunner().run("/bin/sleep", arguments: ["30"], currentDirectory: nil, timeout: 0.3)
+        let result = try await runProcess("/bin/sleep", ["30"], in: nil, timeout: 0.3)
         #expect(result.timedOut)
     }
 }

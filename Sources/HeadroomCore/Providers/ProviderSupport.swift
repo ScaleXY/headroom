@@ -3,11 +3,8 @@ import Foundation
 import HeadroomKit
 import Synchronization
 
-/// A read that failed, carrying the exact fault the card should name.
-public struct ProviderFailure: Error, Sendable, Hashable {
-    var fault: Fault
-    init(_ fault: Fault) { self.fault = fault }
-}
+/// A read that fails throws the exact fault the card should name.
+extension Fault: Error {}
 
 /// What one limit read produced. A read can return a reading and a fault together, e.g. the
 /// `claude -p /usage` text fallback after the API kept refusing the token.
@@ -78,57 +75,39 @@ public struct ProcessResult: Sendable, Hashable {
     var timedOut: Bool = false
 }
 
-/// Runs a short-lived child process. Injected so tests never spawn anything.
-protocol ProcessRunning: Sendable {
-    func run(
-        _ executable: String,
-        arguments: [String],
-        currentDirectory: String?,
-        timeout: TimeInterval
-    ) async throws -> ProcessResult
-}
+/// Runs a short-lived child process: executable, arguments, folder to start in, timeout. A value, so tests never spawn anything.
+public typealias ProcessRunner = @Sendable (String, [String], String?, TimeInterval) async throws -> ProcessResult
 
-struct ProcessLaunchError: Error, Sendable, Hashable {
-    var executable: String
-}
-
-/// `Foundation.Process` with both pipes drained concurrently and a hard timeout.
-public struct SystemProcessRunner: ProcessRunning {
-    public init() {}
-
-    public func run(
-        _ executable: String,
-        arguments: [String],
-        currentDirectory: String?,
-        timeout: TimeInterval
-    ) async throws -> ProcessResult {
-        try await withCheckedThrowingContinuation { continuation in
-            let out = PipeDrain(), err = PipeDrain()
-            let timedOut = Atomic(false)
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: executable)
-            process.arguments = arguments
-            if let currentDirectory { process.currentDirectoryURL = URL(fileURLWithPath: currentDirectory) }
-            process.standardOutput = out.pipe
-            process.standardError = err.pipe
-            process.standardInput = FileHandle.nullDevice
-            process.terminationHandler = { p in
-                continuation.resume(returning: ProcessResult(status: p.terminationStatus, stdout: out.finish(), stderr: err.finish(),
-                                                             timedOut: timedOut.load(ordering: .relaxed)))
-            }
-            do {
-                try process.run()
-            } catch {
-                _ = (out.finish(), err.finish())
-                return continuation.resume(throwing: ProcessLaunchError(executable: executable))
-            }
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) {
-                guard process.isRunning else { return }
-                timedOut.store(true, ordering: .relaxed)
-                process.terminate()
-                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2) {
-                    if process.isRunning { kill(process.processIdentifier, SIGKILL) }
-                }
+/// `Foundation.Process` with both pipes drained concurrently and a hard timeout. A command that can't be started throws `Fault.cliMissing`.
+@Sendable public func runProcess(
+    _ executable: String, _ arguments: [String], in currentDirectory: String?, timeout: TimeInterval
+) async throws -> ProcessResult {
+    try await withCheckedThrowingContinuation { continuation in
+        let out = PipeDrain(), err = PipeDrain()
+        let timedOut = Atomic(false)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        if let currentDirectory { process.currentDirectoryURL = URL(fileURLWithPath: currentDirectory) }
+        process.standardOutput = out.pipe
+        process.standardError = err.pipe
+        process.standardInput = FileHandle.nullDevice
+        process.terminationHandler = { p in
+            continuation.resume(returning: ProcessResult(status: p.terminationStatus, stdout: out.finish(), stderr: err.finish(),
+                                                         timedOut: timedOut.load(ordering: .relaxed)))
+        }
+        do {
+            try process.run()
+        } catch {
+            _ = (out.finish(), err.finish())
+            return continuation.resume(throwing: Fault.cliMissing)
+        }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) {
+            guard process.isRunning else { return }
+            timedOut.store(true, ordering: .relaxed)
+            process.terminate()
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2) {
+                if process.isRunning { kill(process.processIdentifier, SIGKILL) }
             }
         }
     }
@@ -185,24 +164,18 @@ struct HTTPResponse: Sendable, Hashable {
     var body: Data
 }
 
-enum HTTPTransportError: Error, Sendable, Hashable {
-    /// The URL is outside `HostAllowlist`; nothing was sent.
-    case hostNotAllowed(String)
-    case offline
-    case timedOut
+/// The URL is outside `HostAllowlist`: nothing was sent, or the answer is ignored.
+struct BlockedHost: Error, Hashable {
+    var host: String
 }
 
-/// GET-only HTTP. There is deliberately no way to send a body or another method.
-protocol HTTPTransport: Sendable {
-    func get(_ url: URL, headers: [String: String], timeout: TimeInterval) async throws -> HTTPResponse
-}
+/// GET-only HTTP: URL, headers, timeout. There is deliberately no way to send a body or another method.
+typealias HTTPGet = @Sendable (URL, [String: String], TimeInterval) async throws -> HTTPResponse
 
-/// `URLSession` transport: ephemeral, no cookies, no cache, no credential storage, and a delegate
-/// that refuses redirects or challenges for any host outside the allowlist.
-final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
-    private let session: URLSession
-
-    init() {
+enum HTTP {
+    /// Ephemeral: no cookies, no cache, no credential storage, and a delegate that refuses redirects
+    /// or challenges for any host outside the allowlist.
+    private static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
         config.httpShouldSetCookies = false
@@ -211,61 +184,31 @@ final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
         config.urlCredentialStorage = nil
         config.waitsForConnectivity = false
         config.timeoutIntervalForResource = 30
-        session = URLSession(configuration: config, delegate: AllowlistDelegate(), delegateQueue: nil)
-    }
+        return URLSession(configuration: config, delegate: AllowlistDelegate(), delegateQueue: nil)
+    }()
 
-    deinit { session.invalidateAndCancel() }
-
-    func get(_ url: URL, headers: [String: String], timeout: TimeInterval) async throws -> HTTPResponse {
-        guard HostAllowlist.isAllowed(url) else { throw HTTPTransportError.hostNotAllowed(url.host ?? url.absoluteString) }
+    @Sendable static func get(_ url: URL, headers: [String: String], timeout: TimeInterval) async throws -> HTTPResponse {
+        guard HostAllowlist.isAllowed(url) else { throw BlockedHost(host: url.host ?? url.absoluteString) }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         request.allHTTPHeaderFields = headers
-        do {
-            let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-            guard HostAllowlist.isAllowed(http.url) else { throw HTTPTransportError.hostNotAllowed(http.url?.host ?? "") }
-            return HTTPResponse(status: http.statusCode, body: data)
-        } catch let error as URLError {
-            switch error.code {
-            case .notConnectedToInternet, .networkConnectionLost, .cannotFindHost, .cannotConnectToHost,
-                 .dnsLookupFailed, .dataNotAllowed, .internationalRoamingOff:
-                throw HTTPTransportError.offline
-            case .timedOut: throw HTTPTransportError.timedOut
-            default: throw error
-            }
-        }
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard HostAllowlist.isAllowed(http.url) else { throw BlockedHost(host: http.url?.host ?? "") }
+        return HTTPResponse(status: http.statusCode, body: data)
     }
 }
 
 /// Rejects any redirect or authentication challenge that leaves the allowlist.
 final class AllowlistDelegate: NSObject, URLSessionTaskDelegate, Sendable {
     func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest
+        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest
     ) async -> URLRequest? {
         HostAllowlist.isAllowed(request.url) ? request : nil
     }
 
     func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        didReceive challenge: URLAuthenticationChallenge
+        _ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge
     ) async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
-        guard HostAllowlist.hosts.contains(challenge.protectionSpace.host.lowercased()) else {
-            return (.cancelAuthenticationChallenge, nil)
-        }
-        return (.performDefaultHandling, nil)
+        (HostAllowlist.hosts.contains(challenge.protectionSpace.host.lowercased()) ? .performDefaultHandling : .cancelAuthenticationChallenge, nil)
     }
-}
-
-// MARK: - Clock
-
-protocol ProviderClock: Sendable {
-    var now: Date { get }
-}
-
-struct SystemClock: ProviderClock {
-    var now: Date { Date() }
 }
