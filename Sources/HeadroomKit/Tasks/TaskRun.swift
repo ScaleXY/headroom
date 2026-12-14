@@ -77,14 +77,8 @@ public struct TaskNode: Codable, Sendable, Hashable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case id, title, parent, depth, state, stale, progress, effort, importance, declared, confirmed, leaf, counted
         case steps, fraction, note, evidence, failure, attempts, tokens
-        case waitReason = "wait_reason"
-        case waitNote = "wait_note"
-        case startedAt = "started_at"
-        case endedAt = "ended_at"
-        case lastActivityAt = "last_activity_at"
-        case share
-        case workingSeconds = "working_seconds"
-        case replacedBy = "replaced_by"
+        case waitReason = "wait_reason", waitNote = "wait_note", replacedBy = "replaced_by"
+        case startedAt = "started_at", endedAt = "ended_at", lastActivityAt = "last_activity_at", share, workingSeconds = "working_seconds"
     }
 }
 
@@ -193,25 +187,12 @@ public struct TaskRun: Codable, Sendable, Hashable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case id, title, project, harness, state, stale, progress, tokens, warning, nodes
-        case startedAt = "started_at"
-        case updatedAt = "updated_at"
-        case waitReason = "wait_reason"
-        case mustHaves = "must_haves"
-        case etaSeconds = "eta_seconds"
-        case scopeChanges = "scope_changes"
-        case hasDeclaredTasks = "has_declared_tasks"
-        case finishedEarlier = "finished_earlier"
-        case hidden, abandoned, question, time, mirrored, host, cwd, repo, branch
-        case sessionTitle = "session_title"
-        case left, jobs
-        case turnEndedAt = "turn_ended_at"
-        case turnSeconds = "turn_seconds"
-        case etaLowSeconds = "eta_low_seconds"
-        case etaHighSeconds = "eta_high_seconds"
-        case tokensByModel = "tokens_by_model"
-        case recentTokensPerHour = "recent_tokens_per_hour"
-        case tokensToFinish = "tokens_to_finish"
-        case limitOutlook = "limit_outlook"
+        case hidden, abandoned, question, time, mirrored, host, cwd, repo, branch, left, jobs
+        case startedAt = "started_at", updatedAt = "updated_at", turnEndedAt = "turn_ended_at", turnSeconds = "turn_seconds"
+        case waitReason = "wait_reason", mustHaves = "must_haves", scopeChanges = "scope_changes", sessionTitle = "session_title"
+        case hasDeclaredTasks = "has_declared_tasks", finishedEarlier = "finished_earlier", limitOutlook = "limit_outlook"
+        case etaSeconds = "eta_seconds", etaLowSeconds = "eta_low_seconds", etaHighSeconds = "eta_high_seconds"
+        case tokensByModel = "tokens_by_model", recentTokensPerHour = "recent_tokens_per_hour", tokensToFinish = "tokens_to_finish"
     }
 }
 

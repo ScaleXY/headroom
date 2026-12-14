@@ -133,12 +133,15 @@ struct RunBuilder {
     /// Something besides the agents makes the plan: helpers then never count.
     var hasPlan: Bool { firstDeclaredAt != nil || mirrorActive }
 
+    /// Seen, and not ended.
+    func isOpen(_ attempt: String) -> Bool { attempts[attempt]?.now.isActive == true }
+
     // MARK: Applying events
 
     mutating func apply(_ e: TaskEvent) {
         // Activity of an attempt already seen and still open is the one kind of event that changes
         // nothing but times and token totals, so session tokens can pile up across it.
-        if case .activity(let key, _, _) = e.op, attempts[key]?.now.isActive == true {} else { flushSessionTokens(); survey = nil }
+        if case .activity(let key, _, _) = e.op, isOpen(key) {} else { flushSessionTokens(); survey = nil }
         defer { noteWaits(at: e.at) }
         if case .hide = e.op {} else { run.updatedAt = max(run.updatedAt, e.at) }
         let byAgent = e.source == .agent, byPerson = e.source == .user, declares = byAgent || byPerson
@@ -388,7 +391,7 @@ struct RunBuilder {
     }
 
     mutating func upsert(_ spec: TaskEvent.AttemptSpec, at: Date) {
-        let known = attempts[spec.key], a = known ?? Attempt(TaskAttempt(key: spec.key, startedAt: at)), title = TaskText.title(spec.title)
+        let known = attempts[spec.key], a = known ?? Attempt(TaskAttempt(key: spec.key, startedAt: at, lastActivityAt: at)), title = TaskText.title(spec.title)
         attempts[spec.key] = a
         a.now.kind = spec.kind
         a.now.agentType = spec.agentType ?? a.now.agentType

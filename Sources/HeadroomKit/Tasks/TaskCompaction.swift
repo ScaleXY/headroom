@@ -13,24 +13,18 @@ public enum TaskCompaction {
     /// and the remaining nodes are untouched; `finishedEarlier` counts what went.
     public static func compact(_ run: TaskRun, now: Date, keep: TimeInterval = keepFinished) -> TaskRun {
         guard !run.hasDeclaredTasks, !run.nodes.isEmpty else { return run }
-        let cutoff = now.addingTimeInterval(-keep)
-        var keptChild: Set<String> = []
-        var drop = [Bool](repeating: false, count: run.nodes.count)
+        var keptParents: Set<String> = []
         // Display order is depth first, so walking it backwards meets children before their parent.
-        for i in run.nodes.indices.reversed() {
-            let n = run.nodes[i]
-            let ended = n.endedAt ?? n.lastActivityAt ?? n.startedAt
-            if (n.state == .done || n.state == .skipped), let ended, ended < cutoff, !keptChild.contains(n.id) {
-                drop[i] = true
-            } else if let p = n.parent {
-                keptChild.insert(p)
-            }
+        let kept = run.nodes.reversed().filter { n in
+            let ended = n.endedAt ?? n.lastActivityAt ?? n.startedAt ?? now
+            if n.state == .done || n.state == .skipped, ended < now.addingTimeInterval(-keep), !keptParents.contains(n.id) { return false }
+            if let p = n.parent { keptParents.insert(p) }
+            return true
         }
-        let dropped = drop.lazy.filter { $0 }.count
-        guard dropped > 0 else { return run }
+        guard kept.count < run.nodes.count else { return run }
         var r = run
-        r.nodes = run.nodes.indices.filter { !drop[$0] }.map { run.nodes[$0] }
-        r.finishedEarlier = (run.finishedEarlier ?? 0) + dropped
+        r.nodes = kept.reversed()
+        r.finishedEarlier = (run.finishedEarlier ?? 0) + run.nodes.count - kept.count
         return r
     }
 }
@@ -48,56 +42,35 @@ extension TaskCompaction {
     /// nothing goes from the last `TaskFold.recentLookback` plus an hour, which the recent token
     /// rate reads sample by sample.
     static func droppableActivity(journal: [TaskEvent], observed: [TaskEvent?]) -> Set<Int> {
-        struct Item { var event: TaskEvent; var line: Int?; var offset: Int }
         // Fold order: by time, ties in file order with the journal first.
-        var items = journal.enumerated().map { Item(event: $0.element, line: nil, offset: $0.offset) }
-        for (i, e) in observed.enumerated() { if let e { items.append(Item(event: e, line: i, offset: journal.count + i)) } }
-        items.sort { ($0.event.at, $0.offset) < ($1.event.at, $1.offset) }
-        guard let last = items.last?.event.at else { return [] }
-        let cutoff = last.addingTimeInterval(-(TaskFold.recentLookback + 3600))
+        let items = (journal.map { ($0, nil) } + observed.enumerated().compactMap { line, e in e.map { ($0, line) } } as [(event: TaskEvent, line: Int?)])
+            .enumerated().sorted { ($0.element.event.at, $0.offset) < ($1.element.event.at, $1.offset) }.map(\.element)
+        guard let first = items.first, let last = items.last else { return [] }
+        let cutoff = last.event.at.addingTimeInterval(-(TaskFold.recentLookback + 3600))
 
         var drop: Set<Int> = []
-        var stretch: [String: [Item]] = [:]
-        var known: Set<String> = []
-        var endedAt: [String: Date] = [:]
+        var stretches: [String: [(at: Date, line: Int?)]] = [:]
         var deadlines: [Date] = []
+        // The fold itself, to know which attempts are open.
+        var run = RunBuilder(id: "", at: first.event.at, abandonAfter: TaskFold.defaultAbandonAfter)
         func settle() {
-            for seq in stretch.values where seq.count > 2 {
-                var kept = seq[0].event.at
-                for i in 1..<(seq.count - 1) {
-                    let next = seq[i + 1].event.at
-                    if let line = seq[i].line, next < cutoff, next.timeIntervalSince(kept) <= TaskFold.workingGap {
-                        drop.insert(line)
-                    } else {
-                        kept = seq[i].event.at
-                    }
+            for seq in stretches.values where seq.count > 2 {
+                var kept = seq[0].at
+                for (a, next) in zip(seq.dropFirst(), seq.dropFirst(2)) {
+                    if let line = a.line, next.at < cutoff, next.at.timeIntervalSince(kept) <= TaskFold.workingGap { drop.insert(line) } else { kept = a.at }
                 }
             }
-            stretch = [:]
+            stretches = [:]
         }
-        for it in items {
-            let e = it.event
-            if case .activity(let key, .none, _) = e.op, known.contains(key), endedAt[key] == nil, !deadlines.contains(where: { e.at >= $0 }) {
-                stretch[key, default: []].append(it)
-                continue
+        for (e, line) in items {
+            if case .activity(let key, nil, _) = e.op, run.isOpen(key), !deadlines.contains(where: { e.at >= $0 }) {
+                stretches[key, default: []].append((e.at, line))
+            } else {
+                settle()
+                deadlines.removeAll { e.at >= $0 }
+                if case .wait = e.op, e.source == .agent || e.source == .user { deadlines.append(e.at.addingTimeInterval(TaskFold.waitGrace)) }
             }
-            settle()
-            deadlines.removeAll { e.at >= $0 }
-            switch e.op {
-            case .attempt(let s):
-                if let end = endedAt[s.key], e.at > end { endedAt[s.key] = nil }
-                known.insert(s.key)
-            case .activity(let key, _, _):
-                known.insert(key)
-            case .attemptEnd(let key, _):
-                if known.contains(key) { endedAt[key] = e.at }
-            case .end, .abandon:
-                for k in known where endedAt[k] == nil { endedAt[k] = e.at }
-            case .wait:
-                if e.source == .agent || e.source == .user { deadlines.append(e.at.addingTimeInterval(TaskFold.waitGrace)) }
-            default:
-                break
-            }
+            run.apply(e)
         }
         settle()
         return drop
