@@ -97,8 +97,7 @@ struct RunPageView: View {
                         }
                         .foregroundStyle(p.amber)
                         .inset(10, 7)
-                        .fullWidth()
-                        .plate(9, p.amber.opacity(p.dark ? 0.10 : 0.09), edge: p.amber.opacity(0.28))
+                        .washed(9, p.amber, p.dark ? 0.10 : 0.09, edge: 0.28)
                     }
                 } else {
                     Column(8) {
@@ -155,8 +154,7 @@ struct RunPageView: View {
             if named { Label("Answer it in the session on your Mac", systemImage: "laptopcomputer").font(.caption).foregroundStyle(p.muted) }
         }
         .padding(12)
-        .fullWidth()
-        .plate(14, p.rose.opacity(0.10), edge: p.rose.opacity(0.26))
+        .washed(14, p.rose, 0.10, edge: 0.26)
     }
 
     // MARK: How far along
@@ -216,8 +214,7 @@ struct RunPageView: View {
             if let note = limit.note { Text(note + ".").set(.caption, p.muted).wraps().padding(.leading, 18) }
         }
         .inset(11, 8)
-        .fullWidth()
-        .plate(11, p.amber.opacity(p.dark ? 0.09 : 0.08), edge: p.amber.opacity(p.dark ? 0.3 : 0.34))
+        .washed(11, p.amber, p.dark ? 0.09 : 0.08, edge: p.dark ? 0.3 : 0.34)
         .together()
     }
 
@@ -423,7 +420,7 @@ private struct RunLanesChart: View {
                 let r = box(b.start, b.end), inner = pill(r.insetBy(dx: 0.5, dy: 0.5))
                 func shade(_ state: PacingState) {
                     let t = p.tone(state)
-                    ctx.fill(pill(r), with: .linearGradient(Gradient(colors: [t.bottom, t.top]), startPoint: CGPoint(r.minX, r.midY), endPoint: CGPoint(r.maxX, r.midY)))
+                    ctx.fill(pill(r), [t.bottom, t.top], from: r.origin, to: CGPoint(r.maxX, r.minY))
                 }
                 switch b.kind {
                 case .done: ctx.fill(pill(r), p.ink(0.42, 0.3))

@@ -121,14 +121,10 @@ struct PaceCardView: View {
     }
 
     private func spoken(_ card: PaceCardModel) -> String {
-        var parts = ["\(account.provider.displayName), \(account.label)"]
-        if let plan = card.plan { parts.append(plan) }
-        if let hero = card.hero { parts.append(hero.spoken) }
-        parts += card.siblings.map { "\($0.name), \($0.percentLeft) percent left, " + ($0.lines.first ?? "") }
-        if let v = card.verdict { parts.append(v.title + ". " + v.primary) }
-        if let m = card.sessionModule { parts.append("5-hour session: \(m.title). \(m.forecast)") }
-        if let f = card.fault { parts.append(f.message) }
-        return parts.joined(separator: ". ")
+        ([account.provider.displayName + ", " + account.label, card.plan, card.hero?.spoken]
+            + card.siblings.map { "\($0.name), \($0.percentLeft) percent left, " + ($0.lines.first ?? "") }
+            + [card.verdict.map { $0.title + ". " + $0.primary }, card.sessionModule.map { "5-hour session: \($0.title). \($0.forecast)" }, card.fault?.message])
+            .compactMap { $0 }.joined(separator: ". ")
     }
 }
 

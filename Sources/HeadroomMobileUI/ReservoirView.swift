@@ -107,9 +107,9 @@ extension GraphicsContext {
             draw(layer)
         }
     }
-    /// A gradient from the top left corner `to` a point level with it or under it.
-    fileprivate func fill(_ path: Path, _ colors: [Color], to end: CGPoint) {
-        fill(path, with: .linearGradient(Gradient(colors: colors), startPoint: .zero, endPoint: end))
+    /// A gradient running level or straight down.
+    func fill(_ path: Path, _ colors: [Color], from start: CGPoint = .zero, to end: CGPoint) {
+        fill(path, with: .linearGradient(Gradient(colors: colors), startPoint: start, endPoint: end))
     }
     /// Sets a line of text by its left edge and baseline.
     fileprivate func set(_ text: ResolvedText, _ x: CGFloat, baseline: CGFloat) {

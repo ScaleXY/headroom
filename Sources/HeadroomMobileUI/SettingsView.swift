@@ -54,7 +54,7 @@ struct MobileSettingsView: View {
                 }
             }
             Section("Data") {
-                Toggle("Show sample data", isOn: Binding { model.reader.isDemo } set: { on in Task { await model.setDemo(on) } })
+                Toggle("Show sample data", isOn: Binding(get: { model.reader.isDemo }, set: { on in Task { await model.setDemo(on) } }))
                     .disabled(model.iCloud == .unsupported)
                 LabeledContent("iCloud", value: iCloudText)
             }
@@ -80,7 +80,7 @@ struct MobileSettingsView: View {
     }
 
     private func toggle(_ title: String, _ s: PhoneSwitch) -> some View {
-        Toggle(title, isOn: Binding { model.prefs[s] } set: { model.prefs[s] = $0 })
+        Toggle(title, isOn: Binding(get: { model.prefs[s] }, set: { model.prefs[s] = $0 }))
     }
 
     private var iCloudText: String {

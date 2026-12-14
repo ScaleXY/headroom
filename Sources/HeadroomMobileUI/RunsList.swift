@@ -50,7 +50,7 @@ struct RunsSection: View {
             if !page.isEmpty {
                 Column(10) {
                     Line(10) {
-                        p.titled("Agent runs", .headline).accessibilityAddTraits(.isHeader)
+                        Text("Agent runs").set(.headline, p.ink).accessibilityAddTraits(.isHeader)
                         Spacer()
                         if pinned == nil { menu }
                     }
@@ -82,7 +82,9 @@ struct RunsSection: View {
 
     private var menu: some View {
         Menu {
-            Picker("List style", selection: $picked.animation(.snappy)) { ForEach(RunsListStyle.allCases, id: \.self) { Text($0.words.title).tag($0) } }
+            Picker("List style", selection: Binding(get: { picked }, set: { s in withAnimation(.snappy) { picked = s } })) {
+                ForEach(RunsListStyle.allCases, id: \.self) { Text($0.words.title).tag($0) }
+            }
         } label: {
             Icon("list.bullet.below.rectangle", .footnote.semibold, p.muted).frame(width: 32, height: 28).plate(8, p.chipFill)
         }

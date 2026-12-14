@@ -79,6 +79,10 @@ extension View {
     }
     /// A plain card: its title over its rows.
     func panel(_ p: Palette) -> some View { padding(16).plate(20, p.cardSolid) }
+    /// The full width, on a wash of `color` with its edge.
+    func washed(_ radius: CGFloat, _ color: Color, _ fill: Double, edge: Double) -> some View {
+        fullWidth().plate(radius, color.opacity(fill), edge: color.opacity(edge))
+    }
     /// Read as one by VoiceOver.
     func together() -> some View { accessibilityElement(children: .combine) }
 }

@@ -94,7 +94,7 @@ struct ActivityTabContent: View {
             HStack {
                 Text(summary.eyebrow.uppercased()).tracking(1.1).line(10, .semibold, p.muted).minimumScaleFactor(0.8)
                 Spacer(minLength: 8)
-                Toggle("Include cached reads", isOn: Binding { mode.includesCachedReads } set: { mode = $0 ? .all : .newOnly }).toggleStyle(InkSwitchStyle())
+                Toggle("Include cached reads", isOn: Binding(get: { mode.includesCachedReads }, set: { mode = $0 ? .all : .newOnly })).toggleStyle(InkSwitchStyle())
             }
             HStack(alignment: .lastTextBaseline) {
                 Column(4) {
