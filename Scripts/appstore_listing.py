@@ -28,16 +28,25 @@ import urllib.parse
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
-INFO = {'name': 'name', 'subtitle': 'subtitle', 'privacy_url': 'privacyPolicyUrl'}
-VERSION = {'promotional_text': 'promotionalText', 'description': 'description',
-           'keywords': 'keywords', 'whats_new': 'whatsNew', 'support_url': 'supportUrl',
-           'marketing_url': 'marketingUrl'}
-LIMITS = {'name': 30, 'subtitle': 30, 'promotional_text': 170, 'keywords': 100,
-          'description': 4000, 'whats_new': 4000}
+# Each text file: the resource that holds it, its attribute there, and the limit on its length.
+FIELDS = {
+    'name': ('info', 'name', 30),
+    'subtitle': ('info', 'subtitle', 30),
+    'privacy_url': ('info', 'privacyPolicyUrl', None),
+    'promotional_text': ('version', 'promotionalText', 170),
+    'description': ('version', 'description', 4000),
+    'keywords': ('version', 'keywords', 100),
+    'whats_new': ('version', 'whatsNew', 4000),
+    'support_url': ('version', 'supportUrl', None),
+    'marketing_url': ('version', 'marketingUrl', None),
+}
+LOCALIZED = {'info': ('appInfo', 'appInfoLocalizations'), 'version': ('appStoreVersion', 'appStoreVersionLocalizations')}
 EDITABLE = {'PREPARE_FOR_SUBMISSION', 'DEVELOPER_REJECTED', 'REJECTED',
             'METADATA_REJECTED', 'INVALID_BINARY'}
 LIVE = {'READY_FOR_SALE', 'READY_FOR_DISTRIBUTION'}
 MATCHABLE_SCREENSHOTS = {'COMPLETE', 'UPLOAD_COMPLETE'}
+REFUSED = {401: 'Token was rejected (HTTP 401). Check the key ID, issuer ID, key itself, and clock. ',
+           403: 'HTTP 403: the key lacks access: editing a listing needs an App Manager or Admin key. '}
 
 
 class ConfigError(Exception):
@@ -54,42 +63,25 @@ def b64(data):
 
 def der_to_raw(signature):
     """Decode ASN.1 lengths explicitly; OpenSSL may pad either positive integer."""
-    pos = 0
-
-    def read(tag):
-        nonlocal pos
-        if pos >= len(signature) or signature[pos] != tag:
+    def read(tag, data):
+        if data[:1] != bytes([tag]):
             raise ValueError('Invalid DER signature')
-        pos += 1
-        size = signature[pos]
-        pos += 1
+        size, start = data[1], 2
         if size & 128:
-            n = size & 127
-            size = int.from_bytes(signature[pos:pos + n], 'big')
-            pos += n
-        end = pos + size
-        if end > len(signature):
+            start += size & 127
+            size = int.from_bytes(data[2:start], 'big')
+        if start + size > len(data):
             raise ValueError('Truncated DER signature')
-        result = signature[pos:end]
-        pos = end
-        return result
+        return data[start:start + size], data[start + size:]
 
-    sequence = read(48)
-    if pos != len(signature):
+    sequence, rest = read(48, signature)
+    r, sequence = read(2, sequence)
+    s, sequence = read(2, sequence)
+    if rest or sequence:
         raise ValueError('Trailing DER data')
-    signature, pos = sequence, 0
-    values = [read(2), read(2)]
-    if pos != len(signature):
-        raise ValueError('Trailing DER integers')
-    result = b''
-    for value in values:
-        if not value or value[0] & 128:
-            raise ValueError('Invalid DER integer')
-        value = value.lstrip(b'\0')
-        if len(value) > 32:
-            raise ValueError('DER integer exceeds P-256')
-        result += value.rjust(32, b'\0')
-    return result
+    if any(not value or value[0] & 128 or len(value.lstrip(b'\0')) > 32 for value in (r, s)):
+        raise ValueError('Invalid P-256 integer')
+    return b''.join(value.lstrip(b'\0').rjust(32, b'\0') for value in (r, s))
 
 
 class Token:
@@ -145,6 +137,17 @@ def http_transport(method, url, headers, data):
         return response.code, dict(response.headers), response.read()
 
 
+def retry_delay(headers, default):
+    """The seconds Retry-After asks for, which may be a number or a date."""
+    retry = next((v for k, v in headers.items() if k.lower() == 'retry-after'), None)
+    for seconds in (float, lambda date: email.utils.parsedate_to_datetime(date).timestamp() - time.time()):
+        try:
+            return max(0, seconds(retry))
+        except (ValueError, TypeError):
+            pass
+    return default
+
+
 class Client:
     def __init__(self, base, token, transport=http_transport, sleep=time.sleep):
         self.base, self.token, self.transport, self.sleep = base.rstrip('/'), token, transport, sleep
@@ -153,7 +156,7 @@ class Client:
         url = path if raw else urllib.parse.urljoin(self.base + '/', path)
         if not raw and urllib.parse.urlsplit(url)[:2] != urllib.parse.urlsplit(self.base)[:2]:
             raise APIError('Refusing API pagination to a different origin')
-        data = body if raw else (json.dumps(body).encode() if body is not None else None)
+        data = body if raw or body is None else json.dumps(body).encode()
         for attempt in range(5):
             hdr = dict(headers or {})
             if not raw:
@@ -163,42 +166,25 @@ class Client:
             except (OSError, http.client.HTTPException, ValueError) as exc:
                 # Upload URLs can contain signatures.
                 raise APIError('HTTP connection failed (' + type(exc).__name__ + ')') from exc
-            if status == 429 or 500 <= status <= 599:
-                if attempt < 4:
-                    retry = next((v for k, v in response_headers.items() if k.lower() == 'retry-after'), None)
-                    delay = 2 ** attempt
-                    if retry:
-                        try:
-                            delay = max(0, float(retry))
-                        except ValueError:
-                            try:
-                                delay = max(0, email.utils.parsedate_to_datetime(retry).timestamp() - time.time())
-                            except (ValueError, TypeError):
-                                pass
-                    self.sleep(delay)
-                    continue
-            if not 200 <= status < 300:
-                try:
-                    details = '; '.join(e.get('detail', e.get('title', 'API error'))
-                                        for e in json.loads(response_body).get('errors', []))
-                except (AttributeError, ValueError, TypeError):
-                    details = ''
-                if status == 401:
-                    raise APIError(('Token was rejected (HTTP 401). Check the key ID, issuer ID, key itself, and clock. ' +
-                                    details).rstrip())
-                if status == 403:
-                    raise APIError(('HTTP 403: the key lacks access: editing a listing needs an App Manager or Admin key. ' +
-                                    details).rstrip())
-                raise APIError('HTTP %s: %s' % (status, details or 'request failed'))
-            if raw:
-                return {}
+            if attempt == 4 or not (status == 429 or 500 <= status <= 599):
+                break
+            self.sleep(retry_delay(response_headers, 2 ** attempt))
+        if not 200 <= status < 300:
             try:
-                response = json.loads(response_body) if response_body else {}
-            except ValueError as exc:
-                raise APIError('%s %s: API returned invalid JSON' % (method, path)) from exc
-            if expect and not (isinstance(response, dict) and isinstance(response.get('data'), expect)):
-                raise APIError('%s %s: API response is missing or has invalid data' % (method, path))
-            return response
+                details = '; '.join(e.get('detail', e.get('title', 'API error')) for e in json.loads(response_body).get('errors', []))
+            except (AttributeError, ValueError, TypeError):
+                details = ''
+            raise APIError((REFUSED[status] + details).rstrip() if status in REFUSED
+                           else 'HTTP %s: %s' % (status, details or 'request failed'))
+        if raw:
+            return {}
+        try:
+            response = json.loads(response_body) if response_body else {}
+        except ValueError as exc:
+            raise APIError('%s %s: API returned invalid JSON' % (method, path)) from exc
+        if expect and not (isinstance(response, dict) and isinstance(response.get('data'), expect)):
+            raise APIError('%s %s: API response is missing or has invalid data' % (method, path))
+        return response
 
     def all(self, path):
         result, seen = [], set()
@@ -212,73 +198,93 @@ class Client:
         return result
 
 
+def create(client, kind, attributes, parent, parent_id):
+    """A new resource under its parent, whose own type is the plural of the relationship's name."""
+    return client.request('POST', '/v1/' + kind, {'data': {'type': kind, 'attributes': attributes, 'relationships': {
+        parent: {'data': {'type': parent + 's', 'id': parent_id}}}}}, expect=dict)['data']
+
+
+def update(client, kind, resource_id, attributes):
+    client.request('PATCH', '/v1/%s/%s' % (kind, resource_id), {'data': {'type': kind, 'attributes': attributes, 'id': resource_id}})
+
+
+def load_fields(folder, problems):
+    fields = {}
+    for field, (_, _, limit) in FIELDS.items():
+        path = folder / (field + '.txt')
+        if not path.exists():
+            continue
+        try:
+            fields[field] = value = path.read_text(encoding='utf-8').rstrip()
+        except (OSError, UnicodeError) as exc:
+            problems.append('%s: %s' % (path, exc))
+            continue
+        size, unit = (len(value.encode('utf-8')), 'bytes') if field == 'keywords' else (len(value), 'characters')
+        if limit and size > limit:
+            problems.append('%s: %s %s exceeds limit %s' % (path, size, unit, limit))
+    return fields
+
+
+def load_assets(folder, problems):
+    files = sorted(folder.glob('*.png')) if folder.is_dir() else []
+    if not files:
+        problems.append('%s: screenshot folder must exist and contain PNGs' % folder)
+    if len(files) > 10:
+        problems.append('%s: maximum 10 screenshots per set' % folder)
+    assets = []
+    for path in files:
+        try:
+            data = path.read_bytes()
+        except OSError as exc:
+            problems.append('%s: %s' % (path, exc))
+            continue
+        if not data.startswith(b'\x89PNG\r\n\x1a\n'):
+            problems.append('%s: invalid PNG signature' % path)
+        assets.append({'path': str(path), 'name': path.name, 'size': len(data), 'checksum': hashlib.md5(data).hexdigest()})
+    return assets
+
+
 def load_listing(directory, platform, screenshots=True, root=ROOT):
     directory = Path(directory) / platform
-    problems, locales = [], {}
     try:
         config = json.loads((directory / 'listing.json').read_text(encoding='utf-8'))
         if not isinstance(config, dict):
             raise ValueError('expected an object')
     except (OSError, ValueError) as exc:
         raise ConfigError('%s: %s' % (directory / 'listing.json', exc)) from exc
+    problems = []
+
+    def invalid(problem):
+        problems.append('listing.json: ' + problem)
+
     expected = {'ios': 'IOS', 'macos': 'MAC_OS'}[platform]
-    if not isinstance(config.get('bundleId'), str) or not config.get('bundleId'):
-        problems.append('listing.json: bundleId must be a nonempty string')
+    if not isinstance(config.get('bundleId'), str) or not config['bundleId']:
+        invalid('bundleId must be a nonempty string')
     if config.get('platform') != expected:
-        problems.append('listing.json: platform must be ' + expected)
-    if 'copyright' in config and not isinstance(config['copyright'], str):
-        problems.append('listing.json: copyright must be text')
-    for folder in sorted(directory.iterdir()):
-        if not folder.is_dir() or folder.name.startswith('.'):
-            continue
-        fields = {}
-        for field in dict(INFO, **VERSION):
-            path = folder / (field + '.txt')
-            if path.exists():
-                try:
-                    value = path.read_text(encoding='utf-8').rstrip()
-                    size, unit = (len(value.encode('utf-8')), 'bytes') if field == 'keywords' else (len(value), 'characters')
-                    if field in LIMITS and size > LIMITS[field]:
-                        problems.append('%s: %s %s exceeds limit %s' % (path, size, unit, LIMITS[field]))
-                    fields[field] = value
-                except (OSError, UnicodeError) as exc:
-                    problems.append('%s: %s' % (path, exc))
-        locales[folder.name] = {'fields': fields, 'screenshots': {}}
+        invalid('platform must be ' + expected)
+    if not isinstance(config.get('copyright', ''), str):
+        invalid('copyright must be text')
+    locales = {folder.name: {'fields': load_fields(folder, problems), 'screenshots': {}}
+               for folder in sorted(directory.iterdir()) if folder.is_dir() and not folder.name.startswith('.')}
     mappings = config.get('screenshots', []) if screenshots else []
     if not isinstance(mappings, list):
-        problems.append('listing.json: screenshots must be a list')
+        invalid('screenshots must be a list')
         mappings = []
     for item in mappings:
         if not isinstance(item, dict) or not all(isinstance(item.get(k), str) and item[k] for k in ('displayType', 'folder')):
-            problems.append('listing.json: each screenshot entry needs displayType and folder strings')
+            invalid('each screenshot entry needs displayType and folder strings')
             continue
-        locale = item.get('locale')
+        locale, display, folder = item.get('locale'), item['displayType'], root / item['folder']
         if locale is not None and locale not in locales:
-            problems.append('listing.json: screenshot locale has no folder: ' + str(locale))
-            continue
-        folder = root / item['folder']
-        if Path(item['folder']).is_absolute() or not folder.resolve().is_relative_to(root.resolve()):
-            problems.append('listing.json: screenshot folder must be relative to the repo root')
-            continue
-        files = sorted(folder.glob('*.png')) if folder.is_dir() else []
-        if not files:
-            problems.append('%s: screenshot folder must exist and contain PNGs' % folder)
-        if len(files) > 10:
-            problems.append('%s: maximum 10 screenshots per set' % folder)
-        assets = []
-        for path in files:
-            try:
-                data = path.read_bytes()
-                if not data.startswith(b'\x89PNG\r\n\x1a\n'):
-                    problems.append('%s: invalid PNG signature' % path)
-                assets.append({'path': str(path), 'name': path.name, 'size': len(data), 'checksum': hashlib.md5(data).hexdigest()})
-            except OSError as exc:
-                problems.append('%s: %s' % (path, exc))
-        for name, values in locales.items():
-            if locale is None or name == locale:
-                if item['displayType'] in values['screenshots']:
-                    problems.append('listing.json: duplicate screenshot mapping for ' + name + '/' + item['displayType'])
-                values['screenshots'][item['displayType']] = assets
+            invalid('screenshot locale has no folder: ' + str(locale))
+        elif Path(item['folder']).is_absolute() or not folder.resolve().is_relative_to(root.resolve()):
+            invalid('screenshot folder must be relative to the repo root')
+        else:
+            assets = load_assets(folder, problems)
+            for name in locales if locale is None else [locale]:
+                if display in locales[name]['screenshots']:
+                    invalid('duplicate screenshot mapping for ' + name + '/' + display)
+                locales[name]['screenshots'][display] = assets
     if problems:
         raise ConfigError('\n'.join(problems))
     return {'config': config, 'locales': locales}
@@ -289,35 +295,45 @@ def state(resource):
     return attrs.get('appVersionState') or attrs.get('state') or attrs.get('appStoreState')
 
 
+def first_in(states, resources):
+    return next((r for r in resources if state(r) in states), None)
+
+
+def number(version):
+    return version['attributes']['versionString']
+
+
 def pick_version(versions, version=None, create=False):
-    editable = [v for v in versions if state(v) in EDITABLE]
-    if len(editable) > 1:
+    """The version to compare with, whether it can be edited, and whether to create one instead."""
+    if sum(state(v) in EDITABLE for v in versions) > 1:
         raise ConfigError('More than one editable version; resolve this in App Store Connect')
-    if editable:
-        selected = editable[0]
-        if version and selected['attributes']['versionString'] != version:
+    selected = first_in(EDITABLE, versions)
+    if selected:
+        if version and number(selected) != version:
             raise ConfigError('--version does not match the editable version')
         return selected, True, False
     if create:
         if not version:
             raise ConfigError('--create-version requires --version')
-        if any(v['attributes']['versionString'] == version for v in versions):
+        if any(number(v) == version for v in versions):
             raise ConfigError('--version already exists and is not editable')
         return None, True, True
-    live = next((v for v in versions if state(v) in LIVE), None)
-    if version and (not live or live['attributes']['versionString'] != version):
+    live = first_in(LIVE, versions)
+    if version and (not live or number(live) != version):
         raise ConfigError('--version does not match a live or editable version; use --create-version')
     return live, False, False
 
 
-def read_version_locales(client, version, locales, screenshots):
-    for localized in client.all('/v1/appStoreVersions/%s/appStoreVersionLocalizations' % version['id']):
+def read_locales(client, group, resource, locales, screenshots=False):
+    """Adds the localizations of an app info or a version, and a version's screenshots, to `locales`."""
+    parent, kind = LOCALIZED[group]
+    for localized in client.all('/v1/%ss/%s/%s' % (parent, resource['id'], kind)):
         entry = locales.setdefault(localized['attributes']['locale'], {'screenshots': {}})
-        entry['version'] = localized
+        entry[group] = localized
         if screenshots:
-            for resource in client.all('/v1/appStoreVersionLocalizations/%s/appScreenshotSets' % localized['id']):
-                images = client.all('/v1/appScreenshotSets/%s/appScreenshots' % resource['id'])
-                entry['screenshots'][resource['attributes']['screenshotDisplayType']] = dict(resource, images=images)
+            for images in client.all('/v1/%s/%s/appScreenshotSets' % (kind, localized['id'])):
+                entry['screenshots'][images['attributes']['screenshotDisplayType']] = dict(
+                    images, images=client.all('/v1/appScreenshotSets/%s/appScreenshots' % images['id']))
 
 
 def read_live(client, listing, version=None, create=False, screenshots=True, pull=False):
@@ -330,30 +346,27 @@ def read_live(client, listing, version=None, create=False, screenshots=True, pul
     if pull:
         # The version being prepared when there is one: it holds the newest text, which the repo
         # should start from rather than overwrite with what's live.
-        selected = next((v for v in versions if state(v) in EDITABLE), None) or next((v for v in versions if state(v) in LIVE), None)
+        selected, editable, creating = first_in(EDITABLE, versions) or first_in(LIVE, versions), False, False
         if not selected:
             raise APIError('No editable or live version to pull for ' + config['platform'])
-        if version and selected['attributes']['versionString'] != version:
+        if version and number(selected) != version:
             raise ConfigError('--version does not match the version being pulled')
-        editable, creating = False, False
     else:
         selected, editable, creating = pick_version(versions, version, create)
         if creating:
             selected = max(versions, default=None,
                            key=lambda v: (state(v) in LIVE, v['attributes'].get('createdDate') or ''))
     infos = client.all('/v1/apps/%s/appInfos' % app)
-    info = next((i for i in infos if state(i) in EDITABLE), None)
-    info_editable = bool(info and state(info) in EDITABLE)
-    if not info:
-        info = next((i for i in infos if state(i) in LIVE), None)
-    info_locales = client.all('/v1/appInfos/%s/appInfoLocalizations' % info['id']) if info else []
-    locales = {r['attributes']['locale']: {'info': r, 'screenshots': {}} for r in info_locales}
+    editable_info = first_in(EDITABLE, infos)
+    info = editable_info or first_in(LIVE, infos)
+    locales = {}
+    if info:
+        read_locales(client, 'info', info, locales)
     if selected:
-        read_version_locales(client, selected, locales, screenshots and not pull)
+        read_locales(client, 'version', selected, locales, screenshots and not pull)
     return {'app': app, 'version': selected, 'info': info, 'editable': editable,
-            'info_editable': info_editable, 'creating': creating,
-            'first': not any(state(v) in LIVE or state(v) == 'REPLACED_WITH_NEW_VERSION' for v in versions),
-            'locales': locales}
+            'info_editable': bool(editable_info), 'creating': creating,
+            'first': not first_in(LIVE | {'REPLACED_WITH_NEW_VERSION'}, versions), 'locales': locales}
 
 
 def screenshot_plan(wanted, existing):
@@ -361,29 +374,25 @@ def screenshot_plan(wanted, existing):
     for image in existing:
         attrs = image['attributes']
         if (attrs.get('assetDeliveryState') or {}).get('state') in MATCHABLE_SCREENSHOTS:
-            available[(attrs.get('sourceFileChecksum') or '').lower()].append(image)
+            available[(attrs.get('sourceFileChecksum') or '').lower()].append(image['id'])
     order, uploads = [], []
     for asset in wanted:
-        matches = available[asset['checksum']]
-        if matches:
-            order.append({'id': matches.pop(0)['id']})
+        if available[asset['checksum']]:
+            order.append({'id': available[asset['checksum']].pop(0)})
         else:
             order.append({'upload': len(uploads)})
             uploads.append(asset)
-    kept = {item['id'] for item in order if 'id' in item}
-    deletes = [image['id'] for image in existing if image['id'] not in kept]
-    reorder = [x.get('id') for x in order] != [x['id'] for x in existing]
-    return {'uploads': uploads, 'deletes': deletes, 'order': order, 'reorder': reorder}
+    kept, current = [item.get('id') for item in order], [image['id'] for image in existing]
+    return {'uploads': uploads, 'deletes': [i for i in current if i not in kept], 'order': order, 'reorder': kept != current}
 
 
 def plan(listing, live):
     """Pure comparison; blocked changes remain visible and make apply fail."""
     changes, notes = [], []
+    version_blocked = None if live['editable'] else 'needs a new version'
     if live['creating'] and live['version']:
-        notes.append('The new version starts with a copy of the localizations and screenshots from version %s.' %
-                     live['version']['attributes']['versionString'])
-    for locale in sorted(set(live['locales']) - set(listing['locales'])):
-        notes.append(locale + ': unmanaged locale; left alone')
+        notes.append('The new version starts with a copy of the localizations and screenshots from version %s.' % number(live['version']))
+    notes += [locale + ': unmanaged locale; left alone' for locale in sorted(set(live['locales']) - set(listing['locales']))]
     for locale, current in live['locales'].items():
         configured = listing['locales'].get(locale, {}).get('screenshots', {})
         for display in current.get('screenshots', {}):
@@ -392,61 +401,45 @@ def plan(listing, live):
     for locale, desired in listing['locales'].items():
         current = live['locales'].get(locale, {})
         for field, value in desired['fields'].items():
-            group, api_field = ('info', INFO[field]) if field in INFO else ('version', VERSION[field])
+            group, attribute, _ = FIELDS[field]
             resource = current.get(group)
-            old = resource['attributes'].get(api_field) if resource else None
+            old = resource['attributes'].get(attribute) if resource else None
             if (old or '') == value and resource:
                 continue
-            reason = None
             if field == 'whats_new' and live['first']:
                 notes.append(locale + '/whats_new: first version cannot set what’s new; skipped')
                 continue
-            if group == 'info' and not live['info_editable'] and not live['creating']:
-                reason = 'needs editable app info'
-            elif group == 'version' and not live['editable'] and (field != 'promotional_text' or not resource):
-                reason = 'needs a new version'
-            changes.append({'locale': locale, 'group': group, 'field': api_field,
-                            'old': old, 'new': value, 'blocked': reason})
+            if group == 'info':
+                blocked = None if live['info_editable'] or live['creating'] else 'needs editable app info'
+            else:
+                blocked = None if field == 'promotional_text' and resource else version_blocked
+            changes.append({'locale': locale, 'group': group, 'field': attribute, 'old': old, 'new': value, 'blocked': blocked})
         for display, assets in desired['screenshots'].items():
             resource = current.get('screenshots', {}).get(display)
             comparison = screenshot_plan(assets, resource['images'] if resource else [])
             if comparison['uploads'] or comparison['deletes'] or comparison['reorder']:
                 changes.append({'locale': locale, 'group': 'screenshots', 'display': display,
-                                'plan': comparison, 'blocked': None if live['editable'] else 'needs a new version'})
+                                'plan': comparison, 'blocked': version_blocked})
     if 'copyright' in listing['config']:
         old = live['version']['attributes'].get('copyright') if live['version'] else None
         value = listing['config']['copyright']
         if old != value:
-            changes.append({'group': 'copyright', 'field': 'copyright', 'old': old, 'new': value,
-                            'blocked': None if live['editable'] else 'needs a new version'})
+            changes.append({'group': 'copyright', 'field': 'copyright', 'old': old, 'new': value, 'blocked': version_blocked})
     return changes, notes
-
-
-def body(kind, attributes, resource_id=None, parent=None):
-    data = {'type': kind, 'attributes': attributes}
-    if resource_id:
-        data['id'] = resource_id
-    if parent:
-        relationship, parent_type, parent_id = parent
-        data['relationships'] = {relationship: {'data': {'type': parent_type, 'id': parent_id}}}
-    return {'data': data}
 
 
 def upload(client, set_id, asset):
     content = Path(asset['path']).read_bytes()
     if hashlib.md5(content).hexdigest() != asset['checksum']:
         raise APIError('Screenshot changed during run: ' + asset['name'])
-    resource = client.request('POST', '/v1/appScreenshots', body('appScreenshots',
-                              {'fileName': asset['name'], 'fileSize': len(content)},
-                              parent=('appScreenshotSet', 'appScreenshotSets', set_id)), expect=dict)['data']
+    resource = create(client, 'appScreenshots', {'fileName': asset['name'], 'fileSize': len(content)}, 'appScreenshotSet', set_id)
     path = '/v1/appScreenshots/' + resource['id']
     try:
         for operation in resource['attributes']['uploadOperations']:
-            start, length = operation['offset'], operation['length']
-            client.request(operation['method'], operation['url'], content[start:start + length],
+            start = operation['offset']
+            client.request(operation['method'], operation['url'], content[start:start + operation['length']],
                            {h['name']: h['value'] for h in operation['requestHeaders']}, raw=True)
-        client.request('PATCH', path, body('appScreenshots',
-                       {'uploaded': True, 'sourceFileChecksum': asset['checksum']}, resource['id']))
+        update(client, 'appScreenshots', resource['id'], {'uploaded': True, 'sourceFileChecksum': asset['checksum']})
         for _ in range(60):
             attrs = client.request('GET', path, expect=dict)['data']['attributes']
             delivered = attrs.get('assetDeliveryState') or {}
@@ -468,57 +461,48 @@ def apply(client, listing, live, changes, version=None, screenshots=True):
     if any(change['blocked'] for change in changes):
         raise APIError('Apply blocked: some changes need a new version or editable app info; no writes made')
     if live['creating']:
-        live['version'] = client.request('POST', '/v1/appStoreVersions', body('appStoreVersions',
-            {'platform': listing['config']['platform'], 'versionString': version},
-            parent=('app', 'apps', live['app'])), expect=dict)['data']
+        live['version'] = create(client, 'appStoreVersions', {'platform': listing['config']['platform'], 'versionString': version},
+                                 'app', live['app'])
         live['creating'] = False
         live['locales'] = {locale: {'info': entry['info'], 'screenshots': {}}
                            for locale, entry in live['locales'].items() if 'info' in entry}
-        read_version_locales(client, live['version'], live['locales'], screenshots)
+        read_locales(client, 'version', live['version'], live['locales'], screenshots)
         if any(c['group'] == 'info' for c in changes) and not live['info_editable']:
             # Creating a version may produce a new editable app info; never patch the live one.
-            infos = client.all('/v1/apps/%s/appInfos' % live['app'])
-            info = next((i for i in infos if state(i) in EDITABLE), None)
+            info = first_in(EDITABLE, client.all('/v1/apps/%s/appInfos' % live['app']))
             if not info:
                 raise APIError('Version created, but no editable app info exists; rerun diff before continuing')
             live['info'], live['info_editable'] = info, True
             for entry in live['locales'].values():
                 entry.pop('info', None)
-            for localized in client.all('/v1/appInfos/%s/appInfoLocalizations' % info['id']):
-                live['locales'].setdefault(localized['attributes']['locale'], {'screenshots': {}})['info'] = localized
+            read_locales(client, 'info', info, live['locales'])
         changes, _ = plan(listing, live)
+
+    def localization(locale, group, attributes):
+        """Writes to a locale's app info or version text, making it when it's new, and returns its screenshots too."""
+        parent, kind = LOCALIZED[group]
+        entry = live['locales'].setdefault(locale, {'screenshots': {}})
+        if group not in entry:
+            entry[group] = create(client, kind, dict(attributes, locale=locale), parent, live[group]['id'])
+        elif attributes:
+            update(client, kind, entry[group]['id'], attributes)
+        return entry
+
     groups = collections.defaultdict(dict)
     for change in changes:
         if change['group'] != 'screenshots':
             groups[(change.get('locale'), change['group'])][change['field']] = change['new']
     for (locale, group), attributes in groups.items():
         if group == 'copyright':
-            resource = live['version']
-            client.request('PATCH', '/v1/appStoreVersions/' + resource['id'], body('appStoreVersions', attributes, resource['id']))
-            continue
-        entry = live['locales'].setdefault(locale, {'screenshots': {}})
-        kind, relationship, parent_kind = (('appInfoLocalizations', 'appInfo', 'appInfos') if group == 'info'
-                                           else ('appStoreVersionLocalizations', 'appStoreVersion', 'appStoreVersions'))
-        resource = entry.get(group)
-        if resource:
-            client.request('PATCH', '/v1/' + kind + '/' + resource['id'], body(kind, attributes, resource['id']))
+            update(client, 'appStoreVersions', live['version']['id'], attributes)
         else:
-            entry[group] = client.request('POST', '/v1/' + kind, body(kind, dict(attributes, locale=locale),
-                         parent=(relationship, parent_kind, live[group]['id'])), expect=dict)['data']
+            localization(locale, group, attributes)
     for change in changes:
         if change['group'] != 'screenshots':
             continue
-        entry = live['locales'].setdefault(change['locale'], {'screenshots': {}})
-        if 'version' not in entry:
-            entry['version'] = client.request('POST', '/v1/appStoreVersionLocalizations',
-                body('appStoreVersionLocalizations', {'locale': change['locale']},
-                     parent=('appStoreVersion', 'appStoreVersions', live['version']['id'])), expect=dict)['data']
-        resource = entry['screenshots'].get(change['display'])
-        if not resource:
-            resource = client.request('POST', '/v1/appScreenshotSets', body('appScreenshotSets',
-                {'screenshotDisplayType': change['display']}, parent=('appStoreVersionLocalization',
-                 'appStoreVersionLocalizations', entry['version']['id'])), expect=dict)['data']
-        comparison = change['plan']
+        entry, display, comparison = localization(change['locale'], 'version', {}), change['display'], change['plan']
+        resource = entry['screenshots'].get(display) or create(
+            client, 'appScreenshotSets', {'screenshotDisplayType': display}, 'appStoreVersionLocalization', entry['version']['id'])
         # Remove obsolete assets first: a full set cannot reserve an eleventh screenshot.
         for resource_id in comparison['deletes']:
             client.request('DELETE', '/v1/appScreenshots/' + resource_id)
@@ -547,11 +531,10 @@ def pull(listing, live, out, platform):
             raise APIError('Invalid locale returned by API')
         folder = directory / locale
         folder.mkdir(exist_ok=True)
-        for mapping, group in ((INFO, 'info'), (VERSION, 'version')):
-            for field, attribute in mapping.items():
-                value = entry.get(group, {}).get('attributes', {}).get(attribute)
-                if value is not None:
-                    (folder / (field + '.txt')).write_text(value + '\n', encoding='utf-8')
+        for field, (group, attribute, _) in FIELDS.items():
+            value = entry.get(group, {}).get('attributes', {}).get(attribute)
+            if value is not None:
+                (folder / (field + '.txt')).write_text(value + '\n', encoding='utf-8')
 
 
 def render(changes, notes):
@@ -564,12 +547,13 @@ def render(changes, notes):
             p = change['plan']
             lines.append('%s: upload %s; delete %s; reorder %s' %
                          (prefix, [a['name'] for a in p['uploads']], p['deletes'], p['reorder']))
-        elif max(len(change['old'] or ''), len(change['new'])) > 170:
-            diff = list(difflib.unified_diff((change['old'] or '').splitlines(), change['new'].splitlines(),
-                                            fromfile='live', tofile='repo', lineterm=''))
-            lines.extend([prefix] + diff[:35] + (['… diff truncated'] if len(diff) > 35 else []))
+            continue
+        old, new = change['old'], change['new']
+        if max(len(old or ''), len(new)) > 170:
+            diff = list(difflib.unified_diff((old or '').splitlines(), new.splitlines(), fromfile='live', tofile='repo', lineterm=''))
+            lines += [prefix, *diff[:35], *(['… diff truncated'] if len(diff) > 35 else [])]
         else:
-            lines.append('%s: %r -> %r' % (prefix, change['old'], change['new']))
+            lines.append('%s: %r -> %r' % (prefix, old, new))
     return '\n'.join(lines or ['No changes.'])
 
 
@@ -610,12 +594,9 @@ def main(argv=None):
             if args.mode == 'apply':
                 applied = apply(client, listing, live, changes, args.version, screenshots)
                 result = prefix + render(applied, notes) + '\nApplied %s change(s).' % len(applied)
-    except ConfigError as exc:
+    except (ConfigError, APIError, OSError, ValueError) as exc:
         result += '\nError: ' + str(exc)
-        code = 2
-    except (APIError, OSError, ValueError) as exc:
-        result += '\nError: ' + str(exc)
-        code = 1
+        code = 2 if isinstance(exc, ConfigError) else 1
     try:
         print(result)
     finally:
