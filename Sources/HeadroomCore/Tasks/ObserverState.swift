@@ -226,28 +226,48 @@ struct SpawnRec: Codable, Sendable {
     var resultAt: Double?
 }
 
-/// When work happened between two writes. Activity is written at most every 30 s of wall time,
-/// with the latest time only, so a catch-up scan (launch, after sleep) would see hours of work as
-/// one moment and the fold would count no working time. The trail keeps the transcript's own
-/// times instead: the end of each stretch before a gap, the start of the next, and one time every
-/// `step` within a stretch. Written as plain activity before the latest time.
-enum ActivityTrail {
-    static let step: Double = 240
-    static let cap = 2000
+/// What sessions and attempts share: when they worked, and the limit they hit.
+protocol Tracked {
+    var lastAt: Double { get set }
+    var trail: [Double]? { get set }
+    var trailFrom: Double? { get set }
+    var limitAt: Double? { get set }
+    var limitNote: String? { get set }
+}
 
-    static func note(_ trail: inout [Double]?, _ anchor: inout Double?, from last: Double, to at: Double) {
-        guard last > 0, at > last else { return }
+extension SessionRec: Tracked {}
+extension AttemptRec: Tracked {}
+
+extension Tracked {
+    static var trailStep: Double { 240 }
+    static var trailCap: Int { 2000 }
+
+    /// Work seen at `at`, kept on the trail: when work happened between two writes. Activity is
+    /// written at most every 30 s of wall time, with the latest time only, so a catch-up scan
+    /// (launch, after sleep) would see hours of work as one moment and the fold would count no
+    /// working time. The trail keeps the transcript's own times instead: the end of each stretch
+    /// before a gap, the start of the next, and one time every `trailStep` within a stretch.
+    /// Written as plain activity before the latest time.
+    mutating func worked(at: Double) {
+        defer { lastAt = max(lastAt, at) }
+        guard lastAt > 0, at > lastAt else { return }
         var t = trail ?? []
-        let base = anchor ?? last
-        if at - last > step {
-            // A gap: the stretch before it ended at `last`, a new one starts at `at`.
-            if t.last != last { t.append(last) }
+        let base = trailFrom ?? lastAt
+        if at - lastAt > Self.trailStep {
+            // A gap: the stretch before it ended at `lastAt`, a new one starts at `at`.
+            if t.last != lastAt { t.append(lastAt) }
             t.append(at)
-        } else if at - (t.last ?? base) >= step {
+        } else if at - (t.last ?? base) >= Self.trailStep {
             t.append(at)
         }
-        if anchor == nil { anchor = base }
-        if t.count > cap { t.removeFirst(t.count - cap) }
+        trailFrom = base
+        if t.count > Self.trailCap { t.removeFirst(t.count - Self.trailCap) }
         trail = t
+    }
+
+    /// The harness's limit message at `at`. Retries against the same limit add nothing; a limit
+    /// after more work is a new one.
+    mutating func limited(at: Double, note: String) {
+        if at > 0, limitAt.map({ lastAt > $0 }) ?? true { (limitAt, limitNote) = (at, note) }
     }
 }

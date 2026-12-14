@@ -292,46 +292,38 @@ public actor TaskObserver {
             state.files[path] = file
             return
         }
-        let fd = open(path, O_RDONLY)
-        guard fd >= 0 else { return }
-        defer { close(fd) }
         let length = Int(st.size)
-        guard let map = mmap(nil, length, PROT_READ, MAP_PRIVATE, fd, 0), map != MAP_FAILED else { return }
-        defer { munmap(map, length) }
-        let base = UnsafePointer<UInt8>(map.assumingMemoryBound(to: UInt8.self))
-        var end = length
-        while end > Int(file.offset) && base[end - 1] != 0x0A { end -= 1 }
-        var pos = start
-        readingMtime = st.mtime
-        // The last tool-result line with nothing after it: only its time can still matter.
-        var quiet: (start: Int, count: Int)?
-        while pos < end {
-            var lineEnd = end
-            if let nl = memchr(base + pos, 0x0A, end - pos) { lineEnd = UnsafePointer<UInt8>(nl.assumingMemoryBound(to: UInt8.self)) - base }
-            if lineEnd > pos {
-                if pos < file.offset {
-                    if role == .session { claudeRunMetadata(base + pos, lineEnd - pos, session: file.session) }
-                    else if codexLine(base + pos, lineEnd - pos, file: &file, metadataOnly: true) {
-                        pos = Int(file.offset)
-                        continue
-                    }
+        guard let end = try? LogFileReader.withMapped(path, length: length, { base in
+            let end = LogFileReader.lastLineEnd(base, from: Int(file.offset), to: length)
+            var pos = start
+            readingMtime = st.mtime
+            // The last tool-result line with nothing after it: only its time can still matter.
+            var quiet: (start: Int, count: Int)?
+            while pos < end {
+                let lineEnd = base.find(0x0A, from: pos, to: end) ?? end
+                let line = base + pos, count = lineEnd - pos
+                var next = lineEnd + 1
+                if count == 0 {
+                } else if pos < file.offset {
+                    if role == .session { claudeRunMetadata(line, count, session: file.session) }
+                    // A rollout's `session_meta` is all the run metadata it has: on to the new lines.
+                    else if codexLine(line, count, file: &file, metadataOnly: true) { next = Int(file.offset) }
                 } else if role == .codex {
-                    codexLine(base + pos, lineEnd - pos, file: &file)
+                    codexLine(line, count, file: &file)
                 } else {
-                    switch claudeLine(base + pos, lineEnd - pos, file: &file) {
-                    case .activity: quiet = (pos, lineEnd - pos)
+                    switch claudeLine(line, count, file: &file) {
+                    case .activity: quiet = (pos, count)
                     case .read: quiet = nil
                     case .skipped: break
                     }
                 }
+                pos = next
             }
-            pos = lineEnd + 1
-        }
-        if let q = quiet, let at = ClaudeTranscript.lineTime(base + q.start, q.count) {
-            var line = ClaudeTranscript.activityOnly
-            line.at = at
-            claudeApply(line, file: &file)
-        }
+            if let q = quiet, let at = ClaudeTranscript.lineTime(base + q.start, q.count) {
+                claudeApply(.init(at: at, activityOnly: true), file: &file)
+            }
+            return end
+        }) else { return }
         if backfill, let sid = file.session { touchSession(sid) }
         report.filesRead += 1
         report.bytes += Int64(end - start)
@@ -392,7 +384,7 @@ public actor TaskObserver {
         }
         // Activity and tokens, each message's usage once.
         var tokens = line.tokens
-        if let key = line.messageKey.map({ Fingerprint.hash(Array($0.utf8)[...]) }) {
+        if let key = line.messageKey.map({ Bytes.hash($0.utf8) }) {
             if file.recentKeys.contains(key) { tokens = 0 } else {
                 file.recentKeys.append(key)
                 if file.recentKeys.count > 8 { file.recentKeys.removeFirst(file.recentKeys.count - 8) }
@@ -402,14 +394,13 @@ public actor TaskObserver {
             if var a = state.attempts[agent] {
                 if works {
                     if a.out.run == nil { a.startedAt = min(a.startedAt, at) }
-                    ActivityTrail.note(&a.trail, &a.trailFrom, from: a.lastAt, to: at)
-                    a.lastAt = max(a.lastAt, at)
+                    a.worked(at: at)
                 }
                 a.tokens += tokens
-                if line.model != nil, a.model == nil { a.model = line.model }
+                a.model = a.model ?? line.model
                 // A subagent's turn ends once, with its answer; a workflow agent hands its result back.
                 if line.endTurn || line.returnsOutput, at > 0, at > (a.endedAt ?? 0) { a.endedAt = at; a.outcome = .ok }
-                if let note = line.limit, at > 0, a.limitAt.map({ a.lastAt > $0 }) ?? true { a.limitAt = at; a.limitNote = note }
+                if let note = line.limit { a.limited(at: at, note: note) }
                 state.attempts[agent] = a
                 touch(agent)
                 if works { foregroundWork(agent, at: at) }
@@ -418,8 +409,7 @@ public actor TaskObserver {
             // After its turn ended, only a reply of its own counts as activity.
             if works, line.assistant || s.stoppedAt == nil {
                 s.startedAt = s.lastAt == 0 ? at : min(s.startedAt, at)
-                ActivityTrail.note(&s.trail, &s.trailFrom, from: s.lastAt, to: at)
-                s.lastAt = max(s.lastAt, at)
+                s.worked(at: at)
             }
             if s.project == nil, let cwd = line.cwd { s.project = Bytes.lastPathComponent(cwd) }
             if s.cwd == nil, let cwd = line.cwd, !cwd.isEmpty { s.cwd = cwd }
@@ -431,8 +421,7 @@ public actor TaskObserver {
                 if s.stoppedAt != nil, line.messageKey != s.stopKey, works { s.stoppedAt = nil; s.stopKey = nil; s.interrupted = nil }
                 if line.endTurn, at > 0 { s.stoppedAt = at; s.stopKey = line.messageKey }
             }
-            // Retries against the same limit add nothing; a limit after more work is a new one.
-            if let note = line.limit, at > 0, s.limitAt.map({ s.lastAt > $0 }) ?? true { s.limitAt = at; s.limitNote = note }
+            if let note = line.limit { s.limited(at: at, note: note) }
             state.sessions[sid] = s
             touchSession(sid)
         }
@@ -443,13 +432,7 @@ public actor TaskObserver {
         }
         for c in line.calls { harnessCall(c, owner: owner, session: sid, at: at) }
         if line.interrupted, at > 0 { interrupted(owner, session: sid, at: at) }
-        if let notice = line.notice, let sp = state.spawns[notice.toolUseID] {
-            let outcome: TaskAttemptOutcome = notice.status == "completed" ? .ok : .error
-            if let key = sp.attempt { end(key, at: at, outcome) } else {
-                state.spawns[notice.toolUseID]?.endedAt = at
-                state.spawns[notice.toolUseID]?.outcome = outcome
-            }
-        }
+        if let notice = line.notice { end(spawn: notice.toolUseID, at: at, notice.status == "completed" ? .ok : .error) }
         if let d = line.delegateNotice, let key = state.delegateTasks[d.taskID] {
             if let status = d.status { end(key, at: at, status == "completed" ? .ok : .error) } else {
                 state.attempts[key]?.waitAt = at
@@ -480,15 +463,13 @@ public actor TaskObserver {
         guard let sp = state.spawns[r.toolUseID] else { return }
         if sp.resultAt == nil { state.spawns[r.toolUseID]?.resultAt = at }
         let failure: TaskAttemptOutcome = interrupted ? .interrupted : .error
+        // Delegate and status results are JSON.
+        let json = r.text.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
         switch sp.tool {
         case .agent:
             guard let id = meta?.agentID, let key = TaskRunID.sanitize(id).map({ "agent:" + $0 }) else {
                 // No agent id: it failed or was cut short, maybe after its meta file linked it.
-                guard r.isError else { break }
-                if let key = sp.attempt { end(key, at: at, failure) } else {
-                    state.spawns[r.toolUseID]?.endedAt = at
-                    state.spawns[r.toolUseID]?.outcome = failure
-                }
+                if r.isError { end(spawn: r.toolUseID, at: at, failure) }
                 break
             }
             if state.attempts[key] == nil {
@@ -513,20 +494,33 @@ public actor TaskObserver {
             touch(key)
         case .delegate:
             guard let key = sp.attempt else { return }
-            let json = r.text.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
             if let task = json?["taskId"] as? String { state.delegateTasks[task] = key }
             // A waited call returns the outcome itself; no later message to the parent follows it.
-            let status = json?["status"] as? String
-            if r.isError || ["failed", "interrupted", "cancelled", "canceled"].contains(status ?? "") { end(key, at: at, .error) }
-            else if status == "completed" { end(key, at: at, .ok) }
+            if let outcome = r.isError ? .error : Self.outcome(status: json?["status"] as? String) { end(key, at: at, outcome) }
             touch(key)
         case .taskStatus:
-            guard let task = sp.statusTaskID, let key = state.delegateTasks[task],
-                  let json = r.text.flatMap({ try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }),
-                  let status = json["status"] as? String else { return }
-            if status == "completed" { end(key, at: at, .ok) } else if ["failed", "interrupted", "cancelled", "canceled"].contains(status) { end(key, at: at, .error) }
+            guard let task = sp.statusTaskID, let key = state.delegateTasks[task], let status = json?["status"] as? String else { return }
+            if let outcome = Self.outcome(status: status) { end(key, at: at, outcome) }
         }
         changed = true
+    }
+
+    /// How a T3 Code task ended, from its status; nil while it runs.
+    private static func outcome(status: String?) -> TaskAttemptOutcome? {
+        switch status {
+        case "completed": .ok
+        case "failed", "interrupted", "cancelled", "canceled": .error
+        default: nil
+        }
+    }
+
+    /// Ends the attempt a spawning call made, or holds the end until that attempt is known.
+    private func end(spawn id: String, at: Double, _ outcome: TaskAttemptOutcome) {
+        guard let sp = state.spawns[id] else { return }
+        if let key = sp.attempt { end(key, at: at, outcome) } else {
+            state.spawns[id]?.endedAt = at
+            state.spawns[id]?.outcome = outcome
+        }
     }
 
     // MARK: Questions, plans, interrupts
@@ -593,10 +587,7 @@ public actor TaskObserver {
             return
         }
         for (id, sp) in state.spawns where sp.tool == .agent && sp.spawner == owner && sp.resultAt == nil && sp.endedAt == nil && sp.at <= at {
-            if let key = sp.attempt { end(key, at: at, .interrupted) } else {
-                state.spawns[id]?.endedAt = at
-                state.spawns[id]?.outcome = .interrupted
-            }
+            end(spawn: id, at: at, .interrupted)
         }
         if var s = state.sessions[sid], s.stoppedAt == nil {
             s.stoppedAt = at
@@ -677,8 +668,7 @@ public actor TaskObserver {
         guard at > 0, let a = state.attempts[key], a.kind == .agent, a.endedAt == nil, let tu = a.toolUseID, let sp = state.spawns[tu],
               sp.tool == .agent, sp.resultAt == nil, sp.spawner == "session:" + a.session,
               var s = state.sessions[a.session], s.stoppedAt == nil, at > s.lastAt else { return }
-        ActivityTrail.note(&s.trail, &s.trailFrom, from: s.lastAt, to: at)
-        s.lastAt = at
+        s.worked(at: at)
         state.sessions[a.session] = s
         touchSession(a.session)
     }
@@ -729,10 +719,7 @@ public actor TaskObserver {
         default: works = true
         }
         // Bookkeeping lines after a turn's end don't reopen it.
-        if at > 0, works, s.stoppedAt == nil || { if case .started = event { true } else { false } }() {
-            ActivityTrail.note(&s.trail, &s.trailFrom, from: s.lastAt, to: at)
-            s.lastAt = max(s.lastAt, at)
-        }
+        if at > 0, works, s.stoppedAt == nil || { if case .started = event { true } else { false } }() { s.worked(at: at) }
         /// The person's next message answers an async question.
         func answerAsync() {
             if let q = s.question, q.answeredAt == nil, state.pendingCalls[q.id]?.kind == .asyncQuestion, at > q.at {
@@ -740,9 +727,7 @@ public actor TaskObserver {
                 state.pendingCalls[q.id] = nil
             }
         }
-        func limited() {
-            if at > 0, s.limitAt.map({ s.lastAt > $0 }) ?? true { s.limitAt = at; s.limitNote = "Usage limit reached" }
-        }
+        func limited() { s.limited(at: at, note: "Usage limit reached") }
         switch event {
         case .meta, .activity: break
         case .model(let m): s.model = m
@@ -992,6 +977,21 @@ public actor TaskObserver {
         let wall = now().timeIntervalSince1970
         var events: [TaskEvent] = []
         func event(_ at: Double, _ run: String, _ op: TaskEvent.Op) { events.append(TaskEvent(at: Date(timeIntervalSince1970: at), run: run, source: .harness, op: op)) }
+        /// Writes the trail up to `last`, then the latest activity (at `stamp`) if anything moved
+        /// and it is `urgent` or due, or `always`; activity that waits is `pending` under `id`.
+        func activity(_ trail: [Double]?, _ out: inout Emitted, _ id: String, attempt: String, run: String, last: Double, tokens: Int64,
+                      urgent: Bool, always: Double? = nil) {
+            for t in trail ?? [] where t > (out.activityAt ?? -1) && t < last { event(t, run, .activity(attempt: attempt, at: nil, tokens: nil)) }
+            let moved = last > (out.activityAt ?? -1) || tokens != (out.tokens ?? 0)
+            if moved || always != nil, urgent || always != nil || wall - (out.wall ?? 0) >= Self.activityInterval {
+                let stamp = max(last, always ?? 0)
+                event(stamp, run, .activity(attempt: attempt, at: nil, tokens: tokens > 0 ? tokens : nil))
+                (out.activityAt, out.tokens, out.wall) = (stamp, tokens, wall)
+                pending.remove(id)
+            } else if moved {
+                pending.insert(id)
+            }
+        }
 
         for key in touchedAttempts.sorted() {
             guard var a = state.attempts[key], a.lastAt > 0, let run = run(of: key), TaskRunID.sanitize(run) == run else { continue }
@@ -1030,20 +1030,9 @@ public actor TaskObserver {
                 if a.question != nil { a.question = nil } else if let cid = child?.id { state.sessions[cid]?.question = nil }
             }
             let ending = fx.end != nil && (a.out.endedAt != fx.end || a.out.outcome != fx.outcome)
-            for t in a.trail ?? [] where t > (a.out.activityAt ?? -1) && t < fx.last { event(t, run, .activity(attempt: key, at: nil, tokens: nil)) }
-            a.trail = nil; a.trailFrom = nil
-            let moved = fx.last > (a.out.activityAt ?? -1) || fx.tokens != (a.out.tokens ?? 0)
             // An answer is written at once: it clears the wait.
-            if moved || answeredAt != nil, ending || answeredAt != nil || wall - (a.out.wall ?? 0) >= Self.activityInterval {
-                let last = max(fx.last, answeredAt ?? 0)
-                event(last, run, .activity(attempt: key, at: nil, tokens: fx.tokens > 0 ? fx.tokens : nil))
-                a.out.activityAt = last
-                a.out.tokens = fx.tokens
-                a.out.wall = wall
-                pending.remove(key)
-            } else if moved {
-                pending.insert(key)
-            }
+            activity(a.trail, &a.out, key, attempt: key, run: run, last: fx.last, tokens: fx.tokens, urgent: ending, always: answeredAt)
+            (a.trail, a.trailFrom) = (nil, nil)
             if fx.end == nil, let w = a.waitAt, w > (a.out.waitAt ?? 0) {
                 event(w, run, .wait(task: nil, attempt: key, reason: .input, note: nil))
                 a.out.waitAt = w
@@ -1112,19 +1101,9 @@ public actor TaskObserver {
                     s.out.plan = planKey
                 }
             }
-            for t in s.trail ?? [] where t > (s.out.activityAt ?? -1) && t < s.lastAt { event(t, sid, .activity(attempt: key, at: nil, tokens: nil)) }
-            s.trail = nil; s.trailFrom = nil
-            let moved = s.lastAt > (s.out.activityAt ?? -1) || s.tokens != (s.out.tokens ?? 0)
             let stopped = s.stoppedAt != nil
-            if moved, stopped != s.outStopped || wall - (s.out.wall ?? 0) >= Self.activityInterval {
-                event(s.lastAt, sid, .activity(attempt: key, at: nil, tokens: s.tokens > 0 ? s.tokens : nil))
-                s.out.activityAt = s.lastAt
-                s.out.tokens = s.tokens
-                s.out.wall = wall
-                pending.remove(sid)
-            } else if moved {
-                pending.insert(sid)
-            }
+            activity(s.trail, &s.out, sid, attempt: key, run: sid, last: s.lastAt, tokens: s.tokens, urgent: stopped != s.outStopped)
+            (s.trail, s.trailFrom) = (nil, nil)
             if let q = s.question {
                 if let t = q.answeredAt {
                     // Answered: the run works again. Any written question is past, whichever it was.

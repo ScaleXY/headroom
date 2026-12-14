@@ -65,21 +65,13 @@ public struct UsageTotals: Sendable, Hashable {
     public var dollars: Double { Double(cost.total) / 1_000_000 }
 
     public static func + (a: UsageTotals, b: UsageTotals) -> UsageTotals {
-        var r = a
-        r.tokens += b.tokens
-        r.cost = r.cost + b.cost
-        r.unpricedTokens += b.unpricedTokens
-        r.events += b.events
-        return r
+        UsageTotals(tokens: a.tokens + b.tokens, cost: a.cost + b.cost, unpricedTokens: a.unpricedTokens + b.unpricedTokens,
+                    events: a.events + b.events)
     }
 
     public static func - (a: UsageTotals, b: UsageTotals) -> UsageTotals {
-        var r = a
-        r.tokens -= b.tokens
-        r.cost = r.cost - b.cost
-        r.unpricedTokens -= b.unpricedTokens
-        r.events -= b.events
-        return r
+        UsageTotals(tokens: a.tokens - b.tokens, cost: a.cost - b.cost, unpricedTokens: a.unpricedTokens - b.unpricedTokens,
+                    events: a.events - b.events)
     }
 }
 
@@ -97,32 +89,30 @@ public struct UsageBuckets: Sendable {
         Int32(clamping: Int((date.timeIntervalSince1970 / Double(slotSeconds)).rounded(.down)))
     }
 
-    public var isEmpty: Bool { slots.isEmpty }
+    private static func name(_ id: UInt16, in names: [String]) -> String? { Int(id) < names.count ? names[Int(id)] : nil }
 
     /// Every non-empty slot with its model and project names (bench, export, tests).
     public var allSlots: [(key: SlotKey, model: String, project: String, totals: UsageTotals)] {
-        slots.map { k, v in
-            (k, Int(k.model) < models.count ? models[Int(k.model)] : "unknown",
-             Int(k.project) < projects.count ? projects[Int(k.project)] : "—", v)
-        }
+        slots.map { k, v in (k, Self.name(k.model, in: models) ?? "unknown", Self.name(k.project, in: projects) ?? "—", v) }
+    }
+
+    /// The slots of a provider (nil: every one) in [from, to), rounded to quarter-hour slots.
+    private func slots(_ provider: Provider?, from: Int32, to: Int32) -> some Sequence<(key: SlotKey, value: UsageTotals)> {
+        slots.lazy.filter { $0.key.slot >= from && $0.key.slot < to && (provider == nil || $0.key.provider == provider) }
+    }
+
+    private func slots(_ provider: Provider?, from: Date, to: Date) -> some Sequence<(key: SlotKey, value: UsageTotals)> {
+        slots(provider, from: Self.slot(for: from), to: Self.slot(for: to))
     }
 
     /// Usage in [from, to), rounded to quarter-hour slots.
     public func totals(_ provider: Provider? = nil, from: Date, to: Date) -> UsageTotals {
-        let a = Self.slot(for: from), b = Self.slot(for: to)
-        var t = UsageTotals()
-        for (k, v) in slots where k.slot >= a && k.slot < b && (provider == nil || k.provider == provider) {
-            t = t + v
-        }
-        return t
+        slots(provider, from: from, to: to).reduce(UsageTotals()) { $0 + $1.value }
     }
 
     /// Models with any usage in [from, to), on quarter-hour slots.
     public func models(_ provider: Provider, from: Date, to: Date) -> Set<String> {
-        let a = Self.slot(for: from), b = Self.slot(for: to)
-        var seen = Set<UInt16>()
-        for (k, v) in slots where k.slot >= a && k.slot < b && k.provider == provider && v.tokens.total > 0 { seen.insert(k.model) }
-        return Set(seen.compactMap { Int($0) < models.count ? models[Int($0)] : nil })
+        Set(slots(provider, from: from, to: to).filter { $0.value.tokens.total > 0 }.compactMap { Self.name($0.key.model, in: models) })
     }
 
     /// Usage per bin for consecutive `edges` (n edges → n−1 bins).
@@ -130,8 +120,7 @@ public struct UsageBuckets: Sendable {
         guard edges.count >= 2 else { return [] }
         let bounds = edges.map(Self.slot(for:))
         var out = [UsageTotals](repeating: UsageTotals(), count: edges.count - 1)
-        let lo = bounds.first!, hi = bounds.last!
-        for (k, v) in slots where k.slot >= lo && k.slot < hi && (provider == nil || k.provider == provider) {
+        for (k, v) in slots(provider, from: bounds.first!, to: bounds.last!) {
             // Binary search the bin.
             var l = 0, r = bounds.count - 1
             while r - l > 1 {
@@ -147,19 +136,14 @@ public struct UsageBuckets: Sendable {
 
     /// Usage grouped by model or project, most expensive first (then most tokens).
     public func breakdown(_ provider: Provider? = nil, by dimension: Dimension, from: Date, to: Date) -> [(name: String, totals: UsageTotals)] {
-        let a = Self.slot(for: from), b = Self.slot(for: to)
         var acc: [UInt16: UsageTotals] = [:]
-        for (k, v) in slots where k.slot >= a && k.slot < b && (provider == nil || k.provider == provider) {
+        for (k, v) in slots(provider, from: from, to: to) {
             let id = dimension == .model ? k.model : k.project
             acc[id, default: UsageTotals()] = acc[id, default: UsageTotals()] + v
         }
         let names = dimension == .model ? models : projects
-        return acc.map { (name: Int($0.key) < names.count ? names[Int($0.key)] : "unknown", totals: $0.value) }
-            .sorted {
-                if $0.totals.micros != $1.totals.micros { return $0.totals.micros > $1.totals.micros }
-                if $0.totals.tokens.total != $1.totals.tokens.total { return $0.totals.tokens.total > $1.totals.tokens.total }
-                return $0.name < $1.name
-            }
+        return acc.map { (name: Self.name($0.key, in: names) ?? "unknown", totals: $0.value) }
+            .sorted { ($1.totals.micros, $1.totals.tokens.total, $0.name) < ($0.totals.micros, $0.totals.tokens.total, $1.name) }
     }
 
     /// Models with unpriced tokens in the range, with their token counts.
@@ -172,11 +156,8 @@ public struct UsageBuckets: Sendable {
 
     /// The newest slot with usage for a provider, as a date.
     public func lastActivity(_ provider: Provider? = nil) -> Date? {
-        var best: Int32?
-        for k in slots.keys where provider == nil || k.provider == provider {
-            if best == nil || k.slot > best! { best = k.slot }
-        }
-        return best.map { Date(timeIntervalSince1970: TimeInterval(Int($0) * Self.slotSeconds)) }
+        slots.keys.lazy.filter { provider == nil || $0.provider == provider }.map(\.slot).max()
+            .map { Date(timeIntervalSince1970: TimeInterval(Int($0) * Self.slotSeconds)) }
     }
 
     // MARK: Bin layouts (PLAN §7: 24 hourly, 7 days in 4-hour bins, 30 daily)
@@ -229,12 +210,7 @@ struct Contribution: Sendable, Hashable {
     var priced: Bool
 
     var totals: UsageTotals {
-        var t = UsageTotals()
-        t.tokens = tokens
-        t.cost = cost
-        t.unpricedTokens = priced ? 0 : tokens.total
-        t.events = 1
-        return t
+        UsageTotals(tokens: tokens, cost: cost, unpricedTokens: priced ? 0 : tokens.total, events: 1)
     }
 }
 
@@ -250,58 +226,23 @@ struct UsageLedger: Sendable {
     init() {}
 
     init(table: ContributionTable, models: [String], projects: [String], files: [String]) {
+        func index<ID: FixedWidthInteger>(_ names: [String]) -> [String: ID] {
+            Dictionary(names.enumerated().map { ($1, ID($0)) }, uniquingKeysWith: { $1 })
+        }
         buckets.models = models
         buckets.projects = projects
         self.files = files
-        for (i, m) in models.enumerated() { modelIndex[m] = UInt16(i) }
-        for (i, p) in projects.enumerated() { projectIndex[p] = UInt16(i) }
-        for (i, f) in files.enumerated() { fileIndex[f] = UInt32(i) }
-        self.entries = table
+        (modelIndex, projectIndex, fileIndex) = (index(models), index(projects), index(files))
+        entries = table
         table.forEachPacked { apply($0.contribution, sign: 1) }
     }
 
-    init(entries: [Contribution], models: [String], projects: [String], files: [String]) {
-        buckets.models = models
-        buckets.projects = projects
-        self.files = files
-        for (i, m) in models.enumerated() { modelIndex[m] = UInt16(i) }
-        for (i, p) in projects.enumerated() { projectIndex[p] = UInt16(i) }
-        for (i, f) in files.enumerated() { fileIndex[f] = UInt32(i) }
-        self.entries = ContributionTable(entries)
-        for c in self.entries.values { apply(c, sign: 1) }
-    }
-
-    static func hash(_ key: String) -> UInt64 {
-        var h: UInt64 = 0xCBF2_9CE4_8422_2325
-        for b in key.utf8 {
-            h ^= UInt64(b)
-            h = h &* 0x0000_0100_0000_01B3
-        }
-        return h
-    }
-
-    mutating func model(_ name: String) -> UInt16 {
-        if let i = modelIndex[name] { return i }
-        let i = UInt16(clamping: buckets.models.count)
-        buckets.models.append(name)
-        modelIndex[name] = i
-        return i
-    }
-
-    mutating func project(_ name: String?) -> UInt16 {
-        let name = name ?? "—"
-        if let i = projectIndex[name] { return i }
-        let i = UInt16(clamping: buckets.projects.count)
-        buckets.projects.append(name)
-        projectIndex[name] = i
-        return i
-    }
-
-    mutating func file(_ path: String) -> UInt32 {
-        if let i = fileIndex[path] { return i }
-        let i = UInt32(files.count)
-        files.append(path)
-        fileIndex[path] = i
+    /// The index of `name` in `names`, appended on first use.
+    private static func intern<ID: FixedWidthInteger>(_ name: String, _ names: inout [String], _ index: inout [String: ID]) -> ID {
+        if let i = index[name] { return i }
+        let i = ID(clamping: names.count)
+        names.append(name)
+        index[name] = i
         return i
     }
 
@@ -309,11 +250,7 @@ struct UsageLedger: Sendable {
         let key = SlotKey(provider: c.provider, slot: c.slot, model: c.model, project: c.project)
         let current = buckets.slots[key] ?? UsageTotals()
         let next = sign > 0 ? current + c.totals : current - c.totals
-        if next.events <= 0 {
-            buckets.slots[key] = nil
-        } else {
-            buckets.slots[key] = next
-        }
+        buckets.slots[key] = next.events <= 0 ? nil : next
     }
 
     /// Adds an event. A repeated key keeps the last line within a file; across files the later
@@ -322,10 +259,9 @@ struct UsageLedger: Sendable {
     @discardableResult
     mutating func add(_ event: UsageEvent, file path: String, price: EventPrice) -> Bool {
         guard LedgerCodec.providerByte(event.provider) != nil else { return false }
-        let fileID = file(path)
-        let key = event.dedupeKey ?? "@\(path):\(event.timestamp.timeIntervalSince1970)"
-        let h = Self.hash(key)
+        let fileID = Self.intern(path, &files, &fileIndex)
         let ts = event.timestamp.timeIntervalSince1970
+        let h = Bytes.hash((event.dedupeKey ?? "@\(path):\(ts)").utf8)
         if let old = entries[h] {
             if old.file != fileID {
                 let oldPath = Int(old.file) < files.count ? files[Int(old.file)] : ""
@@ -335,7 +271,8 @@ struct UsageLedger: Sendable {
         }
         let c = Contribution(
             keyHash: h, provider: event.provider, slot: UsageBuckets.slot(for: event.timestamp),
-            model: model(event.model), project: project(event.project), file: fileID,
+            model: Self.intern(event.model, &buckets.models, &modelIndex),
+            project: Self.intern(event.project ?? "—", &buckets.projects, &projectIndex), file: fileID,
             timestamp: ts, tokens: event.tokens, speed: event.speed, cost: price.cost, priced: price.priced)
         entries[h] = c
         apply(c, sign: 1)
@@ -344,8 +281,7 @@ struct UsageLedger: Sendable {
 
     mutating func retract(keys: [String]) {
         for k in keys {
-            let h = Self.hash(k)
-            if let old = entries.removeValue(forKey: h) { apply(old, sign: -1) }
+            if let old = entries.removeValue(forKey: Bytes.hash(k.utf8)) { apply(old, sign: -1) }
         }
     }
 
@@ -357,9 +293,7 @@ struct UsageLedger: Sendable {
 
     /// Recomputes every event's cost, e.g. after `pricing.override.json` changes.
     mutating func reprice(_ pricer: EventPricer) {
-        buckets.slots = [:]
         let models = buckets.models
-        var repriced: [Contribution] = []
         entries.update { c in
             let event = UsageEvent(
                 provider: c.provider, timestamp: Date(timeIntervalSince1970: c.timestamp),
@@ -368,8 +302,9 @@ struct UsageLedger: Sendable {
             let p = pricer(event)
             c.cost = p.cost
             c.priced = p.priced
-            repriced.append(c)
         }
-        for c in repriced { apply(c, sign: 1) }
+        buckets.slots = [:]
+        let repriced = entries
+        repriced.forEachPacked { apply($0.contribution, sign: 1) }
     }
 }

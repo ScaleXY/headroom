@@ -7,6 +7,25 @@ struct ByteSpan: Equatable {
     var count: Int { end - start }
 }
 
+extension UnsafePointer<UInt8> {
+    /// Offset of the first `needle` within bytes `from..<to`.
+    @inline(__always) func find(_ needle: StaticString, from: Int = 0, to: Int) -> Int? {
+        guard to > from, let hit = memmem(self + from, to - from, needle.utf8Start, needle.utf8CodeUnitCount) else { return nil }
+        return UnsafeRawPointer(hit) - UnsafeRawPointer(self)
+    }
+
+    /// Offset of the first `byte` within bytes `from..<to`.
+    @inline(__always) func find(_ byte: UInt8, from: Int = 0, to: Int) -> Int? {
+        guard to > from, let hit = memchr(self + from, Int32(byte), to - from) else { return nil }
+        return UnsafeRawPointer(hit) - UnsafeRawPointer(self)
+    }
+
+    /// Bytes `from..<to` as text.
+    func text(_ from: Int, _ to: Int) -> String {
+        String(decoding: UnsafeBufferPointer(start: self + from, count: to - from), as: UTF8.self)
+    }
+}
+
 /// Allocation-free JSON walker over one log line. It visits object keys and skips values it
 /// doesn't need, so multi-MB tool-output lines are never decoded (PLAN §4.2). Malformed input
 /// returns nil rather than trapping.
@@ -19,12 +38,11 @@ struct JSONScan {
         self.count = count
     }
 
+    @inline(__always) static func isSpace(_ c: UInt8) -> Bool { c == 0x20 || c == 0x0A || c == 0x0D || c == 0x09 }
+
     @inline(__always) func skipSpace(_ i: Int) -> Int {
         var i = i
-        while i < count {
-            let c = p[i]
-            if c == 0x20 || c == 0x0A || c == 0x0D || c == 0x09 { i += 1 } else { break }
-        }
+        while i < count, Self.isSpace(p[i]) { i += 1 }
         return i
     }
 
@@ -32,16 +50,11 @@ struct JSONScan {
     func skipString(_ i: Int) -> Int? {
         guard i < count, p[i] == 0x22 else { return nil }
         var j = i + 1
-        while j < count {
-            guard let q = memchr(p + j, 0x22, count - j) else { return nil }
-            let at = UnsafePointer<UInt8>(q.assumingMemoryBound(to: UInt8.self)) - p
-            var backslashes = 0
+        while let at = p.find(0x22, from: j, to: count) {
             var k = at - 1
-            while k > i && p[k] == 0x5C {
-                backslashes += 1
-                k -= 1
-            }
-            if backslashes % 2 == 0 { return at + 1 }
+            while k > i && p[k] == 0x5C { k -= 1 }
+            // An even run of backslashes before it: the quote is not escaped.
+            if (at - 1 - k) % 2 == 0 { return at + 1 }
             j = at + 1
         }
         return nil
@@ -58,8 +71,7 @@ struct JSONScan {
             var depth = 0
             var j = i
             while j < count {
-                let c = p[j]
-                switch c {
+                switch p[j] {
                 case 0x22:
                     guard let e = skipString(j) else { return nil }
                     j = e
@@ -77,99 +89,144 @@ struct JSONScan {
             return nil
         default:
             var j = i
-            while j < count {
-                let c = p[j]
-                if c == 0x2C || c == 0x7D || c == 0x5D || c == 0x20 || c == 0x0A || c == 0x0D || c == 0x09 { break }
-                j += 1
-            }
+            while j < count, p[j] != 0x2C, p[j] != 0x7D, p[j] != 0x5D, !Self.isSpace(p[j]) { j += 1 }
             return j > i ? j : nil
         }
     }
 
-    /// Calls `body(keySpan, valueSpan)` for each member of the object starting at `i`.
-    /// The key span excludes quotes. Returning false stops early. Returns false on malformed input.
-    @discardableResult
-    func forEachMember(_ i: Int, _ body: (ByteSpan, ByteSpan) -> Bool) -> Bool {
+    /// Walks the object (`open` is `{`) or array (`[`) starting at `i`, calling `body` with each
+    /// key (empty in an array) and value. False on malformed input.
+    @inline(__always) private func walk(_ i: Int, open: UInt8, _ body: (ByteSpan, ByteSpan) -> Bool) -> Bool {
+        let close = open + 2
         var i = skipSpace(i)
-        guard i < count, p[i] == 0x7B else { return false }
+        guard i < count, p[i] == open else { return false }
         i = skipSpace(i + 1)
-        if i < count, p[i] == 0x7D { return true }
+        if i < count, p[i] == close { return true }
         while i < count {
-            guard p[i] == 0x22, let keyEnd = skipString(i) else { return false }
-            let key = ByteSpan(start: i + 1, end: keyEnd - 1)
-            var j = skipSpace(keyEnd)
-            guard j < count, p[j] == 0x3A else { return false }
-            j = skipSpace(j + 1)
-            guard let valueEnd = skipValue(j) else { return false }
-            if !body(key, ByteSpan(start: j, end: valueEnd)) { return true }
-            j = skipSpace(valueEnd)
+            var key = ByteSpan(start: i, end: i)
+            if open == 0x7B {
+                guard p[i] == 0x22, let keyEnd = skipString(i) else { return false }
+                key = ByteSpan(start: i + 1, end: keyEnd - 1)
+                i = skipSpace(keyEnd)
+                guard i < count, p[i] == 0x3A else { return false }
+                i = skipSpace(i + 1)
+            }
+            guard let end = skipValue(i) else { return false }
+            if !body(key, ByteSpan(start: i, end: end)) { return true }
+            let j = skipSpace(end)
             guard j < count else { return false }
-            if p[j] == 0x7D { return true }
+            if p[j] == close { return true }
             guard p[j] == 0x2C else { return false }
             i = skipSpace(j + 1)
         }
         return false
     }
 
+    /// Calls `body(keySpan, valueSpan)` for each member of the object starting at `i`.
+    /// The key span excludes quotes. Returning false stops early. Returns false on malformed input.
+    @discardableResult
+    func forEachMember(_ i: Int, _ body: (ByteSpan, ByteSpan) -> Bool) -> Bool { walk(i, open: 0x7B, body) }
+
+    /// Calls `body` with each element of the array starting at `i`. False on malformed input.
+    @discardableResult
+    func forEachElement(_ i: Int, _ body: (ByteSpan) -> Bool) -> Bool { walk(i, open: 0x5B) { body($1) } }
+
+    /// A name in the line (an object key or a plain string value), matched against literals in
+    /// a `switch`: ASCII, no escapes.
+    struct Name {
+        let start: UnsafePointer<UInt8>
+        let count: Int
+
+        init(start: UnsafePointer<UInt8>, count: Int) {
+            self.start = start
+            self.count = count
+        }
+
+        init(_ raw: UnsafeBufferPointer<UInt8>) { self.init(start: raw.baseAddress!, count: raw.count) }
+
+        @inline(__always) static func ~= (name: StaticString, value: Name) -> Bool {
+            value.count == name.utf8CodeUnitCount && memcmp(value.start, name.utf8Start, value.count) == 0
+        }
+    }
+
+    /// Calls `body` with the key and value of every member of the object at `span`. False on
+    /// malformed input.
+    @discardableResult
+    @inline(__always) func members(_ span: ByteSpan, _ body: (Name, ByteSpan) -> Void) -> Bool {
+        walk(span.start, open: 0x7B) { k, v in
+            body(Name(start: p + k.start, count: k.count), v)
+            return true
+        }
+    }
+
+    /// The members of the line itself.
+    @discardableResult
+    @inline(__always) func members(_ body: (Name, ByteSpan) -> Void) -> Bool { members(ByteSpan(start: 0, end: count), body) }
+
     /// True when the key span equals `name` (ASCII, no escapes).
     @inline(__always) func key(_ span: ByteSpan, is name: StaticString) -> Bool {
-        let n = name.utf8CodeUnitCount
-        guard span.count == n else { return false }
-        return memcmp(p + span.start, name.utf8Start, n) == 0
+        name ~= Name(start: p + span.start, count: span.count)
     }
+
+    /// Whether the value is a string, or an object.
+    func isString(_ span: ByteSpan) -> Bool { p[skipSpace(span.start)] == 0x22 }
+    func isObject(_ span: ByteSpan) -> Bool { p[skipSpace(span.start)] == 0x7B }
 
     /// Decodes a string value. Escaped strings fall back to JSONSerialization (rare for the fields we read).
     func string(_ span: ByteSpan) -> String? {
-        guard span.count >= 2, p[span.start] == 0x22, p[span.end - 1] == 0x22 else { return nil }
-        let inner = UnsafeBufferPointer(start: p + span.start + 1, count: span.count - 2)
-        if memchr(inner.baseAddress!, 0x5C, inner.count) == nil {
-            return String(decoding: inner, as: UTF8.self)
-        }
+        guard let inner = rawString(span) else { return nil }
+        if memchr(inner.baseAddress!, 0x5C, inner.count) == nil { return String(decoding: inner, as: UTF8.self) }
         let data = Data(UnsafeBufferPointer(start: p + span.start, count: span.count))
         return (try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])) as? String
     }
 
-    /// Raw bytes of a string value without quotes, when it has no escapes. Avoids a String allocation.
+    /// Raw bytes of a string value without quotes: the string itself when it has no escapes.
+    /// Avoids a String allocation.
     func rawString(_ span: ByteSpan) -> UnsafeBufferPointer<UInt8>? {
         guard span.count >= 2, p[span.start] == 0x22, p[span.end - 1] == 0x22 else { return nil }
         return UnsafeBufferPointer(start: p + span.start + 1, count: span.count - 2)
     }
 
+    /// Whether a string value is exactly `name` (no escapes).
+    func string(_ span: ByteSpan, is name: StaticString) -> Bool {
+        rawString(span).map { name ~= Name($0) } ?? false
+    }
+
+    /// An ISO-8601 string value as seconds since 1970.
+    func time(_ span: ByteSpan) -> Double? { rawString(span).flatMap(FastTimestamp.parse) }
+
+    /// The value's bytes as text, for `Double.init`.
+    private func literal(_ span: ByteSpan) -> String { p.text(span.start, span.end) }
+
     /// Integer value (JSON numbers like `12`, `-3`, `12.0`). Null and non-numbers return nil.
     func int(_ span: ByteSpan) -> Int64? {
         var i = span.start
         guard i < span.end else { return nil }
-        var negative = false
-        if p[i] == 0x2D { negative = true; i += 1 }
+        let negative = p[i] == 0x2D
+        if negative { i += 1 }
+        let digits = i
         var v: Int64 = 0
-        var digits = 0
         while i < span.end, p[i] >= 0x30, p[i] <= 0x39 {
             v = v &* 10 &+ Int64(p[i] - 0x30)
             i += 1
-            digits += 1
         }
-        guard digits > 0 else { return nil }
+        guard i > digits else { return nil }
         if i < span.end, p[i] == 0x2E || p[i] == 0x65 || p[i] == 0x45 {
             // Fractional or exponent form: parse as Double.
-            let s = String(decoding: UnsafeBufferPointer(start: p + span.start, count: span.count), as: UTF8.self)
             // `Int64(_:)` traps on a value out of range (`1e30`); such a number is not a count.
-            return Double(s).flatMap { Int64(exactly: $0.rounded(.towardZero)) }
+            return Double(literal(span)).flatMap { Int64(exactly: $0.rounded(.towardZero)) }
         }
         // Wrapping, like the digits above: `-v` traps when a 19-digit number wrapped to `Int64.min`.
         return negative ? 0 &- v : v
     }
 
     func double(_ span: ByteSpan) -> Double? {
-        guard span.count > 0, p[span.start] != 0x6E else { return nil }
-        let s = String(decoding: UnsafeBufferPointer(start: p + span.start, count: span.count), as: UTF8.self)
-        return Double(s)
+        span.count > 0 && p[span.start] != 0x6E ? Double(literal(span)) : nil
     }
 
     func bool(_ span: ByteSpan) -> Bool? {
         guard span.count >= 4 else { return nil }
-        if p[span.start] == 0x74 { return true }
-        if p[span.start] == 0x66 { return false }
-        return nil
+        return p[span.start] == 0x74 ? true : p[span.start] == 0x66 ? false : nil
     }
 
     func isNull(_ span: ByteSpan) -> Bool { span.count == 4 && p[span.start] == 0x6E }
@@ -180,46 +237,37 @@ struct JSONScan {
 enum FastTimestamp {
     static func parse(_ b: UnsafeBufferPointer<UInt8>) -> Double? {
         guard b.count >= 19 else { return nil }
-        @inline(__always) func d(_ i: Int) -> Int? {
-            let c = b[i]
-            return c >= 0x30 && c <= 0x39 ? Int(c - 0x30) : nil
+        /// The number in the `width` digits at `i`.
+        @inline(__always) func number(_ i: Int, _ width: Int = 2) -> Int? {
+            var v = 0
+            for j in i..<i + width {
+                guard b[j] >= 0x30, b[j] <= 0x39 else { return nil }
+                v = v * 10 + Int(b[j] - 0x30)
+            }
+            return v
         }
-        guard let y0 = d(0), let y1 = d(1), let y2 = d(2), let y3 = d(3),
-              let mo0 = d(5), let mo1 = d(6), let d0 = d(8), let d1 = d(9),
-              let h0 = d(11), let h1 = d(12), let mi0 = d(14), let mi1 = d(15),
-              let s0 = d(17), let s1 = d(18) else { return nil }
-        let year = y0 * 1000 + y1 * 100 + y2 * 10 + y3
-        let month = mo0 * 10 + mo1
-        let day = d0 * 10 + d1
-        guard month >= 1, month <= 12, day >= 1, day <= 31 else { return nil }
-        let hour = h0 * 10 + h1, minute = mi0 * 10 + mi1, second = s0 * 10 + s1
+        guard let year = number(0, 4), let month = number(5), let day = number(8), let hour = number(11), let minute = number(14),
+              let second = number(17), month >= 1, month <= 12, day >= 1, day <= 31 else { return nil }
         var i = 19
         var fraction = 0.0
         if i < b.count, b[i] == 0x2E {
             i += 1
             var scale = 0.1
-            while i < b.count, let v = d(i) {
+            while i < b.count, let v = number(i, 1) {
                 fraction += Double(v) * scale
                 scale *= 0.1
                 i += 1
             }
         }
         var offset = 0
-        if i < b.count {
-            let c = b[i]
-            if c == 0x2B || c == 0x2D, i + 2 < b.count, let oh0 = d(i + 1), let oh1 = d(i + 2) {
-                var om = 0
-                if i + 5 < b.count, b[i + 3] == 0x3A, let m0 = d(i + 4), let m1 = d(i + 5) {
-                    om = m0 * 10 + m1
-                } else if i + 4 < b.count, let m0 = d(i + 3), let m1 = d(i + 4) {
-                    om = m0 * 10 + m1
-                }
-                offset = ((oh0 * 10 + oh1) * 60 + om) * 60 * (c == 0x2D ? -1 : 1)
-            }
+        if i + 2 < b.count, b[i] == 0x2B || b[i] == 0x2D, let hours = number(i + 1) {
+            // `+05:30` or `+0530`.
+            let colon = i + 5 < b.count && b[i + 3] == 0x3A
+            let minutes = (colon ? number(i + 4) : i + 4 < b.count ? number(i + 3) : nil) ?? 0
+            offset = (hours * 60 + minutes) * 60 * (b[i] == 0x2D ? -1 : 1)
         }
-        let days = daysFromCivil(year, month, day)
-        let secs = days * 86400 + hour * 3600 + minute * 60 + second - offset
-        return Double(secs) + fraction
+        let seconds = daysFromCivil(year, month, day) * 86400 + hour * 3600 + minute * 60 + second - offset
+        return Double(seconds) + fraction
     }
 
     /// Howard Hinnant's days-from-civil.
@@ -227,8 +275,7 @@ enum FastTimestamp {
         let y = m <= 2 ? y - 1 : y
         let era = (y >= 0 ? y : y - 399) / 400
         let yoe = y - era * 400
-        let mp = (m + 9) % 12
-        let doy = (153 * mp + 2) / 5 + d - 1
+        let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1
         let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
         return era * 146_097 + doe - 719_468
     }
