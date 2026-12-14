@@ -79,13 +79,6 @@ struct PendingQuestion: Codable, Sendable, Hashable {
     var answeredAt: Double?
 }
 
-/// One entry of a session's mirrored plan list.
-struct PlanEntry: Codable, Sendable, Hashable {
-    var id: String
-    var title: String
-    var status: TaskPlanItem.Status
-}
-
 /// Read position and per-file parse state of one transcript.
 struct TranscriptFile: Codable, Sendable {
     enum Role: String, Codable, Sendable { case session, agent, workflowAgent, codex }
@@ -175,7 +168,7 @@ struct SessionRec: Codable, Sendable {
     var limitAt: Double?
     var limitNote: String?
     /// The harness's own plan list for the session, as last seen.
-    var plan: [PlanEntry]?
+    var plan: [TaskPlanItem]?
     var planTool: String?
     var planAt: Double?
 }

@@ -54,12 +54,9 @@ public struct UsageBuckets: Sendable {
     }
 
     /// The slots of a provider (nil: every one) in [from, to), rounded to quarter-hour slots.
-    private func slots(_ provider: Provider?, from: Int32, to: Int32) -> some Sequence<(key: SlotKey, value: UsageTotals)> {
-        slots.lazy.filter { $0.key.slot >= from && $0.key.slot < to && (provider == nil || $0.key.provider == provider) }
-    }
-
     private func slots(_ provider: Provider?, from: Date, to: Date) -> some Sequence<(key: SlotKey, value: UsageTotals)> {
-        slots(provider, from: Self.slot(for: from), to: Self.slot(for: to))
+        let (from, to) = (Self.slot(for: from), Self.slot(for: to))
+        return slots.lazy.filter { $0.key.slot >= from && $0.key.slot < to && (provider == nil || $0.key.provider == provider) }
     }
 
     /// Usage in [from, to), rounded to quarter-hour slots.
@@ -77,7 +74,7 @@ public struct UsageBuckets: Sendable {
         guard edges.count >= 2 else { return [] }
         let bounds = edges.map(Self.slot(for:))
         var out = [UsageTotals](repeating: UsageTotals(), count: edges.count - 1)
-        for (k, v) in slots(provider, from: bounds.first!, to: bounds.last!) {
+        for (k, v) in slots(provider, from: edges.first!, to: edges.last!) {
             // Binary search the bin.
             var l = 0, r = bounds.count - 1
             while r - l > 1 {

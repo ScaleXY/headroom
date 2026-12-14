@@ -51,7 +51,7 @@ public actor TaskObserver {
     public struct Summary: Sendable {
         public var runs = 0
         public var attempts: [TaskAttemptKind: Int] = [:]
-        public var delegates = 0
+        public var delegates: Int { attempts[.delegate] ?? 0 }
         public var delegatesBound = 0
         public var tagged = 0
     }
@@ -65,14 +65,11 @@ public actor TaskObserver {
     /// The Claude desktop app, by the `entrypoint` its sessions' lines carry.
     static let desktopHost = "com.anthropic.claudefordesktop"
 
-    /// A root as given and as `realpath` has it: enumerators and FSEvents report `/private/var` for
-    /// `/var`, and a file has one key whichever way it's named.
-    private typealias Root = (given: String, real: String)
-
     public let roots: LogRoots
     public let home: URL
-    private let claudeRoots: [Root]
-    private let codexRoots: [Root]
+    /// Each root as given and as `realpath` has it: enumerators and FSEvents report `/private/var`
+    /// for `/var`, and a file has one key whichever way it's named.
+    private let rootPaths: [(provider: Provider, given: String, real: String)]
     private let codexIndexPaths: [String]
     /// An entry with a nil value is a lookup that found no remote.
     private var claudeRepos: [String: String?] = [:]
@@ -89,13 +86,11 @@ public actor TaskObserver {
         self.roots = roots
         self.home = home
         self.now = now
-        func real(_ root: URL) -> Root {
+        rootPaths = roots.all.map { provider, root in
             let real = realpath(root.path, nil)
             defer { free(real) }
-            return (root.path, real.map { String(cString: $0) } ?? root.path)
+            return (provider, root.path, real.map { String(cString: $0) } ?? root.path)
         }
-        claudeRoots = roots.claude.map(real)
-        codexRoots = roots.codex.map(real)
         codexIndexPaths = Set(roots.codex.map {
             $0.deletingLastPathComponent().resolvingSymlinksInPath().appendingPathComponent("session_index.jsonl").path
         }).sorted()
@@ -151,14 +146,10 @@ public actor TaskObserver {
     /// Whether something may change without a new transcript write.
     public var needsPolling: Bool {
         let wall = now().timeIntervalSince1970
-        let recent = wall - 6 * 3600
-        if !pending.isEmpty { return true }
         // A thread title can arrive after the final rollout write, outside the watched log roots.
-        if state.sessions.values.contains(where: { $0.harness == "codex" && $0.boundTo == nil && $0.out.run != nil
-            && $0.lastAt > wall - 3600 }) { return true }
-        return state.attempts.values.contains { a in
-            a.lastAt > recent && (a.meta != nil || a.kind == .workflow) && effective(a).end == nil
-        }
+        return !pending.isEmpty
+            || state.sessions.values.contains { $0.harness == "codex" && $0.boundTo == nil && $0.out.run != nil && $0.lastAt > wall - 3600 }
+            || state.attempts.values.contains { $0.lastAt > wall - 6 * 3600 && ($0.meta != nil || $0.kind == .workflow) && effective($0).end == nil }
     }
 
     /// Sessions that work for a delegate: not runs of their own.
@@ -171,7 +162,7 @@ public actor TaskObserver {
             guard let run = a.out.run else { continue }
             runs.insert(run)
             s.attempts[a.kind, default: 0] += 1
-            if a.kind == .delegate { s.delegates += 1; if a.child != nil { s.delegatesBound += 1 } }
+            if a.kind == .delegate, a.child != nil { s.delegatesBound += 1 }
             if liveTag(a) != nil { s.tagged += 1 }
         }
         for sess in state.sessions.values where sess.out.run != nil && sess.boundTo == nil {
@@ -189,18 +180,11 @@ public actor TaskObserver {
 
     /// What a path is, from where it lies under the roots; nil for anything but a transcript.
     private func identify(_ path: String) -> Transcript? {
-        func parts(under roots: [Root]) -> (path: String, parts: [String])? {
-            for root in roots {
-                for form in [root.given, root.real] where path.hasPrefix(form + "/") {
-                    let rest = path.dropFirst(form.count + 1)
-                    return (root.real + "/" + rest, rest.split(separator: "/").map(String.init))
-                }
-            }
-            return nil
-        }
-        guard path.hasSuffix(".jsonl") else { return nil }
-        if let (path, parts) = parts(under: codexRoots) { return parts.last!.hasPrefix("rollout-") ? (path, TranscriptFile(role: .codex), nil) : nil }
-        guard let (path, parts) = parts(under: claudeRoots) else { return nil }
+        guard path.hasSuffix(".jsonl"), let root = rootPaths.first(where: { path.hasPrefix($0.given + "/") || path.hasPrefix($0.real + "/") })
+        else { return nil }
+        let rest = path.dropFirst((path.hasPrefix(root.given + "/") ? root.given : root.real).count + 1)
+        let path = root.real + "/" + rest, parts = rest.split(separator: "/").map(String.init)
+        if root.provider == .codex { return parts.last!.hasPrefix("rollout-") ? (path, TranscriptFile(role: .codex), nil) : nil }
         let name = String(parts.last!.dropLast(6)), isAgent = parts.count > 2 && parts[2] == "subagents" && name.hasPrefix("agent-")
         var file: TranscriptFile
         switch parts.count {
@@ -462,12 +446,8 @@ public actor TaskObserver {
 
     /// Whether a delegate's provider (`codex`, `claude`, or unknown: any) runs sessions of `harness`.
     static func provider(_ provider: String?, runs harness: String) -> Bool {
-        switch provider {
-        case "codex": harness == "codex"
-        case "claude": harness == "claude-code"
-        case "gemini": false
-        default: true
-        }
+        let harnesses = ["codex": "codex", "claude": "claude-code", "gemini": ""]
+        return provider.flatMap { harnesses[$0] }.map { $0 == harness } ?? true
     }
 
     // MARK: Writing events
@@ -523,7 +503,9 @@ public actor TaskObserver {
         let before = (state, pending, touched)
         let wall = now().timeIntervalSince1970
         var events: [TaskEvent] = []
-        func event(_ at: Double, _ run: String, _ op: TaskEvent.Op) { events.append(TaskEvent(at: Date(timeIntervalSince1970: at), run: run, source: .harness, op: op)) }
+        func event(_ at: Double, _ run: String, _ op: TaskEvent.Op) {
+            events.append(TaskEvent(at: Date(timeIntervalSince1970: at), run: run, source: .harness, op: op))
+        }
         /// Writes the trail up to `last`, then the latest activity (at `stamp`) if anything moved
         /// and it is `urgent` or due, or `always`; activity that waits is `pending`.
         func activity(_ t: inout some Tracked, _ key: String, run: String, last: Double, tokens: Int64, urgent: Bool, always: Double? = nil) {
@@ -550,6 +532,11 @@ public actor TaskObserver {
             t.out.limitAt = at
         }
         func key(_ fields: [String?]) -> String { fields.map { $0 ?? "" }.joined(separator: "\u{1F}") }
+        /// Keeps what is written now as `written`. Whether it's anything new.
+        func isNew(_ key: String, _ written: inout String?) -> Bool {
+            defer { written = key }
+            return written != key
+        }
 
         for id in touched.sorted() {
             guard var a = state.attempts[id], a.lastAt > 0, let run = run(of: id), TaskRunID.sanitize(run) == run else { continue }
@@ -569,10 +556,8 @@ public actor TaskObserver {
             let tag = liveTag(a)?.description
             let spec = TaskEvent.AttemptSpec(key: id, kind: a.kind, agentType: a.agentType, model: a.model, provider: a.provider,
                                              tag: tag, parentKey: parent, title: a.title)
-            let specKey = key([a.kind.rawValue, a.agentType, a.model, a.provider, tag, parent, a.title])
-            if a.out.spec != specKey {
+            if isNew(key([a.kind.rawValue, a.agentType, a.model, a.provider, tag, parent, a.title]), &a.out.spec) {
                 event(a.startedAt, run, .attempt(spec))
-                a.out.spec = specKey
             }
             if seen.end == nil, a.out.endedAt != nil {
                 // Moving again after its end: a later upsert reopens it.
@@ -619,25 +604,18 @@ public actor TaskObserver {
             if s.harness == "claude-code", let cwd = s.cwd, claudeRepos[sid] == nil { claudeRepos[sid] = .some(TaskGit.repository(at: cwd)) }
             let title = s.customTitle ?? s.sessionTitle, repo = claudeRepos[sid] ?? s.repo
             let found = [title, repo, s.branch]
-            let metaKey = key([s.project, s.harness, s.host, s.cwd] + (found.contains { $0 != nil } ? found : []))
-            if !state.metaRuns.contains(sid) || s.out.meta != metaKey {
+            let isFirst = state.metaRuns.insert(sid).inserted
+            if isNew(key([s.project, s.harness, s.host, s.cwd] + (found.contains { $0 != nil } ? found : [])), &s.out.meta) || isFirst {
                 let at = s.out.metaAt ?? s.startedAt
                 event(at, sid, .meta(title: nil, project: s.project, harness: s.harness, host: s.host, cwd: s.cwd,
                                      sessionTitle: title, repo: repo, branch: s.branch))
-                state.metaRuns.insert(sid)
-                (s.out.meta, s.out.metaAt) = (metaKey, at)
+                s.out.metaAt = at
             }
-            let specKey = key([s.model, provider])
-            if s.out.spec != specKey {
+            if isNew(key([s.model, provider]), &s.out.spec) {
                 event(s.startedAt, sid, .attempt(.init(key: id, kind: .session, model: s.model, provider: provider)))
-                s.out.spec = specKey
             }
-            if let plan = s.plan, planned {
-                let planKey = plan.map { key([$0.id, $0.title, $0.status.rawValue]) }.joined(separator: "\u{1E}")
-                if s.out.plan != planKey {
-                    event(s.planAt ?? s.lastAt, sid, .planMirror(items: plan.map { TaskPlanItem(id: $0.id, title: $0.title, status: $0.status) }, tool: s.planTool))
-                    s.out.plan = planKey
-                }
+            if let plan = s.plan, planned, isNew(plan.map { key([$0.id, $0.title, $0.status.rawValue]) }.joined(separator: "\u{1E}"), &s.out.plan) {
+                event(s.planAt ?? s.lastAt, sid, .planMirror(items: plan, tool: s.planTool))
             }
             let stopped = s.stoppedAt != nil
             activity(&s, id, run: sid, last: s.lastAt, tokens: s.tokens, urgent: stopped != s.outStopped)
@@ -715,10 +693,11 @@ enum TaskGit {
         let remote = remote.trimmingCharacters(in: .whitespacesAndNewlines)
         let path: String
         if !remote.contains("://") {
-            guard let match = remote.wholeMatch(of: /[^@:\/\s]+@[^:\/\s]+:(.*)/) else { return nil }
+            guard let match = remote.wholeMatch(of: /[^@:\/\s]+@[^:\/\s]+:(.*)/.dotMatchesNewlines()) else { return nil }
             path = String(match.1)
         } else {
-            guard let url = URLComponents(string: remote), ["http", "https", "ssh"].contains(url.scheme?.lowercased()), url.host?.isEmpty == false else { return nil }
+            guard let url = URLComponents(string: remote), ["http", "https", "ssh"].contains(url.scheme?.lowercased()),
+                  url.host?.isEmpty == false else { return nil }
             path = url.path
         }
         let parts = path.split(separator: "/").suffix(2)

@@ -246,7 +246,8 @@ extension TaskObserver {
             let failed = block["is_error"].bool == true
             if let call = state.pendingCalls[id] { answered(id, call, failed: failed, fields["toolUseResult"].object, at: at) }
             else if let spawn = state.spawns[id] {
-                result(of: id, spawn, block["content"], fields["toolUseResult"].object, at: at, failure: failed ? interrupted ? .interrupted : .error : nil)
+                result(of: id, spawn, block["content"], fields["toolUseResult"].object, at: at,
+                       failure: failed ? interrupted ? .interrupted : .error : nil)
             }
         }
         if interrupted {
@@ -299,16 +300,15 @@ extension TaskObserver {
             let key = "delegate:" + id, target = input["target"].object
             label(input["title"], prompt: input["task"])
             (spawn.agentType, spawn.model, spawn.attempt) = (input["role"].string, target["model"].string, key)
-            state.attempts[key] = AttemptRec(key: key, kind: .delegate, session: session, spawner: owner, toolUseID: id, tag: spawn.tag, title: spawn.title,
-                                             agentType: spawn.agentType, model: spawn.model, provider: Self.harness(target["providerInstanceId"].string),
+            state.attempts[key] = AttemptRec(key: key, kind: .delegate, session: session, provider: Self.harness(target["providerInstanceId"].string),
                                              startedAt: at, lastAt: at, brief: input["task"].string.flatMap(Fingerprint.brief))
-            touch(key)
         case .taskStatus: spawn.statusTaskID = input["taskId"].string
         case .workflow: break
         }
         state.spawns[id] = spawn
         // An agent whose meta named this call was read first.
-        if tool == .agent, let a = state.attempts.values.first(where: { $0.toolUseID == id && $0.kind == .agent }) { link(a.key, to: id) }
+        let agent = tool == .agent ? state.attempts.values.first { $0.toolUseID == id && $0.kind == .agent } : nil
+        if let key = spawn.attempt ?? agent?.key { link(key, to: id) }
     }
 
     /// Only the harness family, never the instance id (which can name the account).
@@ -372,7 +372,8 @@ extension TaskObserver {
     /// waiting on are cut off with it. In an agent's own transcript, that agent is.
     private func interrupt(_ owner: String, session: String, at: Double) {
         guard owner.hasPrefix("session:") else { return end(owner, at: at, .interrupted) }
-        for (id, spawn) in state.spawns where spawn.tool == .agent && spawn.spawner == owner && spawn.resultAt == nil && spawn.endedAt == nil && spawn.at <= at {
+        for (id, spawn) in state.spawns
+        where spawn.tool == .agent && spawn.spawner == owner && spawn.resultAt == nil && spawn.endedAt == nil && spawn.at <= at {
             end(spawn: id, at: at, .interrupted)
         }
         if var s = state.sessions[session], s.stoppedAt == nil {
@@ -528,7 +529,8 @@ extension SessionRec {
                 let title = item[title] as? String ?? ""
                 var id = Self.given(ids ? string(item["id"]) : nil) ?? HarnessText.positionalID(i, title)
                 if !seen.insert(id).inserted { id = HarnessText.positionalID(i, title + "\u{1F}\(i)") }
-                return PlanEntry(id: id, title: HarnessText.clip(title, HarnessText.titleLength), status: TaskObserver.planStatus(item["status"] as? String))
+                return TaskPlanItem(id: id, title: HarnessText.clip(title, HarnessText.titleLength),
+                                    status: TaskObserver.planStatus(item["status"] as? String))
             }
             planTool = tool
             return true
@@ -565,7 +567,7 @@ extension SessionRec {
         var list = plan ?? []
         // Claude Code's ids count up from 1 when the result doesn't say.
         let id = Self.given(id) ?? String((list.compactMap { Int($0.id) }.max() ?? 0) + 1)
-        let entry = PlanEntry(id: id, title: HarnessText.clip(title, HarnessText.titleLength), status: .pending)
+        let entry = TaskPlanItem(id: id, title: HarnessText.clip(title, HarnessText.titleLength), status: .pending)
         // A reused id (the list was started over) takes the old item's place.
         if let i = list.firstIndex(where: { $0.id == id }) { list[i] = entry } else { list.append(entry) }
         (plan, planTool, planAt) = (list, "tasks", at)

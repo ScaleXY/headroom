@@ -58,18 +58,9 @@ public final class LogWatcher: @unchecked Sendable {
     private static let callback: FSEventStreamCallback = { _, info, count, paths, flags, _ in
         guard let info else { return }
         let watcher = Unmanaged<LogWatcher>.fromOpaque(info).takeUnretainedValue()
-        let array = Unmanaged<CFArray>.fromOpaque(paths).takeUnretainedValue() as? [String] ?? []
-        var changed: [String] = []
-        var rescan = false
-        for i in 0..<count {
-            let f = Int(flags[i])
-            if f & (kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagKernelDropped) != 0 {
-                rescan = true
-            }
-            if i < array.count {
-                if LogFileReader.isLog(array[i]) { changed.append(array[i]) }
-            }
-        }
+        let paths = Unmanaged<CFArray>.fromOpaque(paths).takeUnretainedValue() as? [String] ?? []
+        let dropped = kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagKernelDropped
+        let changed = paths.filter(LogFileReader.isLog), rescan = (0..<count).contains { Int(flags[$0]) & dropped != 0 }
         if !changed.isEmpty || rescan { watcher.handler(changed, rescan) }
     }
 }

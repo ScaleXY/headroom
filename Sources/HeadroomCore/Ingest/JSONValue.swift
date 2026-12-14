@@ -275,17 +275,10 @@ enum FastTimestamp {
             let minutes = (colon ? number(i + 4) : i + 4 < b.count ? number(i + 3) : nil) ?? 0
             offset = (hours * 60 + minutes) * 60 * (b[i] == 0x2D ? -1 : 1)
         }
-        let seconds = daysFromCivil(year, month, day) * 86400 + hour * 3600 + minute * 60 + second - offset
-        return Double(seconds) + fraction
-    }
-
-    /// Howard Hinnant's days-from-civil.
-    static func daysFromCivil(_ y: Int, _ m: Int, _ d: Int) -> Int {
-        let y = m <= 2 ? y - 1 : y
-        let era = (y >= 0 ? y : y - 399) / 400
-        let yoe = y - era * 400
-        let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1
-        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
-        return era * 146_097 + doe - 719_468
+        // Days since 1970, over years that start in March, so a leap day is a year's last. Counted
+        // from 400 years (146,097 days) early: no year is negative.
+        let y = month <= 2 ? year + 399 : year + 400
+        let days = 365 * y + y / 4 - y / 100 + y / 400 + (153 * ((month + 9) % 12) + 2) / 5 + day - 719_469 - 146_097
+        return Double(days * 86400 + hour * 3600 + minute * 60 + second - offset) + fraction
     }
 }
