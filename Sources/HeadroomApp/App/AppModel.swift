@@ -62,7 +62,7 @@ final class AppModel {
     private var refreshObserver: RefreshObserver?
     private var inFlight: Set<Provider> = []
     private var codexAccountKey: String?
-    private var pricing: PricingEngine
+    private(set) var pricingEngine: PricingEngine
     private var pricingOverrideStamp: Date?
     private var snapshotFile = FeedOutlet<Snapshot>(SnapshotFile.url, stamp: \.generatedAt)
     private let widgets = WidgetPublisher()
@@ -71,7 +71,7 @@ final class AppModel {
     /// Which account each provider was signed in with, and since when.
     private(set) var timeline = AccountTimeline()
     /// Agent runs being tracked, most pressing first (empty while task tracking is off).
-    private(set) var taskRuns: [TaskRun] = []
+    var taskRuns: [TaskRun] { tasks?.runs ?? [] }
     private var tasks: TaskTracker?
     /// The limits and spend runs are read against, rebuilt with the snapshot.
     private(set) var limitInputs = TaskLimitInputs()
@@ -86,10 +86,10 @@ final class AppModel {
         history = persisted.history
         codexAccountKey = persisted.codexAccountKey
         timeline = persisted.accountTimeline ?? AccountTimeline()
-        pricing = PricingEngine.standard()
+        pricingEngine = PricingEngine.standard()
         pricingOverrideStamp = Self.overrideStamp()
         // Empty until the first scan; the scan child loads `ingest.plist` itself (see `fullScan`).
-        ingestor = LogIngestor(pricer: Self.pricer(pricing), state: nil)
+        ingestor = LogIngestor(pricer: Self.pricer(pricingEngine), state: nil)
         scheduler = AdaptiveScheduler(enabled: settings.enabledProviders, statusChecksEnabled: settings.statusChecks)
         refresher = ClaudeRefresher(lastRun: persisted.claudeRefreshLastRun) { [resolver] in await resolver.path(for: .claude) }
         claude = ClaudeUsageClient(refreshedBy: refresher)
@@ -189,11 +189,9 @@ final class AppModel {
     private func updateTaskTracking() {
         if settings.taskTracking, tasks == nil {
             let t = TaskTracker(settings: settings, notifier: notifier) { [weak self] in self?.limitInputs ?? TaskLimitInputs() }
-            t.onChange = { [weak self, weak t] in
-                guard let self, let t else { return }
-                self.taskRuns = t.runs
-                self.onChange?()
-                self.publisher.update()
+            t.onChange = { [weak self] in
+                self?.onChange?()
+                self?.publisher.update()
             }
             tasks = t
             t.start()
@@ -227,7 +225,7 @@ final class AppModel {
         if firstScanDone { await saveIngest() } // hand the child our latest cursors
         let scanned = Bundle.main.bundleURL.pathExtension == "app" ? await ScanChild.scan(stateURL: ingestStore.url) : nil
         if let state = scanned ?? (firstScanDone ? nil : ingestStore.load()) {
-            ingestor = LogIngestor(pricer: Self.pricer(pricing), state: state)
+            ingestor = LogIngestor(pricer: Self.pricer(pricingEngine), state: state)
             savedIngestRevision = nil
         }
         if scanned == nil {
@@ -368,9 +366,9 @@ final class AppModel {
         scheduler.popoverOpened(at: Date())
         if Self.overrideStamp() != pricingOverrideStamp {
             pricingOverrideStamp = Self.overrideStamp()
-            pricing = PricingEngine.standard()
-            Task { [pricing] in
-                await ingestor.reprice(Self.pricer(pricing))
+            pricingEngine = PricingEngine.standard()
+            Task { [pricingEngine] in
+                await ingestor.reprice(Self.pricer(pricingEngine))
                 buckets = await ingestor.buckets()
                 changed()
             }
@@ -597,8 +595,6 @@ final class AppModel {
         }
         return local + (otherMacs?.aggregates ?? [])
     }
-
-    var pricingEngine: PricingEngine { pricing }
 
     // MARK: Snapshot
 
