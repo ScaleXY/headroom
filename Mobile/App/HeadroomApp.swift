@@ -62,17 +62,7 @@ final class AppServices {
 
     static func start() -> AppServices {
         if let shared { return shared }
-        // Signed builds carry the iCloud container and App Group; unsigned ones run on sample data.
-        // The build setting arrives as the string "YES"/"NO", which `as? Bool` never matches.
-        let cloudKit = (Bundle.main.object(forInfoDictionaryKey: "HeadroomCloudKit") as? NSString)?.boolValue ?? false
-        var live: (any SyncReading)?
-        // An unsigned build has no App Group, and SwiftData traps (rather than throws) without
-        // one: open the live store only when the group's container is really there.
-        let grouped = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: FeedFile.appGroup) != nil
-        if cloudKit, grouped, let container = try? SyncContainer.make(.appGroup(FeedFile.appGroup), cloudKit: true) {
-            live = SyncStore(container: container)
-        }
-        let services = AppServices(model: MobileModel(live: live, cloudKit: cloudKit))
+        let services = AppServices(model: MobileModel(live: SyncStore.appGroup()))
         services.model.setTracking = { [weak services] id, on in services?.setTracking(id, on) }
         services.model.reader.onRebuild = { [weak services] _ in services?.rebuilt() }
         services.model.start()
@@ -82,16 +72,15 @@ final class AppServices {
 
     /// After every rebuild: widgets, the Live Activities, notifications and the Watch.
     private func rebuilt() {
-        let feed = model.reader.feed
+        let reader = model.reader, prefs = model.prefs, feed = reader.feed, runs = reader.runs, demo = reader.isDemo
         feedWriter.write(feed, foreground: foreground)
-        liveActivities.sync(feed, autoStart: foreground && model.prefs.autoTrackSessions)
+        liveActivities.sync(feed, autoStart: foreground && prefs.autoTrackSessions)
         model.tracking = liveActivities.tracked
-        let prefs = model.prefs, runs = model.reader.runs, demo = model.reader.isDemo
         // A run's activity can only be started from the foreground; a sync's wake keeps it current.
         runActivities.sync(runs, enabled: prefs.trackRuns && !demo, canStart: foreground)
         relay.send(feed)
         // Ask for notifications once there's something real to be notified about, not at first launch.
-        let ask = !askedForNotifications && foreground && !model.reader.isDemo && !model.reader.accounts.isEmpty
+        let ask = !askedForNotifications && foreground && !demo && !reader.accounts.isEmpty
         if ask { askedForNotifications = true }
         Task {
             if ask { await ResetNotifier.requestPermission() }
@@ -129,10 +118,8 @@ final class AppServices {
 
     /// From `TrackSessionIntent`: the given account, or the most urgent with a session running.
     static func toggleTracking(_ id: String?) async {
-        guard let services = shared ?? Optional(start()) else { return }
-        let feed = services.model.reader.feed
-        let target = id ?? feed.focus(for: .session)?.key
-        guard let target else { return }
+        let services = start()
+        guard let target = id ?? services.model.reader.feed.focus(for: .session)?.key else { return }
         services.setTracking(target, !services.liveActivities.tracked.contains(target))
     }
 }

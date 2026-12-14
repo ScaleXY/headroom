@@ -9,7 +9,7 @@ import WatchConnectivity
 /// transfer goes out only when a color changes or half an hour has passed.
 @MainActor
 public final class WatchRelay: NSObject, WCSessionDelegate {
-    private var lastLook: [Int] = []
+    private var lastColors: [Int] = []
     private var lastSent = Date.distantPast
     /// The `generatedAt` last put into the application context, the copy a Watch gets when it
     /// activates later. The Watch drops a feed that isn't newer, so resending one is wasted. A
@@ -28,17 +28,16 @@ public final class WatchRelay: NSObject, WCSessionDelegate {
         let session = WCSession.default
         guard session.activationState == .activated, session.isPaired, session.isWatchAppInstalled,
               FeedFreshness.isNewer(feed.generatedAt, than: contextSentAt),
-              let data = try? SnapshotFile.encoder().encode(WatchFeed.compact(feed)) else { return }
-        let look = FeedWriter.colors(FeedWriter.look(feed, kind: ""))
-        let changed = look != lastLook
+              let data = try? SnapshotFile.encoder().encode(feed.compact) else { return }
+        let colors = Look(feed).colors
         if session.isComplicationEnabled, session.remainingComplicationUserInfoTransfers > 0,
-           changed || Date().timeIntervalSince(lastSent) > 30 * 60 {
+           colors != lastColors || Date().timeIntervalSince(lastSent) > 30 * 60 {
             session.transferCurrentComplicationUserInfo(["feed": data])
             lastSent = Date()
-        } else {
-            if (try? session.updateApplicationContext(["feed": data])) != nil { contextSentAt = feed.generatedAt }
+        } else if (try? session.updateApplicationContext(["feed": data])) != nil {
+            contextSentAt = feed.generatedAt
         }
-        lastLook = look
+        lastColors = colors
     }
 
     /// A fresh activation or a new pairing may have a Watch with nothing yet: send the next feed whatever its stamp.
@@ -51,25 +50,23 @@ public final class WatchRelay: NSObject, WCSessionDelegate {
     nonisolated public func sessionDidBecomeInactive(_ session: WCSession) {}
     nonisolated public func sessionDidDeactivate(_ session: WCSession) { session.activate() }
 }
-#endif
 
-/// The feed as the Watch needs it: no long histories, small enough for a complication transfer.
-public enum WatchFeed {
-    public static func compact(_ feed: WidgetFeed) -> WidgetFeed {
-        var out = feed
-        out.providers = feed.providers.map { p in
-            var c = p
-            c.hourly7d = nil; c.daily30 = nil; c.topModels = nil; c.pastWeeks = nil; c.hourlyCostUSD = nil
-            if var w = c.week, let chart = w.chart { w.chart = thin(chart, 60); c.week = w }
-            if var s = c.session, let chart = s.chart { s.chart = thin(chart, 60); c.session = s }
-            return c
+extension WidgetFeed {
+    /// The feed as the Watch needs it: no long histories, small enough for a complication transfer.
+    fileprivate var compact: WidgetFeed {
+        var out = self
+        out.providers = providers.map { p in
+            var p = p
+            p.hourly7d = nil; p.daily30 = nil; p.topModels = nil; p.pastWeeks = nil; p.hourlyCostUSD = nil
+            p.week?.chart?.thin()
+            p.session?.chart?.thin()
+            return p
         }
         return out
     }
-
-    static func thin(_ chart: WidgetChart, _ limit: Int) -> WidgetChart {
-        var c = chart
-        c.points = BurnGauge.thin(chart.points, limit: limit)
-        return c
-    }
 }
+
+extension WidgetChart {
+    fileprivate mutating func thin() { points = BurnGauge.thin(points, limit: 60) }
+}
+#endif
