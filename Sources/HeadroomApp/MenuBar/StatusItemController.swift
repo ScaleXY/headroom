@@ -106,7 +106,7 @@ final class StatusItemController: NSObject {
         menu.addItem(withTitle: "Refresh Now", action: #selector(refresh), keyEquivalent: "r").target = self
         menu.addItem(.separator())
         menu.addItem(keepAwakeItem())
-        if fans.hasFans { menu.addItem(fanControlItem()) }
+        if FanControl.macHasFans { menu.addItem(fanControlItem()) }
         menu.addItem(.separator())
         menu.addItem(withTitle: "Settings…", action: #selector(settings), keyEquivalent: ",").target = self
         menu.addItem(withTitle: "Welcome Tour…", action: #selector(welcome), keyEquivalent: "").target = self

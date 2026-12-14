@@ -104,7 +104,7 @@ final class AppModel {
         }
     }
 
-    static func pricer(_ engine: PricingEngine) -> EventPricer {
+    nonisolated static func pricer(_ engine: PricingEngine) -> EventPricer {
         { event in
             let c = engine.price(event)
             return EventPrice(cost: ClassCost(input: c.input, cacheWrite: c.cacheWrite, cacheRead: c.cacheRead, output: c.output), priced: c.priced)
@@ -661,12 +661,13 @@ extension NotificationCenter {
 }
 
 extension Timer {
-    /// A timer on the main run loop that keeps firing while a menu is open.
+    /// A timer on the main run loop; unless `mode` says otherwise it keeps firing while a menu is open.
     @MainActor
-    static func onMain(every interval: TimeInterval, repeats: Bool = true, tolerance: TimeInterval, _ body: @escaping @MainActor () -> Void) -> Timer {
+    static func onMain(every interval: TimeInterval, repeats: Bool = true, tolerance: TimeInterval = 0, in mode: RunLoop.Mode = .common,
+                       _ body: @escaping @MainActor () -> Void) -> Timer {
         let timer = Timer(timeInterval: interval, repeats: repeats) { _ in MainActor.assumeIsolated(body) }
         timer.tolerance = tolerance
-        RunLoop.main.add(timer, forMode: .common)
+        RunLoop.main.add(timer, forMode: mode)
         return timer
     }
 }

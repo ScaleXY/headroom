@@ -97,7 +97,7 @@ public enum ClaudeUsageTextParser {
     /// `Oct 18 at 10:10am (Asia/Calcutta)` or `10:10am (Asia/Calcutta)`.
     private static func resetDate(_ text: String, now: Date) -> Date? {
         let months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
-        guard let m = text.wholeMatch(of: /(?:([a-z]{3})\S* +(\d+)(?: .*)? at |.* at )? *(\d+)(?::(\d+))? *([ap]m)? *(?:\((.*)\).*)?/.ignoresCase()),
+        guard let m = text.wholeMatch(of: /\ *(?:([a-z]{3})\S* +(\d+)(?: .*)? at |.* at )? *(\d+)(?::(\d+))? *([ap]m)? *(?:\((.*)\).*)?/.ignoresCase()),
               let hour = Int(m.3), hour <= 24 else { return nil }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = m.6.map(String.init).flatMap { TimeZone(identifier: $0) ?? TimeZone(abbreviation: $0) } ?? .current
