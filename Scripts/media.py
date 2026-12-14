@@ -81,6 +81,16 @@ def draw(body, size, out, css="", scale=1, transparent=False):
     sys.exit(f"Chrome couldn't draw {out} at {pixels[0]}x{pixels[1]}")
 
 
+def encode(inputs, graph, out, seconds, level="4.0", rate="11M", most="12M", buffer="24M"):
+    """H.264 High at 30 fps with the silent stereo AAC track app previews need."""
+    run("ffmpeg", "-y", "-loglevel", "error", *inputs, "-f", "lavfi", "-t", f"{seconds:.3f}",
+        "-i", "anullsrc=channel_layout=stereo:sample_rate=48000", "-filter_complex", graph,
+        "-map", "[out]", "-map", f"{inputs.count('-i')}:a", "-t", f"{seconds:.3f}",
+        "-c:v", "libx264", "-profile:v", "high", "-level", level, "-preset", "slow", "-pix_fmt", "yuv420p",
+        "-b:v", rate, "-maxrate", most, "-bufsize", buffer, "-r", "30",
+        "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", out)
+
+
 def label(text, color=None):
     """The line over a screenshot, with a glowing dot when it has a color."""
     dot = f'<i style="--c:{color}"></i>' if color else ""

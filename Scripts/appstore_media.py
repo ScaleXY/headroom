@@ -18,7 +18,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from media import BASE_CSS, ROOT, STATE, draw, fixture_renders, label, need, need_chrome, png_size, quietly, run, shot
+from media import BASE_CSS, ROOT, STATE, draw, encode, fixture_renders, label, need, need_chrome, png_size, quietly, run, shot
 
 OUT = ROOT / "appstore"
 W = 1440
@@ -190,13 +190,9 @@ def preview(frames, out, hold=3.4, fade=0.5):
         if i:
             graph.append(f"{last}[{i}:v]xfade=transition=fade:duration={fade}:offset={i * (hold - fade):.2f}[x{i}]")
             last = f"[x{i}]"
-    graph.append(f"{last}format=yuv420p[v]")
+    graph.append(f"{last}format=yuv420p[out]")
     total = len(frames) * (hold - fade) + fade
-    run("ffmpeg", "-y", "-loglevel", "error", *inputs, "-f", "lavfi", "-t", f"{total:.2f}",
-        "-i", "anullsrc=channel_layout=stereo:sample_rate=48000", "-filter_complex", ";".join(graph),
-        "-map", "[v]", "-map", f"{len(frames)}:a", "-c:v", "libx264", "-profile:v", "high", "-level", "4.0", "-preset", "slow",
-        "-b:v", "10M", "-maxrate", "12M", "-bufsize", "24M", "-r", 30, "-c:a", "aac", "-b:a", "256k",
-        "-movflags", "+faststart", "-t", f"{total:.2f}", out)
+    encode(inputs, ";".join(graph), out, total, rate="10M")
     return total
 
 

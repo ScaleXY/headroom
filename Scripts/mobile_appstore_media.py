@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).parent))
-from media import BASE_CSS, ROOT, STATE, draw, need, need_chrome, png_size, run
+from media import BASE_CSS, ROOT, STATE, draw, encode, need, need_chrome, png_size, run
 
 RAW = ROOT / "build/appstore-mobile/raw"
 OUT = ROOT / "appstore/mobile"
@@ -240,16 +240,6 @@ class Clip(NamedTuple):
 
 def still(path, *args):
     return ["-loop", "1", "-framerate", "30", *args, "-i", path]
-
-
-def encode(inputs, graph, out, seconds, level="4.0", rate="11M", most="12M", buffer="24M"):
-    """H.264 High at 30 fps with the silent stereo AAC track app previews need."""
-    run("ffmpeg", "-y", "-loglevel", "error", *inputs, "-f", "lavfi", "-t", f"{seconds:.3f}",
-        "-i", "anullsrc=channel_layout=stereo:sample_rate=48000", "-filter_complex", graph,
-        "-map", "[out]", "-map", f"{inputs.count('-i')}:a", "-t", f"{seconds:.3f}",
-        "-c:v", "libx264", "-profile:v", "high", "-level", level, "-preset", "slow", "-pix_fmt", "yuv420p",
-        "-b:v", rate, "-maxrate", most, "-bufsize", buffer, "-r", "30",
-        "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", out)
 
 
 def preview_clip(device, name):
