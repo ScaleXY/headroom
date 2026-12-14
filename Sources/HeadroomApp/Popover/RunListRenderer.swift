@@ -8,321 +8,248 @@ import HeadroomKit
 ///
 /// Colour: amber only for time and limits, rose only for a question, pearl (ink) for your turn
 /// and settled runs, blue for work moving.
-@MainActor
-enum RunListRenderer {
-    /// The whole list. `showFinished` opens the days' folded short sessions. Returns the height;
-    /// the measuring pass (`ctx == nil`) returns the same height as the drawing one.
-    @discardableResult
-    static func drawPage(_ page: RunsPageModel, showFinished: Bool = false, origin: CGPoint, width: CGFloat, theme t: Theme,
-                         ctx: CGContext?, out: RenderOutput? = nil) -> CGFloat {
-        if page.isEmpty { return RunCardRenderer.drawEmpty(origin: origin, width: width, theme: t, ctx: ctx, out: out) }
-        let c = Canvas(ctx, t, out, x: origin.x, y: origin.y, w: width)
-        let lead = page.leadID.flatMap { id in page.live.first { $0.id == id } }
-        if let lead {
-            // The card's region goes in before its buttons', so the buttons win over the card under them.
-            c.y += Canvas.card(origin, width, provider: lead.provider, theme: t, ctx: ctx, out: out,
-                               region: HitRegion(rect: .zero, tooltip: tooltip(lead), action: .openRun(lead.id), hover: 14)) { $0.lead(lead) }
-        } else if let receipt = page.receipt {
-            c.receipt(receipt)
+extension Canvas {
+    /// The whole list. `showFinished` opens the days' folded short sessions.
+    func runList(_ page: RunsPageModel, showFinished: Bool = false) {
+        guard !page.isEmpty else { return noRuns() }
+        let top = y, lead = page.live.first { $0.id == page.leadID }
+        func section(_ title: String, _ cards: [RunCardModel], color: NSColor? = nil, total: String? = nil, link: String? = nil, fold: String? = nil,
+                     short: [RunCardModel] = []) {
+            sectionHeader(title.uppercased(), color ?? t.muted2, total: total, link: link, height: y == top ? 22 : 32)
+            card(nil, inset: 4) {
+                y += 4
+                let top = y
+                for m in cards { runRow(m, first: y == top) }
+                if let fold { foldRow(fold, open: showFinished, first: y == top) }
+                for m in short { runRow(m, first: y == top) }
+                y += 4
+            }
         }
-        var first = lead == nil && page.receipt == nil
-        func section(_ label: String, color: NSColor? = nil, right: String? = nil, link: (String, HitRegion.Action)? = nil,
-                     _ cards: [RunCardModel], fold: (line: String, after: Int, open: Bool)? = nil) {
-            c.sectionHeader(label, color: color ?? t.muted2, right: right, link: link, top: first)
-            c.runRows(cards, fold: fold)
-            first = false
-        }
+        if let lead { leadCard(lead) } else if let receipt = page.receipt { self.receipt(receipt) }
         let rest = page.live.filter { $0.id != lead?.id }
         let needsYou = rest.filter { $0.phase == .asks || $0.phase == .yourTurn }, working = rest.filter { $0.phase == .working }
         if !needsYou.isEmpty {
-            section("\(lead == nil ? "" : "ALSO ")\(RunWords.needsYouSection.uppercased()) · \(needsYou.count)",
-                    color: needsYou.contains { $0.phase == .asks } ? t.rose : t.muted2, needsYou)
+            section("\(lead == nil ? "" : "ALSO ")\(RunWords.needsYouSection) · \(needsYou.count)", needsYou,
+                    color: needsYou.contains { $0.phase == .asks } ? t.rose : nil)
         }
-        if !working.isEmpty { section("\(RunWords.workingSection.uppercased()) · \(working.count)", working) }
+        if !working.isEmpty { section("\(RunWords.workingSection) · \(working.count)", working) }
         for day in page.days {
             // The cap is shared: one "more" link, on the first day that has runs past it.
-            let link: (String, HitRegion.Action)? = day.more > 0 ? ("+ \(day.more) more", .moreRecent)
-                : page.allRecent && day.id == page.days.last?.id ? ("Show fewer", .moreRecent) : nil
+            let fewer = page.allRecent && day.id == page.days.last?.id ? "Show fewer" : nil
             // A day's settled runs, then its short sessions folded into one line that opens them.
-            section(day.title.uppercased(), right: day.summary, link: link, day.cards + (showFinished ? day.short : []),
-                    fold: day.shortLine.map { ($0, day.cards.count, showFinished) })
+            section(day.title, day.cards, total: day.summary, link: day.more > 0 ? "+ \(day.more) more" : fewer, fold: day.shortLine,
+                    short: showFinished ? day.short : [])
         }
-        return c.y - origin.y
     }
 
-    /// What the row says, in words, on hover and to VoiceOver.
-    static func tooltip(_ c: RunCardModel) -> String {
-        var parts = [c.title, c.line.key.isEmpty ? c.stateText : c.line.key]
-        if let detail = c.line.detail { parts.append(detail) }
-        if c.phase != .settled, let label = c.hero?.label { parts.append(label) }
-        if let caption = c.hero?.sideCaption, c.live { parts.append(caption) }
-        if let limit = c.page?.limit { parts.append("pauses \(limit.pause) at the 5-hour limit") }
-        if let mac = c.mac { parts.append("on \(mac)") }
-        parts.append(c.subtitle)
-        return parts.joined(separator: " · ")
+    /// Nothing tracked yet: what makes a run appear, and one button to set it up.
+    private func noRuns() {
+        card(nil) {
+            y += 16
+            glyph(.planned, t.muted, x: x + 9, mid: y + 9, size: 16)
+            inset(34) {
+                text(RunsPageModel.emptyTitle, F.sf(14, 650), x: x, mid: y + 9, kern: -0.07)
+                y += 24
+                paragraph(TextBlock(RunsPageModel.emptyBody, F.sf(12, 450), t.muted, width: w, lineHeight: 16))
+                y += 12
+                pill(RunsPageModel.emptyAction, .azure, x: x, .connectAgents)
+            }
+            y += 44
+        }
     }
-}
 
-private extension Theme {
-    /// The colour of a key or badge in `tone`: pearl for neutral, the failure colour for a failure.
-    func key(_ tone: RunTone, _ m: RunCardModel) -> NSColor {
-        tone == .neutral ? ink.fade(0.82) : run(tone, glyph: m.glyph)
-    }
-}
-
-private extension Canvas {
     // MARK: Sections
 
     /// "TODAY" in the charts' caps; on the right the day's total, and a link after it.
-    func sectionHeader(_ label: String, color: NSColor, right total: String?, link: (String, HitRegion.Action)?, top: Bool) {
-        let h: CGFloat = top ? 22 : 32
-        let mid = y + h - 11
-        y += h
-        let caps = Text(label, F.tab(9.5, 700), color, kern: 0.95)
+    private func sectionHeader(_ label: String, _ color: NSColor, total: String?, link: String?, height: CGFloat) {
+        let mid = take(height).maxY - 11, caps = Text(label, F.tab(9.5, 700), color, kern: 0.95)
         draw(caps, x: x + 6, mid: mid)
-        var r = right - 6
-        if let (text, action) = link {
-            let l = Text(text, F.sf(11.5, 600), t.ink.fade(0.72))
-            draw(l, x: r, mid: mid, align: .right)
-            out?.add(CGRect(x: r - l.width - 7, y: mid - 10, width: l.width + 14, height: 20), action: action, hover: 7)
-            r -= l.width + 10
+        var edge = right - 6
+        if let link {
+            let link = Text(link, F.sf(11.5, 600), t.ink.fade(0.72))
+            out?.add(CGRect(edge - link.width - 7, mid - 10, link.width + 14, 20), action: .moreRecent, hover: 7)
+            trailing(link, &edge, mid: mid, gap: 10)
         }
-        if let total { text(total, F.tab(11.5, 550), t.muted, x: r, mid: mid, align: .right, fit: r - (x + 6 + caps.width + 12)) }
+        text(total, F.tab(11.5, 550), t.muted, x: edge, mid: mid, .right, fit: edge - x - caps.width - 18)
     }
 
     // MARK: Rows
 
-    static let titleLine: CGFloat = 16.5, rowPadTop: CGFloat = 9, secondLine: CGFloat = 15
-    static let tileX: CGFloat = 19, textX: CGFloat = 40
-
-    /// One list card of uniform two-line rows, each opening its run's page: the name (two lines before it's cut)
-    /// and the figure, then the state's key and what's going on, with the time on the right. `fold`, after that
-    /// many rows, is the line a day's short sessions fold into; the rows past it are those sessions, opened.
-    func runRows(_ cards: [RunCardModel], fold: (line: String, after: Int, open: Bool)?) {
-        let titles = cards.map { m -> (title: TextBlock, figure: Text?) in
-            let figure = m.line.figure.map { Text($0, F.tab(13, 650), m.phase == .settled ? t.ink.fade(0.85) : m.tone == .warn ? t.amber : t.ink) }
-            let marked = m.mac.map { !m.title.contains($0) } ?? false
-            let room = w - 8 - Self.textX - 10 - (figure.map { $0.width + 10 } ?? 0) - (marked ? 20 : 0)
-            return (TextBlock(m.title, F.sf(13, m.phase == .settled ? 550 : 600), m.phase == .settled ? t.ink.fade(0.88) : t.ink,
-                              width: max(room, 60), lineHeight: Self.titleLine, kern: -0.05, lines: 2), figure)
-        }
-        var heights = titles.map { Self.rowPadTop + $0.title.height + 3 + Self.secondLine + 9 }
-        if let fold { heights.insert(38, at: fold.after) }
-        let h = 4 * 2 + heights.reduce(0, +)
-        if let ctx { CardChrome.draw(CGRect(x: x, y: y, width: w, height: h), provider: nil, theme: t, ctx: ctx) }
-        var top = y + 4
-        y += h
-        for (i, rh) in heights.enumerated() {
-            let r = CGRect(x: x + 4, y: top, width: w - 4 * 2, height: rh)
-            top += rh
-            // The hairline between two lines, from the text to near the line's end.
-            if i > 0 { ctx?.fill(CGRect(x: r.minX + Self.textX, y: r.minY, width: r.width - Self.textX - 8, height: 0.5), t.separator) }
-            if let fold, i == fold.after {
-                let disc = CGRect(x: r.minX + Self.tileX - 9, y: r.midY - 9, width: 18, height: 18)
-                ctx?.fill(oval(disc), t.ink.fade(0.07))
-                glyph(.more, t.muted, center: CGPoint(x: disc.midX, y: disc.midY), size: 10)
-                text(fold.line, F.tab(12, 550), t.muted, x: r.minX + Self.textX, mid: r.midY, fit: r.width - Self.textX - 30)
-                chevron(up: fold.open, center: CGPoint(x: r.maxX - 14, y: r.midY), t.muted2)
-                out?.add(r, tooltip: fold.open ? "Fold the short sessions" : "Short sessions that only kept a plan list: show them",
-                         action: .toggleFinished, hover: 10)
-            } else {
-                let j = fold.map { i > $0.after ? i - 1 : i } ?? i
-                runRow(cards[j], title: titles[j].title, figure: titles[j].figure, r)
-                out?.add(r, tooltip: RunListRenderer.tooltip(cards[j]), action: .openRun(cards[j].id), hover: 10)
-            }
-        }
+    /// The next `height` of a list card, under a hairline from the text to near its end.
+    private func line(_ height: CGFloat, first: Bool) -> CGRect {
+        if !first { ctx?.fill(CGRect(x + 40, y, w - 48, 0.5), t.separator) }
+        return take(height)
     }
 
-    func runRow(_ m: RunCardModel, title: TextBlock, figure: Text?, _ r: CGRect) {
+    /// The line a day's short sessions fold into.
+    private func foldRow(_ text: String, open: Bool, first: Bool) {
+        let r = line(38, first: first)
+        ctx?.fill(circle(CGPoint(x: x + 19, y: r.midY), 9), t.ink.fade(0.07))
+        glyph(.more, t.muted, x: x + 19, mid: r.midY, size: 10)
+        self.text(text, F.tab(12, 550), t.muted, x: x + 40, mid: r.midY, fit: w - 70)
+        chevron(open ? .up : .down, x: right - 14, mid: r.midY, t.muted2)
+        out?.add(r, tooltip: open ? "Fold the short sessions" : "Short sessions that only kept a plan list: show them", action: .toggleFinished, hover: 10)
+    }
+
+    /// A two-line row that opens its run's page: the name (two lines before it's cut) and the figure, then the state's
+    /// key and what's going on, with the time on the right.
+    private func runRow(_ m: RunCardModel, first: Bool) {
+        let settled = m.phase == .settled, calm = m.tone.calm, tone = t.run(m.tone, glyph: m.glyph), left = x + 40, icon = x + 19
+        let figure = m.line.figure.map { Text($0, F.tab(13, 650), settled ? t.ink.fade(0.85) : m.tone == .warn ? t.amber : t.ink) }
+        let end = right - 10 - (figure.map { $0.width + 10 } ?? 0), marked = m.mac.map { !m.title.contains($0) } ?? false
+        let title = TextBlock(m.title, F.sf(13, settled ? 550 : 600), settled ? t.ink.fade(0.88) : t.ink, width: max(end - left - (marked ? 20 : 0), 60),
+                              lineHeight: 16.5, kern: -0.05, lines: 2)
+        let r = line(title.height + 36, first: first), mid = r.minY + 17.25, second = r.maxY - 16.5
+        out?.add(r, tooltip: m.tooltip, action: .openRun(m.id), hover: 10)
         guard let ctx else { return }
-        let firstMid = r.minY + Self.rowPadTop + Self.titleLine / 2
-        let second = r.minY + Self.rowPadTop + title.height + 3 + Self.secondLine / 2
-        let icon = CGPoint(x: r.minX + Self.tileX, y: firstMid), tone = t.run(m.tone, glyph: m.glyph)
-        if m.phase != .settled {
-            runTile(m, CGRect(x: icon.x - 10, y: icon.y - 10, width: 20, height: 20), badge: true)
+        if !settled {
+            runTile(m, CGRect(icon - 10, mid - 10, 20, 20), badge: true)
         } else {
             // The state as a glyph in a tinted disc; a quiet run's is a moon.
-            ctx.fill(circle(icon, 9), (m.tone.calm ? t.ink : tone).fade(m.tone.calm ? 0.08 : 0.15))
+            ctx.fill(circle(CGPoint(x: icon, y: mid), 9), (calm ? t.ink : tone).fade(calm ? 0.08 : 0.15))
             if m.glyph == .stale {
                 let moon = CGMutablePath()
-                moon.addEllipse(in: CGRect(x: icon.x - 4.5, y: icon.y - 4.5, width: 9, height: 9))
-                moon.addEllipse(in: CGRect(x: icon.x - 1, y: icon.y - 7, width: 8.5, height: 8.5))
-                ctx.withState {
-                    ctx.addPath(moon)
-                    ctx.setFillColor(tone.cgColor)
-                    ctx.fillPath(using: .evenOdd)
-                }
+                moon.addEllipse(in: CGRect(icon - 4.5, mid - 4.5, 9, 9))
+                moon.addEllipse(in: CGRect(icon - 1, mid - 7, 8.5, 8.5))
+                ctx.fill(moon, tone, rule: .evenOdd)
             } else {
-                glyph(m.glyph, m.tone.calm ? t.ink.fade(0.72) : tone, center: icon, size: 10)
+                glyph(m.glyph, calm ? t.ink.fade(0.72) : tone, x: icon, mid: mid, size: 10)
             }
         }
-        let tx = r.minX + Self.textX, edge = r.maxX - 10
-        title.draw(x: tx, top: r.minY + Self.rowPadTop - 1.5, in: ctx)
-        if let mac = m.mac, !m.title.contains(mac) {
-            // The last line's end, roughly: the mark sits after a one-line title, else at the right.
-            let lastW = title.height > Self.titleLine + 1 ? 0 : Text(m.title, F.sf(13, 600), t.ink, kern: -0.05).width
-            let mx = lastW > 0 ? tx + lastW + 6 : edge - (figure.map { $0.width + 10 } ?? 0) - 16
-            symbol("desktopcomputer", t.muted, in: CGRect(x: mx, y: firstMid - 5.5, width: 14, height: 11), weight: .medium)
+        draw(title, x: left, top: r.minY + 7.5)
+        if marked {
+            // The mark sits after a one-line title, else at the right.
+            let after = title.height > 17.5 ? end - 16 : left + Text(m.title, F.sf(13, 600), t.ink, kern: -0.05).width + 6
+            symbol("desktopcomputer", t.muted, in: CGRect(after, mid - 5.5, 14, 11), weight: .medium)
         }
-        figure?.draw(x: edge, capCenter: firstMid, align: .right, in: ctx)
-        // The second line: the key in its colour, what's going on, the time on the right.
-        var room = edge
-        if let time = m.line.time {
-            let tt = Text(time, F.tab(11.5, 550), t.muted)
-            tt.draw(x: edge, capCenter: second, align: .right, in: ctx)
-            room -= tt.width + 10
-        }
-        let key = Text(m.line.key, F.tab(11.5, 650), t.key(m.line.keyTone, m), fit: room - tx)
-        key.draw(x: tx, capCenter: second, in: ctx)
-        if let detail = m.line.detail, !detail.isEmpty, room - tx - key.width - 7 > 24 {
-            Text(detail, F.tab(11.5, 500), t.muted, fit: room - tx - key.width - 7).draw(x: tx + key.width + 7, capCenter: second, in: ctx)
-        }
+        var edge = right - 10
+        if let figure { draw(figure, x: edge, mid: mid, align: .right) }
+        trailing(m.line.time.map { Text($0, F.tab(11.5, 550), t.muted) }, &edge, mid: second, gap: 10)
+        // The key in its colour: pearl for neutral, the failure colour for a failure.
+        let key = Text(m.line.key, F.tab(11.5, 650), m.line.keyTone == .neutral ? t.ink.fade(0.82) : t.run(m.line.keyTone, glyph: m.glyph), fit: edge - left)
+        draw(key, x: left, mid: second)
+        let room = edge - left - key.width - 7
+        if room > 24 { text(m.line.detail, F.tab(11.5, 500), t.muted, x: left + key.width + 7, mid: second, fit: room) }
     }
 
     // MARK: Lead card
 
     /// The most pressing run, opened in place. Clicking it opens its page; its buttons act.
-    func lead(_ m: RunCardModel) {
-        y += 14 - 1
-        runHeader(m, lead: true)
-        y += 11
-        badge(m)
-        switch m.phase {
-        case .asks:
+    private func leadCard(_ m: RunCardModel) {
+        // The card's region goes in before its buttons', so the buttons win over the card under them.
+        card(m.provider, region: HitRegion(rect: .zero, tooltip: m.tooltip, action: .openRun(m.id), hover: 14)) {
+            y += 13
+            runHeader(m, lead: true)
+            y += 11
+            if let lead = m.lead { badge(lead, glyph: m.glyph) }
             if let q = m.question {
+                // Behind a rose rule: who asks, the question and the answers offered, then the buttons that go to the session.
                 y += 10
-                leadQuestion(q, m)
+                let top = y
+                inset(12) {
+                    if !q.asker.isEmpty { text(q.asker, F.sf(11.5, 600), t.rose, x: x, mid: take(17).minY + 7, fit: w) }
+                    question(q, lines: 5, gap: 5)
+                }
+                ctx?.fill(rounded(CGRect(x, top + 1, 2.5, y - top - 2), 1.25), t.rose)
+                runButtons(m, gap: 11)
             }
-            leadMeter(m, compact: true)
-        case .yourTurn:
             if let lead = m.lead, !lead.rows.isEmpty {
                 y += 10
                 // "WHAT'S LEFT · 3" and up to three of the open tasks, yours first and marked.
-                if let title = lead.rowsTitle {
-                    text(title.uppercased(), F.tab(9.5, 700), t.muted2, kern: 0.9, x: x, mid: y + 6)
-                    y += 16
-                }
-                lead.rows.forEach { taskRow($0) }
+                if let title = lead.rowsTitle { text(title.uppercased(), F.tab(9.5, 700), t.muted2, x: x, mid: take(16).minY + 6, kern: 0.9) }
+                for row in lead.rows { taskRow(row, run: m.id) }
             }
-            leadMeter(m, compact: false)
-            runButtons(m, verb: "Reply")
-        case .working, .settled:
-            leadMeter(m, compact: false)
-            if let note = m.lead?.note {
+            leadMeter(m, compact: m.phase == .asks)
+            if m.phase == .yourTurn { runButtons(m) }
+            if let lead = m.lead, let note = lead.note {
                 y += 10
                 // One line under the meter: what it's doing, or the limit's pause in amber with its glyph.
-                let warn = m.lead?.noteTone == .warn
-                let block = TextBlock(note, F.sf(12, warn ? 600 : 500), warn ? t.amber : t.muted, width: w - (warn ? 16 : 0), lineHeight: 16, lines: 2)
-                if let ctx, warn { Glyph.pause(in: CGRect(x: x, y: y + 3.5, width: 8, height: 9), color: t.amber, ctx: ctx) }
-                draw(block, x: x + (warn ? 16 : 0), top: y)
-                y += block.height
+                let warn = lead.noteTone == .warn
+                if warn { pause(t.amber, in: CGRect(x, y + 3.5, 8, 9)) }
+                inset(warn ? 16 : 0) {
+                    paragraph(TextBlock(note, F.sf(12, warn ? 600 : 500), warn ? t.amber : t.muted, width: w, lineHeight: 16, lines: 2))
+                }
             }
+            y += 14
         }
-        y += 14
     }
 
     /// The state as a pill: a dot and the key in a wash of the state's colour (pearl for your turn),
     /// then how long it's been.
-    func badge(_ m: RunCardModel) {
-        guard let lead = m.lead else { return }
-        defer { y += 22 }
-        guard let ctx else { return }
-        let neutral = lead.tone == .neutral
-        let color = neutral ? t.ink : t.run(lead.tone, glyph: m.glyph)
-        let label = Text(lead.badge, F.sf(12, 650), color)
-        let pill = CGRect(x: x, y: y, width: 8 + 7 + 6 + label.width + 10, height: 22)
-        ctx.box(pill, 11, color.fade(neutral ? (t.isDark ? 0.10 : 0.07) : (t.isDark ? 0.15 : 0.11)),
-                stroke: color.fade(neutral ? (t.isDark ? 0.16 : 0.12) : 0.3), 0.75)
-        dot(x: pill.minX + 8, mid: pill.midY, d: 7, color, glow: lead.tone.calm ? nil : 6)
-        label.draw(x: pill.minX + 8 + 7 + 6, capCenter: pill.midY, in: ctx)
-        if let since = lead.since { text(since, F.tab(11.5, 500), t.muted, x: pill.maxX + 8, mid: pill.midY, fit: right - pill.maxX - 8) }
-    }
-
-    /// The question in its own words behind a rose rule, the answers offered, and the buttons
-    /// that go to the session.
-    func leadQuestion(_ q: RunQuestionModel, _ m: RunCardModel) {
-        let tx = x + 12, top = y
-        if !q.asker.isEmpty {
-            text(q.asker, F.sf(11.5, 600), t.rose, x: tx, mid: y + 7, fit: w - 12)
-            y += 17
-        }
-        let text = TextBlock(q.text, F.sf(13.5, 500), t.ink, width: w - 12, lineHeight: 18.5, kern: -0.05, lines: 5)
-        draw(text, x: tx, top: y)
-        y += text.height
-        if let offered = offered(q, width: w - 12) {
-            y += 5 + offered.height
-            draw(offered, x: tx, top: y - offered.height)
-        }
-        ctx?.fill(rounded(CGRect(x: x, y: top + 1, width: 2.5, height: y - top - 2), 1.25), t.rose)
-        runButtons(m, gap: 11)
+    private func badge(_ lead: RunLeadModel, glyph: RunGlyph) {
+        let neutral = lead.tone == .neutral, color = neutral ? t.ink : t.run(lead.tone, glyph: glyph)
+        let label = Text(lead.badge, F.sf(12, 650), color), r = take(22).part(width: label.width + 31), dark = t.isDark
+        ctx?.box(r, 11, color.fade(neutral ? (dark ? 0.10 : 0.07) : dark ? 0.15 : 0.11), stroke: color.fade(neutral ? (dark ? 0.16 : 0.12) : 0.3), 0.75)
+        dot(x: r.minX + 8, mid: r.midY, d: 7, color, glow: lead.tone.calm ? nil : 6)
+        draw(label, x: r.minX + 21, mid: r.midY)
+        text(lead.since, F.tab(11.5, 500), t.muted, x: r.maxX + 8, mid: r.midY, fit: right - r.maxX - 8)
     }
 
     /// 12 pt under what's above: the percent (or agents finished) with its counts, the time on the right, then
     /// the task map. `compact` keeps it to a line and the map, under a question.
-    func leadMeter(_ m: RunCardModel, compact: Bool) {
+    private func leadMeter(_ m: RunCardModel, compact: Bool) {
         y += 12
         guard let hero = m.hero else { return }
-        let numH: CGFloat = compact ? 16 : 30, map = CGRect(x: x, y: y + numH + (compact ? 6 : 9 + 14 + 6), width: w, height: 12)
-        defer { y = map.maxY }
-        guard let ctx else { return }
+        let font = F.tab(11.5, 500)
         if compact {
-            Text([Text(hero.number + hero.unit, F.tab(13, 700), t.ink), Text("  " + hero.label, F.tab(11.5, 500), t.muted)])
-                .draw(x: x, capCenter: y + numH / 2, in: ctx)
+            draw(Text([Text(hero.number + hero.unit, F.tab(13, 700), t.ink), Text("  " + hero.label, font, t.muted)]), x: x, mid: y + 8)
+            y += 22
         } else {
-            let base = baseline(top: y, font: F.tab(32, 700), lineHeight: numH), labelMid = y + numH + 9 + 7
+            let base = baseline(top: y, font: F.tab(32, 700), lineHeight: 30), mid = y + 46
+            var edge = right
             heroNumber(hero, 32, unit: 14, kern: -1.4, x: x - 1, baseline: base, gap: 2, lift: 1)
-            if let side = hero.side { text(side, F.tab(20, 700), t.ink, kern: -0.6, x: right, baseline: base, align: .right) }
-            let caption = hero.sideCaption.map { Text($0, F.tab(11.5, 500), t.muted) }
-            caption?.draw(x: right, capCenter: labelMid, align: .right, in: ctx)
-            text(hero.label, F.tab(11.5, 500), t.muted, x: x, mid: labelMid, fit: w - (caption.map { $0.width + 12 } ?? 0))
+            text(hero.side, F.tab(20, 700), x: right, baseline: base, .right, kern: -0.6)
+            trailing(hero.sideCaption.map { Text($0, font, t.muted) }, &edge, mid: mid, gap: 12)
+            text(hero.label, font, t.muted, x: x, mid: mid, fit: edge - x)
+            y += 59
         }
-        taskMap(m, map, barInset: 2)
+        taskMap(m, take(12))
     }
 
     // MARK: The day's receipt
 
     /// With nothing live: what the day's runs cost, how long the agents worked, a block per run as
     /// wide as its work, and how they ended.
-    func receipt(_ r: RunDayReceipt) {
-        let pad: CGFloat = 14, h: CGFloat = pad + 12 + 12 + 34 + 6 + 14 + 12 + 10 + 10 + 14 + pad
-        defer { self.y += h }
-        guard let ctx else { return }
-        CardChrome.draw(CGRect(x: x, y: y, width: w, height: h), provider: nil, theme: t, ctx: ctx)
-        let x = self.x + pad, w = self.w - pad * 2
-        var y = self.y + pad
-        Text(r.title.uppercased(), F.tab(9.5, 700), t.muted2, kern: 0.95).draw(x: x, capCenter: y + 6, in: ctx)
-        y += 12 + 12
-        let bigFont = F.tab(34, 700)
-        let base = baseline(top: y, font: bigFont, lineHeight: 34)
-        // The cost leads when the runs are priced, with the dollar sign raised; else the time worked.
-        let lead = r.cost ?? r.worked
-        if lead.hasPrefix("$") {
-            let sign = Text("$", F.sf(16, 650), t.ink.fade(0.8))
-            sign.draw(x: x, baseline: base - bigFont.capHeight + F.sf(16, 650).capHeight, in: ctx)
-            Text(String(lead.dropFirst()), bigFont, t.ink, kern: -1.4).draw(x: x + sign.width + 1, baseline: base, in: ctx)
-        } else {
-            Text(lead, bigFont, t.ink, kern: -1.4).draw(x: x, baseline: base, in: ctx)
-        }
-        if r.cost != nil { Text(r.worked, F.tab(22, 700), t.ink, kern: -0.6).draw(x: x + w, baseline: base, align: .right, in: ctx) }
-        y += 34 + 6
-        Text(r.cost != nil ? r.costCaption : r.workedCaption, F.sf(11.5, 500), t.muted).draw(x: x, capCenter: y + 7, in: ctx)
-        Text(r.cost != nil ? r.workedCaption : r.costCaption, F.sf(11.5, 500), t.muted).draw(x: x + w, capCenter: y + 7, align: .right, in: ctx)
-        y += 14 + 12
-        // A block per run: settled work in pearl, work left open hatched, failures in their colour.
-        var bx = x
-        for (s, bw) in zip(r.segments, shareWidths(r.segments.map(\.weight), avail: w, gap: 3, minimum: 6)) {
-            let shape = rounded(CGRect(x: bx, y: y, width: bw, height: 10), 5)
-            bx += bw + 3
-            if s.failed {
-                ctx.fill(shape, t.failure.fade(0.55))
-            } else if s.tone == .quiet {
-                ctx.fill(shape, t.ink.fade(t.isDark ? 0.12 : 0.10))
-                ctx.hatch(shape, t.ink.fade(t.isDark ? 0.45 : 0.38), spacing: 3.5)
-            } else {
-                ctx.fillVertical(shape, t.ink.fade(t.isDark ? 0.62 : 0.52), t.ink.fade(t.isDark ? 0.48 : 0.40))
+    private func receipt(_ r: RunDayReceipt) {
+        card(nil) {
+            y += 14
+            text(r.title.uppercased(), F.tab(9.5, 700), t.muted2, x: x, mid: y + 6, kern: 0.95)
+            y += 24
+            // The cost leads when the runs are priced, with the dollar sign raised; else the time worked.
+            let font = F.tab(34, 700), signFont = F.sf(16, 650), base = baseline(top: y, font: font, lineHeight: 34), lead = r.cost ?? r.worked
+            let priced = lead.hasPrefix("$"), sign = Text(priced ? "$" : "", signFont, t.ink.fade(0.8))
+            draw(sign, x: x, baseline: base - font.capHeight + signFont.capHeight)
+            text(String(lead.dropFirst(priced ? 1 : 0)), font, x: priced ? x + sign.width + 1 : x, baseline: base, kern: -1.4)
+            if r.cost != nil { text(r.worked, F.tab(22, 700), x: right, baseline: base, .right, kern: -0.6) }
+            let captions = r.cost == nil ? [r.workedCaption, r.costCaption] : [r.costCaption, r.workedCaption]
+            text(captions[0], F.sf(11.5, 500), t.muted, x: x, mid: y + 47)
+            text(captions[1], F.sf(11.5, 500), t.muted, x: right, mid: y + 47, .right)
+            // A block per run: settled work in pearl, work left open hatched, failures in their colour.
+            let track = take(10, gap: 66), dark = t.isDark
+            var left: CGFloat = 0
+            for (s, width) in zip(r.segments, shareWidths(r.segments.map(\.weight), avail: w, gap: 3, minimum: 6)) {
+                let shape = rounded(track.part(left, width: width), 5)
+                left += width + 3
+                if s.failed {
+                    ctx?.fill(shape, t.failure.fade(0.55))
+                } else if s.tone == .quiet {
+                    ctx?.fill(shape, t.ink.fade(dark ? 0.12 : 0.10))
+                    ctx?.hatch(shape, t.ink.fade(dark ? 0.45 : 0.38), spacing: 3.5)
+                } else {
+                    ctx?.fillVertical(shape, t.ink.fade(dark ? 0.62 : 0.52), t.ink.fade(dark ? 0.48 : 0.40))
+                }
             }
+            text(r.outcomes, F.tab(12, 550), t.ink.fade(0.8), x: x, mid: y + 17, fit: w)
+            y += 38
         }
-        y += 10 + 10
-        text(r.outcomes, F.tab(12, 550), t.ink.fade(0.8), x: x, mid: y + 7, fit: w)
+    }
+}
+
+private extension RunCardModel {
+    /// What the row says, in words, on hover and to VoiceOver.
+    var tooltip: String {
+        let parts = [title, line.key.isEmpty ? stateText : line.key, line.detail, phase == .settled ? nil : hero?.label, live ? hero?.sideCaption : nil,
+                     page?.limit.map { "pauses \($0.pause) at the 5-hour limit" }, mac.map { "on \($0)" }, subtitle]
+        return parts.compactMap(\.self).joined(separator: " · ")
     }
 }

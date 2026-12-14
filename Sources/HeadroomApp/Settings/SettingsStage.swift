@@ -52,10 +52,9 @@ extension Stage {
     /// The popover as it looks with an update waiting: header, banner, and the card under it.
     private func update(_ live: AppUpdater.State) {
         let state = live.offersUpdate ? live : .available(nextVersion), card = claudeCard
-        let popover = PopoverPage.Popover(theme: t) { y, ctx in
-            let c = Canvas(ctx, t, x: PopoverChrome.pad, y: y, w: width)
+        let popover = PopoverPage.Popover(theme: t) { c in
             c.updateBanner(state)
-            return UpdateBannerRenderer.space + c.paceCard(card)
+            c.paceCard(card)
         }
         fitted(popover.size, top: 40, bottom: 64) {
             ctx.fill(rounded(CGRect(origin: .zero, size: popover.size), PopoverChrome.radius), t.windowFill, shadow: black(t.isDark ? 0.5 : 0.2),
@@ -117,11 +116,9 @@ extension Stage {
     @discardableResult
     private func runPage(_ run: TaskRun, top: CGFloat, _ ctx: CGContext?) -> CGFloat {
         let card = RunsPresenter(now: Demo.now).card(run)
-        var height: CGFloat = 0
-        scaled(runScale, x: rect.midX - width * runScale / 2, y: top) {
-            height = RunPageRenderer.draw(card, style: settings.runPageStyle, origin: .zero, width: width, theme: t, ctx: ctx)
-        }
-        return height
+        let c = Canvas(ctx, t, w: width)
+        scaled(runScale, x: rect.midX - width * runScale / 2, y: top) { c.runPage(card, style: settings.runPageStyle) }
+        return c.y
     }
 
     /// Runs › Layout: a run's page in the chosen style, in a popover-sized frame, so a change shows

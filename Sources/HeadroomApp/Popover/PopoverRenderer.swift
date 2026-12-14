@@ -76,6 +76,24 @@ extension Canvas {
         text(Text.shorten(title.since, font: sinceFont, width: room), sinceFont, t.muted, x: x + 3, mid: y + 21)
     }
 
+    /// The Activity tab's stack: the summary, a card per provider, past weeks and recent runs.
+    func activityTab(_ summary: ActivitySummaryModel?, _ cards: [ActivityCardModel], mode: ActivityMode, breakdown: BreakdownKind,
+                     weeks: [PastWeeksModel], recent: RecentRunsModel? = nil) {
+        if let summary {
+            summaryCard(summary)
+            y += 10
+        }
+        column(cards, \.provider) { activityCard($0, mode: mode, breakdown: breakdown) }
+        y += 16
+        pastWeeks(weeks)
+        if let recent {
+            y += 12
+            recentRuns(recent)
+            y += 4
+        }
+        y += 2
+    }
+
     /// A run's page: "‹ Runs" back to the list on the left, where the run sits on the right.
     func runCrumb(position: String?) {
         let label = Text("Runs", F.sf(12.5, 600), t.azure), mid = y + 13

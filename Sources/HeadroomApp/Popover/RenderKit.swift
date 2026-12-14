@@ -83,14 +83,17 @@ extension Painter {
         if let pen { block?.draw(x: x, top: top, in: pen) }
     }
 
-    /// One run of text in `color` (ink unless told otherwise), its capitals centered on `mid`.
-    func text(_ s: String, _ font: NSFont, _ color: NSColor? = nil, x: CGFloat, mid: CGFloat, _ align: NSTextAlignment = .left, kern: CGFloat = 0) {
-        if pen != nil { draw(Text(s, font, color ?? t.ink, kern: kern), x: x, mid: mid, align: align) }
+    /// One run of text in `color` (ink unless told otherwise), its capitals centered on `mid`, cut with an ellipsis to `fit`.
+    func text(_ s: String?, _ font: NSFont, _ color: NSColor? = nil, x: CGFloat, mid: CGFloat, _ align: NSTextAlignment = .left, kern: CGFloat = 0,
+              fit: CGFloat? = nil) {
+        guard pen != nil, let s else { return }
+        let color = color ?? t.ink
+        draw(fit.map { Text(s, font, color, kern: kern, fit: $0) } ?? Text(s, font, color, kern: kern), x: x, mid: mid, align: align)
     }
 
-    func text(_ s: String, _ font: NSFont, _ color: NSColor? = nil, x: CGFloat, baseline: CGFloat, _ align: NSTextAlignment = .left,
+    func text(_ s: String?, _ font: NSFont, _ color: NSColor? = nil, x: CGFloat, baseline: CGFloat, _ align: NSTextAlignment = .left,
               kern: CGFloat = 0) {
-        if pen != nil { draw(Text(s, font, color ?? t.ink, kern: kern), x: x, baseline: baseline, align: align) }
+        if pen != nil, let s { draw(Text(s, font, color ?? t.ink, kern: kern), x: x, baseline: baseline, align: align) }
     }
 
     /// One run in a line box `line` tall from `top`, as CSS sets it.
@@ -108,6 +111,15 @@ extension Painter {
             image.draw(in: CGRect(rect.midX - s.width * k / 2, rect.midY - s.height * k / 2, s.width * k, s.height * k), from: .zero,
                        operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
         }
+    }
+
+    func glyph(_ glyph: Glyph, _ color: NSColor, in rect: CGRect) {
+        if let pen { glyph(in: rect, color: color, ctx: pen) }
+    }
+
+    /// Pause bars: a 5-hour limit.
+    func pause(_ color: NSColor, in rect: CGRect) {
+        if let pen { Glyph.pause(in: rect, color: color, ctx: pen) }
     }
 
     /// Status dot with a soft halo (freshness and footer).
@@ -136,47 +148,81 @@ extension Painter {
     }
 }
 
-/// One render pass over a card. While measuring, `ctx` is nil: every drawing call does nothing, so the
-/// code that draws a card is also the code that measures it. Pieces lay themselves out from the cursor
-/// (`x`, `y`, `w`: the content's left edge, the next free line, and the width) and move `y` past themselves.
+/// A painter that lays out from a cursor: `x`, `y` and `w` are the column's left edge, its next free line and its width.
+/// Pieces draw at the cursor and move `y` past themselves.
 @MainActor
-final class Canvas: Painter {
+protocol Column: Painter, AnyObject {
+    var x: CGFloat { get set }
+    var y: CGFloat { get set }
+    var w: CGFloat { get set }
+}
+
+extension Column {
+    var right: CGFloat { x + w }
+
+    /// The next `height` of the column, `gap` under what's above.
+    func take(_ height: CGFloat, gap: CGFloat = 0) -> CGRect {
+        y += gap + height
+        return CGRect(x, y - height, w, height)
+    }
+
+    func paragraph(_ block: TextBlock, indent: CGFloat = 0) {
+        draw(block, x: x + indent, top: y)
+        y += block.height
+    }
+
+    /// `body` in a column narrower by `left` and `right`.
+    func inset(_ left: CGFloat, _ right: CGFloat = 0, _ body: () -> Void) {
+        let before = (x, w)
+        (x, w) = (x + left, w - left - right)
+        body()
+        (x, w) = before
+    }
+
+    /// `text` ending at `edge`, which moves `gap` left of it for what comes before.
+    func trailing(_ text: Text?, _ edge: inout CGFloat, mid: CGFloat, gap: CGFloat) {
+        guard let text else { return }
+        draw(text, x: edge, mid: mid, align: .right)
+        edge -= text.width + gap
+    }
+}
+
+/// One render pass over a card. While measuring, `ctx` is nil: every drawing call does nothing, so the
+/// code that draws a card is also the code that measures it.
+@MainActor
+final class Canvas: Column {
     private(set) var ctx: CGContext?, out: RenderOutput?
     let t: Theme
     var x: CGFloat, y: CGFloat, w: CGFloat
-    var right: CGFloat { x + w }
     var pen: CGContext? { ctx }
 
     init(_ ctx: CGContext?, _ t: Theme, _ out: RenderOutput? = nil, x: CGFloat = 0, y: CGFloat = 0, w: CGFloat = 0) {
         (self.ctx, self.t, self.out, self.x, self.y, self.w) = (ctx, t, out, x, y, w)
     }
 
-    /// A card at the cursor, as wide as the canvas: `body` runs once to measure and, when drawing, again over the card's
-    /// surface, with its cursor at the card's top and 14 in from its sides. Returns the height `body` advanced by.
-    /// `region` makes the whole card one region, under the ones `body` adds.
-    @discardableResult
-    func card(_ provider: Provider?, state: PacingState? = nil, region: HitRegion? = nil, _ body: () -> Void) -> CGFloat {
-        let before = (ctx, out, x, w), top = y
-        func pass(_ ctx: CGContext?, _ out: RenderOutput?) -> CGFloat {
-            (self.ctx, self.out, x, y, w) = (ctx, out, before.2 + 14, top, before.3 - 28)
-            body()
-            defer { (self.ctx, self.out, x, w) = before }
-            return y - top
-        }
-        let h = pass(nil, nil), rect = CGRect(x, top, w, h)
-        if ctx != nil || out != nil {
-            if let region { out?.add(rect, tooltip: region.tooltip, action: region.action, hover: region.hover) }
-            if let ctx { CardChrome.draw(rect, provider: provider, theme: t, ctx: ctx, state: state) }
-            _ = pass(ctx, out)
-        }
-        y = top + h
-        return h
+    /// `body` at the cursor, `inset` in from the sides of what `surface` draws behind it: it runs once to measure and, when
+    /// drawing, again over the surface.
+    func backed(inset: CGFloat, by surface: (CGRect) -> Void, _ body: () -> Void) {
+        let pass = (ctx, out), top = y
+        (ctx, out) = (nil, nil)
+        self.inset(inset, inset, body)
+        (ctx, out) = pass
+        guard ctx != nil || out != nil else { return }
+        surface(CGRect(x, top, w, y - top))
+        y = top
+        self.inset(inset, inset, body)
     }
 
-    static func card(_ origin: CGPoint, _ width: CGFloat, provider: Provider?, theme: Theme, ctx: CGContext?, out: RenderOutput?, region: HitRegion? = nil,
-                     _ body: (Canvas) -> Void) -> CGFloat {
-        let c = Canvas(ctx, theme, out, x: origin.x, y: origin.y, w: width)
-        return c.card(provider, region: region) { body(c) }
+    /// A card at the cursor, as wide as the canvas. Returns the height `body` advanced by. `region` makes the whole card one
+    /// region, under the ones `body` adds.
+    @discardableResult
+    func card(_ provider: Provider?, state: PacingState? = nil, region: HitRegion? = nil, inset: CGFloat = 14, _ body: () -> Void) -> CGFloat {
+        let top = y
+        backed(inset: inset, by: { rect in
+            if let region { out?.add(rect, tooltip: region.tooltip, action: region.action, hover: region.hover) }
+            if let ctx { CardChrome.draw(rect, provider: provider, theme: t, ctx: ctx, state: state) }
+        }, body)
+        return y - top
     }
 
     /// `cards` from the cursor down, 10 pt apart, each a region to share its provider from, under the ones in it.
@@ -189,19 +235,11 @@ final class Canvas: Painter {
         }
     }
 
-    /// The run cards' order: the kerning before the place, `align` by name.
-    func text(_ s: String, _ font: NSFont, _ color: NSColor, kern: CGFloat = 0, x: CGFloat, mid: CGFloat, align: NSTextAlignment = .left) {
-        if ctx != nil { draw(Text(s, font, color, kern: kern), x: x, mid: mid, align: align) }
-    }
-
-    func text(_ s: String, _ font: NSFont, _ color: NSColor, kern: CGFloat = 0, x: CGFloat, baseline: CGFloat, align: NSTextAlignment = .left) {
-        if ctx != nil { draw(Text(s, font, color, kern: kern), x: x, baseline: baseline, align: align) }
-    }
-
-    /// A section's heading over its card: the title on the left, what it sums to on the right.
-    func sectionTitle(_ title: String, right: Text) {
-        text(title, F.sf(15, 650), x: x + 3, mid: y + 14, kern: -0.15)
-        draw(right, x: self.right - 3, mid: y + 14, align: .right)
+    /// A section's heading over its card, 30 pt tall: the title on the left, what it sums to on the right.
+    func sectionTitle(_ title: String, right: String, _ font: NSFont) {
+        let mid = take(30).minY + 14
+        text(title, F.sf(15, 650), x: x + 3, mid: mid, kern: -0.15)
+        text(right, font, t.muted, x: self.right - 3, mid: mid, .right)
     }
 
     /// A dot `d` across from `x`, centered on `mid`; `glow` haloes it in its own color.
