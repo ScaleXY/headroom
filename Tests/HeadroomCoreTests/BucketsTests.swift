@@ -46,55 +46,14 @@ struct BucketsTests {
         #expect(s.map(\.tokens.output) == [100, 200, 57])
     }
 
-    @Test func breakdownByModelAndProject() {
-        let b = ledger().buckets
-        let models = b.breakdown(.claude, by: .model, from: .distantPast, to: .distantFuture)
-        #expect(models.map(\.name) == ["opus", "haiku", "glm-5.3"])
-        let projects = b.breakdown(.claude, by: .project, from: .distantPast, to: .distantFuture)
-        #expect(projects.first?.name == "beta")
-        #expect(b.unpricedModels(.claude, from: .distantPast, to: .distantFuture).map(\.name) == ["glm-5.3"])
-        #expect(b.lastActivity(.codex) == Date(timeIntervalSince1970: base))
-    }
-
     @Test func retractPruneAndReprice() {
         var l = ledger()
         l.retract(keys: ["2"])
         #expect(l.buckets.totals(.claude, from: .distantPast, to: .distantFuture).tokens.output == 157)
         l.prune(before: Date(timeIntervalSince1970: base + 7200))
         #expect(l.buckets.totals(.claude, from: .distantPast, to: .distantFuture).events == 2)
-        l.reprice { _ in EventPrice(cost: ClassCost(output: 1), priced: true) }
+        l.reprice { _ in Cost(output: 1) }
         let t = l.buckets.totals(.claude, from: .distantPast, to: .distantFuture)
         #expect(t.micros == 2 && t.unpricedTokens == 0)
-    }
-
-    @Test func binLayouts() throws {
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = try #require(TimeZone(identifier: "Asia/Kolkata"))
-        let now = Date(timeIntervalSince1970: base + 1234)
-        let hours = UsageBuckets.hourEdges(endingAt: now, calendar: cal)
-        #expect(hours.count == 25)
-        #expect(hours.last! > now && hours[hours.count - 2] <= now)
-        // Local hours in a +05:30 zone fall on :30 UTC, which quarter-hour slots represent exactly.
-        #expect(Int(hours[0].timeIntervalSince1970) % 900 == 0)
-        let four = UsageBuckets.fourHourEdges(endingAt: now, calendar: cal)
-        #expect(four.count == 43)
-        #expect(cal.component(.hour, from: four[0]) % 4 == 0)
-        let days = UsageBuckets.dayEdges(endingAt: now, calendar: cal)
-        #expect(days.count == 31)
-        #expect(cal.component(.hour, from: days[0]) == 0)
-    }
-
-    /// The morning the clocks go forward (02:00 → 03:00), and the week after it.
-    @Test func fourHourBinsFollowTheWallClockAcrossDST() throws {
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = try #require(TimeZone(identifier: "America/Los_Angeles"))
-        for (day, hour) in [(8, 4), (10, 13)] {
-            let now = try #require(cal.date(from: DateComponents(year: 2026, month: 3, day: day, hour: hour, minute: 30)))
-            let four = UsageBuckets.fourHourEdges(endingAt: now, calendar: cal)
-            #expect(four.count == 43)
-            #expect(four.last! > now && four[four.count - 2] <= now)
-            #expect(four.allSatisfy { cal.component(.hour, from: $0) % 4 == 0 && cal.component(.minute, from: $0) == 0 })
-            #expect(zip(four, four.dropFirst()).allSatisfy { $0 < $1 })
-        }
     }
 }

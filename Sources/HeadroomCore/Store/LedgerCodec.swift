@@ -17,7 +17,7 @@ enum LedgerCodec {
         }
     }
 
-    /// Encodes straight from the packed table (no intermediate arrays).
+    /// Encodes straight from the table (no intermediate arrays).
     static func encode(_ table: ContributionTable) -> Data {
         var data = Data(count: 4 + table.count * recordSize)
         data.withUnsafeMutableBytes { raw in
@@ -27,18 +27,19 @@ enum LedgerCodec {
                 o += MemoryLayout<T>.size
             }
             put(magic)
-            table.forEachPackedSorted { p in
-                put(p.keyHash); put(p.timestamp.bitPattern); put(p.slot); put(p.file); put(p.model); put(p.project)
-                put(p.flags & 1); put((p.flags >> 2) & 3); put((p.flags >> 1) & 1); put(UInt8(0))
-                put(Int64(p.newInput)); put(Int64(p.cacheWrite5m)); put(Int64(p.cacheWrite1h)); put(Int64(p.cacheRead)); put(Int64(p.output))
-                put(Int64(p.costInput)); put(Int64(p.costCacheWrite)); put(Int64(p.costCacheRead)); put(Int64(p.costOutput))
+            table.forEach { c in
+                let (tokens, cost) = (c.tokens, c.cost)
+                put(c.keyHash); put(c.timestamp.bitPattern); put(c.slot); put(c.file); put(c.model); put(c.project)
+                put(providerByte(c.provider) ?? 0); put(UInt8(c.speed == .fast ? 1 : c.speed == .ultrafast ? 2 : 0)); put(UInt8(cost.priced ? 1 : 0)); put(UInt8(0))
+                put(tokens.newInput); put(tokens.cacheWrite5m); put(tokens.cacheWrite1h); put(tokens.cacheRead); put(tokens.output)
+                put(cost.input); put(cost.cacheWrite); put(cost.cacheRead); put(cost.output)
             }
         }
         return data
     }
 
     /// Decodes one record at `offset` (the record format above).
-    static func packed(_ raw: UnsafeRawBufferPointer, at offset: Int) -> ContributionTable.Packed {
+    static func record(_ raw: UnsafeRawBufferPointer, at offset: Int) -> Contribution {
         var o = offset
         func get<T: FixedWidthInteger>() -> T {
             defer { o += MemoryLayout<T>.size }
@@ -47,20 +48,19 @@ enum LedgerCodec {
         let keyHash: UInt64 = get(), timestamp: UInt64 = get(), slot: Int32 = get(), file: UInt32 = get()
         let model: UInt16 = get(), project: UInt16 = get()
         let provider: UInt8 = get(), speed: UInt8 = get(), priced: UInt8 = get(), _: UInt8 = get()
-        return ContributionTable.Packed(Contribution(
+        return Contribution(
             keyHash: keyHash, provider: provider == 0 ? .claude : .codex, slot: slot, model: model, project: project,
             file: file, timestamp: Double(bitPattern: timestamp),
             tokens: TokenCounts(newInput: get(), cacheWrite5m: get(), cacheWrite1h: get(), cacheRead: get(), output: get()),
             speed: speed == 1 ? .fast : speed == 2 ? .ultrafast : .standard,
-            cost: ClassCost(input: get(), cacheWrite: get(), cacheRead: get(), output: get()), priced: priced == 1),
-            providerBit: provider == 0 ? 0 : 1)
+            cost: Cost(input: get(), cacheWrite: get(), cacheRead: get(), output: get(), priced: priced == 1))
     }
 
-    /// Decodes straight into the packed table.
+    /// Decodes straight into the table.
     static func decodeTable(_ data: Data) -> ContributionTable {
         data.withUnsafeBytes { raw in
             guard raw.count >= 4, raw.loadUnaligned(as: UInt32.self).littleEndian == magic else { return ContributionTable() }
-            return ContributionTable(packed: (0..<(raw.count - 4) / recordSize).map { packed(raw, at: 4 + $0 * recordSize) })
+            return ContributionTable((0..<(raw.count - 4) / recordSize).map { record(raw, at: 4 + $0 * recordSize) })
         }
     }
 }

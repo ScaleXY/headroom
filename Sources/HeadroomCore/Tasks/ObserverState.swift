@@ -30,6 +30,15 @@ struct ObserverState: Codable, Sendable {
         get { calls ?? [:] }
         set { calls = newValue.isEmpty ? nil : newValue }
     }
+
+    /// The session id in a `session:<id>` key.
+    static func session(_ key: String) -> String? { key.hasPrefix("session:") ? String(key.dropFirst(8)) : nil }
+
+    /// The session or attempt a key names.
+    subscript(key: String) -> (any Tracked)? {
+        get { Self.session(key).map { sessions[$0] } ?? attempts[key] }
+        set { if let id = Self.session(key) { sessions[id] = newValue as? SessionRec } else { attempts[key] = newValue as? AttemptRec } }
+    }
 }
 
 struct CodexSessionIndex: Codable, Sendable {
@@ -95,6 +104,9 @@ struct TranscriptFile: Codable, Sendable {
     var sawText = false
     /// Older cursors need one pass over the consumed lines for run metadata only.
     var readRunMetadata: Bool?
+
+    /// Who works in it: the agent, or the session itself.
+    var owner: String? { agent ?? session.map { "session:" + $0 } }
 }
 
 /// What was last written for an attempt, so only changes are written.
@@ -209,7 +221,8 @@ struct AttemptRec: Codable, Sendable {
 
 /// A spawning tool call, held until the attempt it made is known.
 struct SpawnRec: Codable, Sendable {
-    var tool: ClaudeTranscript.Tool
+    enum Tool: String, Codable, Sendable { case agent, delegate, workflow, taskStatus }
+    var tool: Tool
     var spawner: String
     var session: String
     var at: Double
@@ -226,9 +239,12 @@ struct SpawnRec: Codable, Sendable {
     var resultAt: Double?
 }
 
-/// What sessions and attempts share: when they worked, and the limit they hit.
-protocol Tracked {
+/// What sessions and attempts share: when they worked, what they asked, and the limit they hit.
+protocol Tracked: Sendable {
     var lastAt: Double { get set }
+    var tokens: Int64 { get set }
+    var question: PendingQuestion? { get set }
+    var out: Emitted { get set }
     var trail: [Double]? { get set }
     var trailFrom: Double? { get set }
     var limitAt: Double? { get set }

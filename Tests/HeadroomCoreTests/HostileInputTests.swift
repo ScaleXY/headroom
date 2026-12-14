@@ -12,7 +12,7 @@ private func withBytes<T>(_ text: String, _ body: (UnsafePointer<UInt8>, Int) ->
 @Suite struct HostileInputTests {
     @Test func integersOutsideInt64AreNilNotATrap() {
         func int(_ number: String) -> Int64? {
-            withBytes(number) { p, n in JSONScan(p, n).int(ByteSpan(start: 0, end: n)) }
+            withBytes(number) { p, n in JSONValue(p, n).int }
         }
         #expect(int("1e30") == nil)
         #expect(int("1e999") == nil)
@@ -34,7 +34,7 @@ private func withBytes<T>(_ text: String, _ body: (UnsafePointer<UInt8>, Int) ->
         let line = #"{"timestamp":"2026-10-17T10:00:00.000Z","type":"token_usage_record","payload":{"response_id":"r1","usage":{"input_tokens":-9223372036854775807,"cached_input_tokens":9223372036854775807,"cache_write_input_tokens":9223372036854775807,"output_tokens":7}}}"#
         var state = CodexFileState()
         let parsed = withBytes(line) { p, n in CodexLogParser.parse(p, n, state: &state, fileKey: "f") }
-        guard case .event(let event) = parsed else {
+        guard case .add(let event) = parsed.first else {
             Issue.record("expected an event")
             return
         }
@@ -44,7 +44,9 @@ private func withBytes<T>(_ text: String, _ body: (UnsafePointer<UInt8>, Int) ->
 
     @Test func codexTranscriptTotalsDoNotOverflow() {
         let line = #"{"timestamp":"2026-10-17T10:00:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":9223372036854775807,"cached_input_tokens":-9223372036854775807,"output_tokens":9223372036854775807}}}}"#
-        let parsed = withBytes(line) { p, n in CodexTranscript.parse(p, n, wantText: false, pendingCall: nil) }
+        let parsed = withBytes(line) { p, n in
+            CodexLogParser.freshTotal(JSONValue(p, n).object["payload"].object["info"].object["total_token_usage"])
+        }
         #expect(parsed != nil)
     }
 }

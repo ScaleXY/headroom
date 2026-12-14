@@ -167,7 +167,7 @@ func happyChannel(account: String = "codex/openai-free-account-read.json", limit
         var state = CodexFileState(provider: "openai")
         let parsed = parseCodex([#"{"timestamp":"2026-10-18T04:00:00Z","type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":\#(json)}}"#],
                                 state: &state)
-        guard case .limits(let p) = try #require(parsed.first) else { Issue.record("expected limits"); return }
+        guard case .limits(let p) = try #require(parsed.first?.first) else { Issue.record("expected limits"); return }
         let r = try #require(p.reading(accountKey: nil))
         #expect(r.source == .passiveLog)
         #expect(r.session?.used == 0.34)

@@ -19,11 +19,7 @@ public struct LogRoots: Sendable, Hashable {
         )
     }
 
-    func provider(for path: String) -> Provider? {
-        if claude.contains(where: { path.hasPrefix($0.path + "/") }) { return .claude }
-        if codex.contains(where: { path.hasPrefix($0.path + "/") }) { return .codex }
-        return nil
-    }
+    var all: [(provider: Provider, root: URL)] { claude.map { (.claude, $0) } + codex.map { (.codex, $0) } }
 }
 
 /// Read position in one log file (PLAN §4.2). Keyed by the file's logical path:
@@ -52,48 +48,34 @@ public struct ScanReport: Sendable {
 
 /// Result of reading one file, produced off the actor and merged serially.
 struct FileResult: Sendable {
-    enum Item: Sendable {
-        case add(UsageEvent)
-        case retract([String])
-        case limits(PassiveCodexLimits)
-    }
-
     var logical: String
     var cursor: FileCursor
-    var items: [Item] = []
+    var items: [LogItem] = []
     var bytes: Int64 = 0
     var error: String?
 }
 
+extension stat {
+    var mtime: Double { Double(st_mtimespec.tv_sec) + Double(st_mtimespec.tv_nsec) / 1e9 }
+}
+
 /// Pure file-reading logic. Nonisolated so the first scan can run files in parallel.
 enum LogFileReader {
-    struct Stat {
-        var device: Int64
-        var inode: UInt64
-        var size: Int64
-        var mtime: Double
-    }
-
-    static func fileStat(_ path: String) -> Stat? {
-        var st = Darwin.stat()
-        guard fstatat(AT_FDCWD, path, &st, 0) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return nil }
-        let mtime = Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1e9
-        return Stat(device: Int64(st.st_dev), inode: UInt64(st.st_ino), size: Int64(st.st_size), mtime: mtime)
+    static func fileStat(_ path: String) -> stat? {
+        var st = stat()
+        return fstatat(AT_FDCWD, path, &st, 0) == 0 && (st.st_mode & S_IFMT) == S_IFREG ? st : nil
     }
 
     static func logicalPath(_ path: String) -> String {
         path.hasSuffix(".zst") ? String(path.dropLast(4)) : path
     }
 
-    /// What kept a file from being mapped.
-    enum MapFailure: String, Error { case open, mmap }
-
-    /// Maps the first `length` bytes of `path` read-only while `body` runs.
-    static func withMapped<T>(_ path: String, length: Int, _ body: (UnsafePointer<UInt8>) -> T) throws(MapFailure) -> T {
-        let fd = open(path, O_RDONLY)
-        guard fd >= 0 else { throw .open }
+    /// Maps the first `length` bytes of `path` read-only while `body` runs. Nil when it can't be.
+    static func withMapped<T>(_ path: String, length: Int, _ body: (UnsafePointer<UInt8>) -> T) -> T? {
+        let fd = open(path, O_RDONLY), length = max(length, 1) // An empty file maps too; nothing in it is read.
+        guard fd >= 0 else { return nil }
         defer { close(fd) }
-        guard let map = mmap(nil, length, PROT_READ, MAP_PRIVATE, fd, 0), map != MAP_FAILED else { throw .mmap }
+        guard let map = mmap(nil, length, PROT_READ, MAP_PRIVATE, fd, 0), map != MAP_FAILED else { return nil }
         defer { munmap(map, length) }
         return body(UnsafePointer(map.assumingMemoryBound(to: UInt8.self)))
     }
@@ -105,103 +87,82 @@ enum LogFileReader {
         return end
     }
 
+    /// Calls `body` with the offset and length of every line within `from..<to` that isn't empty.
+    static func forEachLine(_ base: UnsafePointer<UInt8>, from: Int, to: Int, _ body: (Int, Int) -> Void) {
+        var pos = from
+        while pos < to {
+            let end = base.find(0x0A, from: pos, to: to) ?? to
+            if end > pos { body(pos, end - pos) }
+            pos = end + 1
+        }
+    }
+
     /// Reads whatever is new in `path` since the cursor. Returns nil when there is nothing to do.
     static func read(path: String, provider: Provider, cursor old: FileCursor?) -> FileResult? {
-        guard provider != .gemini, let st = fileStat(path) else { return nil }
+        guard let st = fileStat(path) else { return nil }
         let compressed = path.hasSuffix(".zst")
-        let logical = logicalPath(path)
-        func cursor(at offset: Int64, _ codex: CodexFileState? = nil) -> FileCursor {
-            FileCursor(device: st.device, inode: st.inode, size: st.size, offset: offset, mtime: st.mtime, compressed: compressed,
-                       codex: provider == .codex ? codex : nil)
+        func cursor(at offset: Int64, _ codex: CodexFileState?) -> FileCursor {
+            FileCursor(device: Int64(st.st_dev), inode: st.st_ino, size: st.st_size, offset: offset, mtime: st.mtime, compressed: compressed, codex: codex)
         }
-        func failed(_ what: String, bytes: Int64 = 0) -> FileResult {
-            FileResult(logical: logical, cursor: old ?? cursor(at: 0), bytes: bytes, error: "\(what): \(path)")
-        }
-        /// Parses the file's (decoded) bytes from where `resume` left off up to `end`.
-        func scan(_ base: UnsafePointer<UInt8>, after resume: FileCursor?, to end: Int, bytes: Int64 = 0) -> FileResult {
+        let same = old.map { $0.compressed == compressed && $0.device == Int64(st.st_dev) && $0.inode == st.st_ino } ?? false
+        // A compressed file is immutable: done once read.
+        if same, let old, old.size == st.st_size, compressed || old.offset == old.size { return nil }
+        // A file compressed after it was tailed resumes where the plain one left off.
+        let tailed = old.flatMap { !$0.compressed && (same || compressed) ? $0 : nil }
+        var result = FileResult(logical: logicalPath(path), cursor: old ?? cursor(at: 0, nil))
+
+        /// Parses the first `length` (decoded) bytes, from where they were left.
+        func scan(_ base: UnsafePointer<UInt8>, _ length: Int) {
+            let resume = tailed.flatMap { $0.offset <= length ? $0 : nil }
             let start = Int(resume?.offset ?? 0)
-            var state = resume?.codex ?? CodexFileState()
-            var items: [FileResult.Item] = []
-            switch provider {
-            case .claude: scanClaude(base, from: start, to: end, logical: logical, into: &items)
-            case .codex: scanCodex(base, from: start, to: end, logical: logical, state: &state, into: &items)
-            case .gemini: break
+            let end = compressed ? length : lastLineEnd(base, from: start, to: length)
+            var state: CodexFileState?
+            if provider == .codex {
+                var codex = resume?.codex ?? CodexFileState()
+                forEachLine(base, from: start, to: end) { result.items += CodexLogParser.parse(base + $0, $1, state: &codex, fileKey: result.logical) }
+                state = codex
+            } else {
+                scanClaude(base, from: start, to: end, logical: result.logical, into: &result.items)
             }
-            return FileResult(logical: logical, cursor: cursor(at: Int64(end), state), items: items, bytes: bytes + Int64(end - start))
+            result.cursor = cursor(at: Int64(end), state)
+            result.bytes += Int64(end - start)
         }
 
-        if compressed {
-            // Immutable: done once its decoded bytes are consumed.
-            if let c = old, c.compressed, c.device == st.device, c.inode == st.inode, c.size == st.size { return nil }
-            guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return failed("unreadable") }
-            do {
-                let decoded = try Zstd.decompress(data)
-                // Resume where the plain file left off when it was tailed before compression.
-                let resume = old.flatMap { !$0.compressed && $0.offset <= Int64(decoded.count) ? $0 : nil }
-                return decoded.withUnsafeBytes {
-                    scan($0.baseAddress!.assumingMemoryBound(to: UInt8.self), after: resume, to: $0.count, bytes: Int64(data.count))
-                }
-            } catch {
-                // Not read again until the file changes; what the plain file gave stays.
-                var result = failed("zstd \(error)", bytes: Int64(data.count))
-                result.cursor = cursor(at: old?.offset ?? 0)
-                result.cursor.codex = old?.codex
-                return result
-            }
-        }
-
-        let resume = old.flatMap { !$0.compressed && $0.device == st.device && $0.inode == st.inode && $0.offset <= st.size ? $0 : nil }
-        if let resume, resume.size == st.size, resume.offset == st.size { return nil }
-        let start = Int(resume?.offset ?? 0), length = Int(st.size)
-        guard length > start else {
-            return FileResult(logical: logical, cursor: cursor(at: Int64(start), resume?.codex ?? CodexFileState()))
-        }
-        do {
-            return try withMapped(path, length: length) { base in
+        guard compressed else {
+            let read: Void? = withMapped(path, length: Int(st.st_size)) { base in
                 // Ask for read-ahead over the new region: cold first scans are I/O bound.
-                let pageStart = start & ~(Int(getpagesize()) - 1)
-                let region = UnsafeMutableRawPointer(mutating: base) + pageStart
-                madvise(region, length - pageStart, MADV_SEQUENTIAL)
-                madvise(region, length - pageStart, MADV_WILLNEED)
-                return scan(base, after: resume, to: lastLineEnd(base, from: start, to: length))
+                let length = Int(st.st_size), from = Int(tailed?.offset ?? 0) & ~(Int(getpagesize()) - 1)
+                for advice in [MADV_SEQUENTIAL, MADV_WILLNEED] where from < length {
+                    madvise(UnsafeMutableRawPointer(mutating: base) + from, length - from, advice)
+                }
+                scan(base, length)
             }
-        } catch {
-            return failed("\(error)")
+            if read == nil { result.error = "unreadable: \(path)" }
+            return result
         }
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else {
+            result.error = "unreadable: \(path)"
+            return result
+        }
+        result.bytes = Int64(data.count)
+        do {
+            try Zstd.decompress(data).withUnsafeBytes { scan($0.baseAddress!.assumingMemoryBound(to: UInt8.self), $0.count) }
+        } catch {
+            // Not read again until the file changes; what the plain file gave stays.
+            result.cursor = cursor(at: old?.offset ?? 0, old?.codex)
+            result.error = "zstd \(error): \(path)"
+        }
+        return result
     }
 
     /// Jumps between `"usage":{` occurrences instead of walking every line, so the large
     /// tool-result lines are skipped by memmem.
-    static func scanClaude(_ base: UnsafePointer<UInt8>, from: Int, to: Int, logical: String, into items: inout [FileResult.Item]) {
+    private static func scanClaude(_ base: UnsafePointer<UInt8>, from: Int, to: Int, logical: String, into items: inout [LogItem]) {
         var pos = from
         while let at = base.find("\"usage\":{", from: pos, to: to) {
-            var start = at
-            while start > pos && base[start - 1] != 0x0A { start -= 1 }
-            let lineEnd = base.find(0x0A, from: at, to: to) ?? to
-            if let event = ClaudeLogParser.parse(base + start, lineEnd - start, fallbackKey: "@\(logical):\(start)") {
-                items.append(.add(event))
-            }
-            pos = lineEnd + 1
-        }
-    }
-
-    static func scanCodex(_ base: UnsafePointer<UInt8>, from: Int, to: Int, logical: String,
-                          state: inout CodexFileState, into items: inout [FileResult.Item]) {
-        var pos = from
-        while pos < to {
-            let lineEnd = base.find(0x0A, from: pos, to: to) ?? to
-            if lineEnd > pos {
-                switch CodexLogParser.parse(base + pos, lineEnd - pos, state: &state, fileKey: logical) {
-                case .none: break
-                case .event(let e): items.append(.add(e))
-                case .eventRetracting(let e, let keys): items += [.retract(keys), .add(e)]
-                case .limits(let l): items.append(.limits(l))
-                case .legacy(let e, let l):
-                    if let e { items.append(.add(e)) }
-                    if let l { items.append(.limits(l)) }
-                }
-            }
-            pos = lineEnd + 1
+            let start = lastLineEnd(base, from: pos, to: at), end = base.find(0x0A, from: at, to: to) ?? to
+            if let event = ClaudeLogParser.parse(base + start, end - start, fallbackKey: "@\(logical):\(start)") { items.append(.add(event)) }
+            pos = end + 1
         }
     }
 }
@@ -262,47 +223,27 @@ public actor LogIngestor {
 
     public func buckets() -> UsageBuckets { ledger.buckets }
 
-    /// Latest passive Codex limits. Trusted readings come only from `openai`-provider sessions.
-    public func passiveLimits(trustedOnly: Bool = true) -> PassiveCodexLimits? {
-        trustedOnly ? passiveTrusted : passiveLatest
-    }
+    /// Latest passive Codex limits, from sessions on the `openai` provider only.
+    public func passiveLimits() -> PassiveCodexLimits? { passiveTrusted }
 
     public var eventCount: Int { ledger.entries.count }
 
     public func exportState() -> IngestState {
-        state(ledger: LedgerCodec.encode(ledger.entries))
+        IngestState(cursors: cursors, models: ledger.buckets.models, projects: ledger.buckets.projects, files: ledger.files,
+                    ledger: LedgerCodec.encode(ledger.entries), passiveLatest: passiveLatest, passiveTrusted: passiveTrusted)
     }
 
-    /// `exportState()` and `mapLedger(file:)` in one step, encoding the ledger once for both.
-    /// Also returns the `persistRevision` the state was taken at and whether the mapping worked.
-    public func exportState(mappingLedgerTo url: URL) -> (state: IngestState, revision: Int, mapped: Bool) {
-        let data = LedgerCodec.encode(ledger.entries)
-        let mapped = mapLedger(data, file: url)
-        return (state(ledger: data), persistRevision, mapped)
-    }
-
-    private func state(ledger data: Data) -> IngestState {
-        IngestState(cursors: cursors, models: ledger.buckets.models, projects: ledger.buckets.projects, files: ledger.files, ledger: data,
-                    passiveLatest: passiveLatest, passiveTrusted: passiveTrusted)
-    }
-
-    /// Moves the ledger into a read-only memory-mapped file (written here, atomically), so the
+    /// Also moves the ledger into a read-only memory-mapped file (written here, atomically), so the
     /// resident app keeps only recent changes in memory. Safe to call again after each save.
+    /// Returns the `persistRevision` the state was taken at and whether the mapping worked.
     @discardableResult
-    public func mapLedger(file url: URL) -> Bool {
-        mapLedger(LedgerCodec.encode(ledger.entries), file: url)
-    }
-
-    /// `data` must be the encoding of the current `ledger.entries`.
-    private func mapLedger(_ data: Data, file url: URL) -> Bool {
-        let tmp = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).tmp")
-        do { try data.write(to: tmp) } catch { return false }
-        guard rename(tmp.path, url.path) == 0, let table = ContributionTable(mappedFile: url), table.count == ledger.entries.count else {
-            try? FileManager.default.removeItem(at: tmp)
-            return false
+    public func exportState(mappingLedgerTo url: URL) -> (state: IngestState, revision: Int, mapped: Bool) {
+        let state = exportState()
+        guard (try? writeAtomically(state.ledger, to: url)) != nil, let table = ContributionTable(mappedFile: url), table.count == eventCount else {
+            return (state, persistRevision, false)
         }
         ledger.entries = table
-        return true
+        return (state, persistRevision, true)
     }
 
     public var ledgerIsMapped: Bool { ledger.entries.isMapped }
@@ -322,7 +263,7 @@ public actor LogIngestor {
     public func scanAll() async -> ScanReport {
         let t0 = Date()
         let cutoff = now().addingTimeInterval(-retention).timeIntervalSince1970
-        let candidates = roots.claude.flatMap { Self.enumerate($0, provider: .claude) } + roots.codex.flatMap { Self.enumerate($0, provider: .codex) }
+        let candidates = roots.all.flatMap(Self.logs)
         let present = Set(candidates.map(\.path))
         let work = candidates.compactMap { c -> Work? in
             let logical = LogFileReader.logicalPath(c.path)
@@ -349,8 +290,8 @@ public actor LogIngestor {
         let t0 = Date()
         var seen = Set<String>()
         let work = paths.compactMap { path -> Work? in
-            guard path.hasSuffix(".jsonl") || path.hasSuffix(".jsonl.zst"), let provider = roots.provider(for: path),
-                  seen.insert(path).inserted else { return nil }
+            guard path.hasSuffix(".jsonl") || path.hasSuffix(".jsonl.zst"), 
+                  let provider = roots.all.first(where: { path.hasPrefix($0.root.path + "/") })?.provider, seen.insert(path).inserted else { return nil }
             let logical = LogFileReader.logicalPath(path)
             if path != logical, FileManager.default.fileExists(atPath: logical) { return nil }
             return (path, provider, cursors[logical])
@@ -367,15 +308,14 @@ public actor LogIngestor {
         var results: [FileResult] = []
         results.reserveCapacity(work.count)
         await withTaskGroup(of: FileResult?.self) { group in
-            var running = 0
-            while true {
-                while running < parallelism, let w = queue.next() {
-                    group.addTask(priority: .utility) { LogFileReader.read(path: w.path, provider: w.provider, cursor: w.cursor) }
-                    running += 1
-                }
-                guard let result = await group.next() else { break }
-                running -= 1
+            func start() {
+                guard let w = queue.next() else { return }
+                group.addTask(priority: .utility) { LogFileReader.read(path: w.path, provider: w.provider, cursor: w.cursor) }
+            }
+            for _ in 0..<parallelism { start() }
+            while let result = await group.next() {
                 if let result { results.append(result) }
+                start()
             }
         }
         var report = ScanReport()
@@ -404,10 +344,9 @@ public actor LogIngestor {
         }
     }
 
-    static func enumerate(_ root: URL, provider: Provider) -> [(path: String, provider: Provider)] {
-        guard provider != .gemini, let e = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil,
-                                                      options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return [] }
-        return e.compactMap { ($0 as? URL)?.path }
+    private static func logs(_ provider: Provider, under root: URL) -> [(path: String, provider: Provider)] {
+        let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles, .skipsPackageDescendants])
+        return (files?.allObjects ?? []).compactMap { ($0 as? URL)?.path }
             .filter { $0.hasSuffix(".jsonl") || (provider == .codex && $0.hasSuffix(".jsonl.zst")) }
             .map { ($0, provider) }
     }

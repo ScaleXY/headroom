@@ -1,31 +1,6 @@
 import Foundation
 import HeadroomKit
 
-extension JSONScan {
-    func contains(_ span: ByteSpan, _ needle: StaticString) -> Bool {
-        p.find(needle, from: span.start, to: span.end) != nil
-    }
-
-    /// The first well-formed `[hr:RUN:PATH]` in a value's raw bytes. Tags are plain ASCII, so the
-    /// (possibly huge, escaped) prompt around them is never decoded.
-    func firstTag(_ span: ByteSpan) -> TaskRef? {
-        var pos = span.start
-        while let at = p.find("[hr:", from: pos, to: span.end) {
-            pos = at + 4
-            let limit = min(span.end, pos + TaskRunID.maxLength + TaskPath.maxLength + 2)
-            if let end = p.find(0x5D, from: pos, to: limit), let ref = TaskRef(p.text(pos, end)) { return ref }
-        }
-        return nil
-    }
-
-    /// Bytes between `open` and `close` inside `span`, for the harness's own XML-ish notices.
-    func between(_ span: ByteSpan, _ open: StaticString, _ close: StaticString, limit: Int = 400) -> String? {
-        guard let at = p.find(open, from: span.start, to: span.end) else { return nil }
-        let start = at + open.utf8CodeUnitCount
-        return p.find(close, from: start, to: start + min(span.end - start, limit)).map { p.text(start, $0) }
-    }
-}
-
 /// Matches a T3 Code delegate to the session it started without storing the brief: the start of
 /// the brief, whitespace collapsed, hashed. T3 Code puts a sentence of its own in front ("Act as
 /// the … sub-agent for this task."), so a child's first message is hashed from every word start
@@ -39,19 +14,8 @@ public enum Fingerprint {
     static let reach = 320
 
     static func normalized(_ text: String) -> [UInt8] {
-        var out: [UInt8] = []
-        out.reserveCapacity(min(text.utf8.count, reach + length + 8))
-        var space = false
-        for b in text.utf8 {
-            if b == 0x20 || b == 0x0A || b == 0x0D || b == 0x09 {
-                space = !out.isEmpty
-                continue
-            }
-            if space { out.append(0x20); space = false }
-            out.append(b)
-            if out.count >= reach + length { break }
-        }
-        return out
+        let words = text.utf8.split(maxSplits: reach + length) { $0 == 0x20 || $0 == 0x0A || $0 == 0x0D || $0 == 0x09 }
+        return Array(words.joined(separator: CollectionOfOne(0x20)).prefix(reach + length))
     }
 
     /// The delegate's side; nil for a brief too short to tell apart.
@@ -65,496 +29,6 @@ public enum Fingerprint {
         let n = normalized(firstMessage)
         guard n.count >= minimum else { return [] }
         return (0..<min(n.count, reach)).filter { $0 == 0 || n[$0 - 1] == 0x20 }.map { Bytes.hash(n[$0..<min($0 + length, n.count)]) }
-    }
-}
-
-// MARK: - Claude Code
-
-/// What the task observer needs from one Claude Code transcript line. Everything else (tool
-/// inputs and outputs, what anyone typed) is skipped unread or read and dropped.
-enum ClaudeTranscript {
-    enum Tool: String, Codable, Sendable { case agent, delegate, workflow, taskStatus }
-
-    struct Spawn {
-        var id: String
-        var tool: Tool
-        var title: String?
-        var agentType: String?
-        var model: String?
-        var provider: String?
-        var tag: TaskRef?
-        var brief: UInt64?
-        var statusTaskID: String?
-    }
-
-    struct Result {
-        var toolUseID: String
-        var isError: Bool
-        /// The text of the result, only for tools whose result is JSON we read.
-        var text: String?
-    }
-
-    /// `toolUseResult` fields.
-    struct ResultMeta {
-        var agentID: String?
-        var status: String?
-        var model: String?
-        var runID: String?
-        var workflowName: String?
-        /// `TaskCreate`: the new item's id (`task.id`).
-        var taskID: String?
-    }
-
-    struct Line {
-        var assistant = false
-        var at: Double?
-        var cwd: String?
-        var branch: String?
-        /// Which app wrote it: `cli`, `claude-desktop`, `sdk-ts`, …
-        var entrypoint: String?
-        /// A tool result or progress line read only for its time (`lineTime`, and only when no
-        /// later line of the batch says more): the session is still at work.
-        var activityOnly = false
-        /// "[Request interrupted by user]" (or "… for tool use"): the person stopped the turn.
-        var interrupted = false
-        /// The harness's usage-limit message ("You've hit your session limit · resets 3pm").
-        var limit: String?
-        /// Questions to a person and plan-list changes.
-        var calls: [HarnessCall] = []
-        var messageKey: String?
-        var model: String?
-        var tokens: Int64 = 0
-        var endTurn = false
-        /// A workflow agent handing back its result: its last act.
-        var returnsOutput = false
-        var spawns: [Spawn] = []
-        var results: [Result] = []
-        var resultMeta: ResultMeta?
-        /// `<task-notification>`: a background agent or workflow ended.
-        var notice: (toolUseID: String, status: String)?
-        /// T3 Code: "Delegated task ID (title) [status]:", or nil status for "asked a question".
-        var delegateNotice: (taskID: String, status: String?)?
-        /// The first message's text, only when asked for (to match a delegate).
-        var text: String?
-    }
-
-    /// The string values that follow `needle` (`"key":"`) in a line, read off the bytes: each one's
-    /// start and end. A value longer than `limit` is passed as nil; `body` returns false to stop.
-    static func values(after needle: StaticString, _ p: UnsafePointer<UInt8>, _ n: Int, limit: Int, _ body: (ByteSpan?) -> Bool) {
-        var pos = 0
-        while let hit = p.find(needle, from: pos, to: n) {
-            pos = hit + needle.utf8CodeUnitCount
-            let end = p.find(0x22, from: pos, to: pos + min(n - pos, limit))
-            guard body(end.map { ByteSpan(start: pos, end: $0) }) else { return }
-            pos = end ?? pos
-        }
-    }
-
-    /// Every `"tool_use_id":"…"` value in a line.
-    static func resultIDs(_ p: UnsafePointer<UInt8>, _ n: Int) -> [String] {
-        var out: [String] = []
-        values(after: "\"tool_use_id\":\"", p, n, limit: 200) { id in
-            if let id { out.append(p.text(id.start, id.end)) }
-            return id != nil
-        }
-        return out
-    }
-
-    static func tool(_ name: JSONScan.Name) -> Tool? {
-        switch name {
-        case "Agent", "Task": .agent
-        case "mcp__t3-code__delegate_task": .delegate
-        case "Workflow": .workflow
-        case "mcp__t3-code__task_status": .taskStatus
-        default: nil
-        }
-    }
-
-    static let interruptText: StaticString = "[Request interrupted by user"
-
-    /// Whether a string value starts with Claude Code's interrupt marker.
-    static func isInterrupt(_ s: JSONScan, _ v: ByteSpan) -> Bool {
-        guard let raw = s.rawString(v), raw.count >= interruptText.utf8CodeUnitCount else { return false }
-        return memcmp(raw.baseAddress!, interruptText.utf8Start, interruptText.utf8CodeUnitCount) == 0
-    }
-
-    /// A line's time: the first `"timestamp":"…"`. Claude Code writes it right after `message`,
-    /// whose strings can't hold an unescaped match.
-    static func lineTime(_ p: UnsafePointer<UInt8>, _ n: Int) -> Double? {
-        var time: Double?
-        values(after: "\"timestamp\":\"", p, n, limit: 40) { v in
-            time = v.flatMap { FastTimestamp.parse(UnsafeBufferPointer(start: p + $0.start, count: $0.count)) }
-            return false
-        }
-        return time
-    }
-
-    /// Also used on user lines skipped by the activity parser, such as untracked tool results.
-    static func runMetadata(_ p: UnsafePointer<UInt8>, _ n: Int) -> (ai: String?, custom: String?, branch: String?)? {
-        let head = min(n, 220)
-        guard Bytes.contains(p, head, "\"type\":\"ai-title\"") || Bytes.contains(p, head, "\"type\":\"custom-title\"")
-            || Bytes.contains(p, head, "\"aiTitle\"") || Bytes.contains(p, head, "\"customTitle\"")
-            // Every line carries the branch after its message: a short one says it as well as a
-            // multi-megabyte tool result, without scanning the result byte by byte.
-            || (n <= 64 * 1024 && Bytes.contains(p, n, "\"gitBranch\"")) else { return nil }
-        let s = JSONScan(p, n)
-        var type: ByteSpan?, ai: String?, custom: String?, branch: String?
-        guard s.members({ key, v in
-            switch key {
-            case "type": type = v
-            case "aiTitle" where v.count <= 8192: ai = TaskText.title(s.string(v))
-            case "customTitle" where v.count <= 8192: custom = TaskText.title(s.string(v))
-            case "gitBranch" where v.count <= 8192: branch = TaskText.clean(s.string(v), limit: 400)
-            default: break
-            }
-        }), let type else { return nil }
-        if let ai, s.string(type, is: "ai-title") { return (ai, nil, nil) }
-        if let custom, s.string(type, is: "custom-title") { return (nil, custom, nil) }
-        if let branch, s.string(type, is: "user") || s.string(type, is: "assistant") { return (nil, nil, branch) }
-        return nil
-    }
-
-    /// Which tool calls an assistant line makes, from its `"name":"…"` keys: one pass over the bytes.
-    static func toolNames(_ p: UnsafePointer<UInt8>, _ n: Int) -> (spawning: Bool, calling: Bool) {
-        var spawning = false, calling = false
-        values(after: "\"name\":\"", p, n, limit: 80) { v in
-            guard let v else { return true }
-            let name = JSONScan.Name(start: p + v.start, count: v.count)
-            if tool(name) != nil || "StructuredOutput" ~= name { spawning = true } else if HarnessCall.isWatched(name) { calling = true }
-            return true
-        }
-        return (spawning, calling)
-    }
-
-    /// `wanted` says whether a tool result belongs to a spawn or call being tracked and whether
-    /// its text is needed; `wantText` asks for the text of a first user message.
-    static func parse(_ p: UnsafePointer<UInt8>, _ n: Int, wanted: (String) -> (tracked: Bool, text: Bool), wantText: Bool, readBranch: Bool) -> Line? {
-        let assistant = Bytes.contains(p, n, "\"type\":\"assistant\"")
-        var interruptHint = false
-        if !assistant {
-            guard Bytes.contains(p, n, "\"type\":\"user\"") else {
-                // Older Claude Code wrote a foreground agent's and a long command's progress as
-                // lines of their own; the type sits near the start.
-                return Bytes.contains(p, min(n, 600), "\"type\":\"progress\"") ? Line(activityOnly: true) : nil
-            }
-            let notice = Bytes.contains(p, n, "task-notification") || Bytes.contains(p, n, "\"content\":\"Delegated task ")
-            // The marker is a short line of its own; tool output is never looked into for it.
-            interruptHint = n < 16_384 && Bytes.contains(p, n, interruptText)
-            // Tool results (often megabytes of output) are walked only when one is for a tracked
-            // spawn or call; any other result only says the session is still at work.
-            let ids = resultIDs(p, n)
-            guard wantText || notice || interruptHint || ids.contains(where: { wanted($0).tracked }) else {
-                return ids.isEmpty ? nil : Line(activityOnly: true)
-            }
-        }
-        let (spawning, calling) = assistant ? toolNames(p, n) : (false, false)
-        // The harness's own error lines are small.
-        let limitHint = assistant && n < 16_384 && (Bytes.contains(p, n, "\"isApiErrorMessage\":true") || Bytes.contains(p, n, "\"error\":\"rate_limit\"")
-            || (Bytes.contains(p, n, "\"model\":\"<synthetic>\"") && Bytes.contains(p, n, "limit")))
-        let s = JSONScan(p, n)
-        var line = Line()
-        var type: ByteSpan?, message: ByteSpan?, resultSpan: ByteSpan?
-        var requestID: String?
-        var isMeta = false, apiError = false, rateLimited = false
-        guard s.members({ key, v in
-            switch key {
-            case "type": type = v
-            case "message": message = v
-            case "timestamp": line.at = s.time(v)
-            case "cwd": line.cwd = s.string(v)
-            case "gitBranch" where readBranch && v.count <= 8192: line.branch = TaskText.clean(s.string(v), limit: 400)
-            case "entrypoint": line.entrypoint = s.string(v)
-            case "requestId": requestID = s.string(v)
-            case "toolUseResult": resultSpan = v
-            case "isMeta": isMeta = s.bool(v) == true
-            case "isApiErrorMessage": apiError = s.bool(v) == true
-            case "error": rateLimited = s.string(v, is: "rate_limit")
-            default: break
-            }
-        }), let type, let message else { return nil }
-        line.assistant = s.string(type, is: "assistant")
-        if !line.assistant, !s.string(type, is: "user") { return s.string(type, is: "progress") ? Line(activityOnly: true) : nil }
-
-        var content: ByteSpan?, usage: ByteSpan?
-        var messageID: String?
-        s.members(message) { key, v in
-            switch key {
-            case "content": content = v
-            case "id": messageID = s.string(v)
-            case "model": line.model = s.string(v)
-            case "usage": usage = v
-            case "stop_reason": line.endTurn = s.string(v, is: "end_turn")
-            default: break
-            }
-        }
-        if line.assistant {
-            if let messageID { line.messageKey = requestID.map { messageID + ":" + $0 } ?? messageID }
-            if let usage, let u = ClaudeLogParser.parseUsage(s, usage) { line.tokens = u.tokens.fresh }
-            if spawning || calling, let content { spawns(s, content, into: &line) }
-            if limitHint, let content, let text = firstText(s, content) {
-                let lower = text.lowercased()
-                if rateLimited || (apiError || line.model == "<synthetic>") && lower.contains("limit")
-                    && (lower.contains("limit reached") || lower.contains("hit your")) {
-                    line.limit = HarnessText.limitNote(text)
-                }
-            }
-            return line
-        }
-        guard let content else { return line }
-        if s.isString(content) {
-            // A plain message: a notice from the harness, or what someone typed.
-            if interruptHint, isInterrupt(s, content) {
-                line.interrupted = true
-            } else if s.contains(content, "<task-notification>"), let id = s.between(content, "<tool-use-id>", "</tool-use-id>"),
-               let status = s.between(content, "<status>", "</status>") {
-                line.notice = (id, status)
-            } else if let raw = s.rawString(content), raw.count > 15, memcmp(raw.baseAddress!, "Delegated task ", 15) == 0 {
-                line.delegateNotice = delegateNotice(raw)
-            } else if wantText, !isMeta {
-                line.text = s.string(content)
-            }
-            return line
-        }
-        s.forEachElement(content.start) { el in
-            var kind: ByteSpan?, body: ByteSpan?, text: ByteSpan?
-            var id: String?
-            var isError = false
-            s.members(el) { key, v in
-                switch key {
-                case "type": kind = v
-                case "tool_use_id": id = s.string(v)
-                case "is_error": isError = s.bool(v) == true
-                case "content": body = v
-                case "text": text = v
-                default: break
-                }
-            }
-            guard let kind else { return true }
-            if s.string(kind, is: "tool_result"), let id {
-                let w = wanted(id)
-                if w.tracked { line.results.append(Result(toolUseID: id, isError: isError, text: w.text ? body.flatMap { resultText(s, $0) } : nil)) }
-            } else if s.string(kind, is: "text"), let text {
-                if interruptHint, isInterrupt(s, text) { line.interrupted = true }
-                else if wantText, !isMeta, line.text == nil { line.text = s.string(text) }
-            }
-            return true
-        }
-        if !line.results.isEmpty, let resultSpan, s.isObject(resultSpan) {
-            var m = ResultMeta()
-            s.members(resultSpan) { key, v in
-                switch key {
-                case "agentId": m.agentID = s.string(v)
-                case "status": m.status = s.string(v)
-                case "resolvedModel": m.model = s.string(v)
-                case "runId": m.runID = s.string(v)
-                case "workflowName": m.workflowName = s.string(v)
-                case "task" where s.isObject(v):
-                    s.forEachMember(v.start) { k, id in
-                        if s.key(k, is: "id") { m.taskID = s.string(id) ?? s.int(id).map(String.init) }
-                        return m.taskID == nil
-                    }
-                default: break
-                }
-            }
-            line.resultMeta = m
-        }
-        return line
-    }
-
-    /// The first text block of an assistant message's content.
-    static func firstText(_ s: JSONScan, _ content: ByteSpan) -> String? {
-        var out: String?
-        s.forEachElement(content.start) { el in
-            var kind: ByteSpan?, text: ByteSpan?
-            s.members(el) { key, v in
-                switch key {
-                case "type": kind = v
-                case "text": text = v
-                default: break
-                }
-            }
-            if let kind, s.string(kind, is: "text"), let text { out = s.string(text) }
-            return out == nil
-        }
-        return out
-    }
-
-    static func spawns(_ s: JSONScan, _ content: ByteSpan, into line: inout Line) {
-        s.forEachElement(content.start) { el in
-            var kind: ByteSpan?, input: ByteSpan?
-            var id: String?, tool: Tool?, name: String?
-            var returns = false
-            s.members(el) { key, v in
-                switch key {
-                case "type": kind = v
-                case "id": id = s.string(v)
-                case "input": input = v
-                case "name":
-                    guard let raw = s.rawString(v).map({ JSONScan.Name($0) }) else { break }
-                    tool = Self.tool(raw)
-                    returns = "StructuredOutput" ~= raw
-                    if tool == nil, HarnessCall.isWatched(raw) { name = s.string(v) }
-                default: break
-                }
-            }
-            guard let kind, s.string(kind, is: "tool_use") else { return true }
-            if returns { line.returnsOutput = true }
-            if let name, let id {
-                // The few harness tools read for questions and plans: small inputs, decoded whole.
-                let object = input.flatMap { span in
-                    try? JSONSerialization.jsonObject(with: Data(UnsafeBufferPointer(start: s.p + span.start, count: span.count)))
-                } as? [String: Any]
-                if let call = HarnessCall.read(name: name, id: id, input: object ?? [:]) { line.calls.append(call) }
-                return true
-            }
-            guard let id, let tool, let input else { return true }
-            var sp = Spawn(id: id, tool: tool)
-            // Where a tag may be: the label first, then the prompt.
-            var tags: [ByteSpan] = []
-            s.members(input) { key, v in
-                switch (tool, key) {
-                case (.agent, "description"), (.delegate, "title"):
-                    sp.title = s.string(v)
-                    tags.insert(v, at: 0)
-                case (.agent, "subagent_type"), (.delegate, "role"): sp.agentType = s.string(v)
-                case (.agent, "model"): sp.model = s.string(v)
-                case (.agent, "prompt"): tags.append(v)
-                case (.delegate, "task"):
-                    tags.append(v)
-                    sp.brief = s.string(v).flatMap(Fingerprint.brief)
-                case (.delegate, "target"):
-                    s.members(v) { key, v in
-                        switch key {
-                        case "model": sp.model = s.string(v)
-                        case "providerInstanceId": sp.provider = providerName(s.string(v))
-                        default: break
-                        }
-                    }
-                case (.taskStatus, "taskId"): sp.statusTaskID = s.string(v)
-                default: break
-                }
-            }
-            sp.tag = tags.lazy.compactMap { s.firstTag($0) }.first
-            line.spawns.append(sp)
-            return true
-        }
-    }
-
-    /// The text of a tool result: a string, or the first text block.
-    static func resultText(_ s: JSONScan, _ body: ByteSpan) -> String? {
-        if s.isString(body) { return s.string(body) }
-        var out: String?
-        s.forEachElement(body.start) { el in
-            s.forEachMember(el.start) { k, v in
-                if s.key(k, is: "text") { out = s.string(v) }
-                return out == nil
-            }
-            return out == nil
-        }
-        return out
-    }
-
-    /// "Delegated task ID (title) [status]:" on the first line, or "Delegated task ID asked a question …".
-    static func delegateNotice(_ raw: UnsafeBufferPointer<UInt8>) -> (String, String?)? {
-        let bytes = Array(raw.prefix(2000))
-        var end = bytes.count
-        // The first line ends at an escaped newline.
-        for i in 0..<max(0, bytes.count - 1) where bytes[i] == 0x5C && bytes[i + 1] == 0x6E { end = i; break }
-        let first = bytes[15..<end]
-        guard let space = first.firstIndex(of: 0x20) else { return nil }
-        let id = String(decoding: first[first.startIndex..<space], as: UTF8.self)
-        let rest = String(decoding: first[space...], as: UTF8.self)
-        if rest.hasPrefix(" asked a question") { return (id, nil) }
-        guard let close = rest.range(of: "]:", options: .backwards), let open = rest[..<close.lowerBound].lastIndex(of: "[") else { return nil }
-        return (id, String(rest[rest.index(after: open)..<close.lowerBound]))
-    }
-
-    /// Only the harness family, never the instance id (which can name the account).
-    static func providerName(_ instance: String?) -> String? {
-        guard let i = instance?.lowercased() else { return nil }
-        if i.contains("codex") || i.contains("openai") { return "codex" }
-        if i.contains("claude") || i.contains("anthropic") { return "claude" }
-        return nil
-    }
-}
-
-// MARK: - Questions and plans
-
-/// A harness tool call read for what it says to a person or about the session's plan. Only these
-/// inputs are decoded, and only the question, its answers and the plan's titles are kept.
-enum HarnessCall: Equatable {
-    /// A question waiting on a person. `async`: Codex's `request_user_input_async`, whose output
-    /// comes back at once; the person's next message answers it.
-    case ask(id: String, text: String, options: [String], async: Bool)
-    /// The whole list: titles and statuses in order, with the harness's ids when it has them.
-    case planList(tool: String, items: [PlanDraft])
-    /// Claude Code `TaskCreate`: one new item, whose id comes back in the result.
-    case planCreate(id: String, title: String)
-    /// Claude Code `TaskUpdate`.
-    case planUpdate(taskID: String, status: String?, title: String?)
-    /// The Claude desktop app's plan tool without `items`: steps by position, 1-based.
-    case planStep(advance: Bool, done: [Int], start: Int?)
-    /// The desktop app's turn wrap-up, which checks off the list.
-    case planFinish
-
-    struct PlanDraft: Equatable {
-        var id: String?
-        var title: String
-        var status: String?
-    }
-
-    static let watched: [StaticString] = ["AskUserQuestion", "ExitPlanMode", "TodoWrite", "TaskCreate", "TaskUpdate",
-                                          "mcp__ccd_turn__update_plan", "mcp__ccd_turn__wrap_up"]
-
-    static func isWatched(_ name: JSONScan.Name) -> Bool { watched.contains { $0 ~= name } }
-
-    /// Plan tool names as `plan.mirror` gives them.
-    static func toolLabel(_ name: String) -> String {
-        switch name {
-        case "TodoWrite": "todo"
-        case "TaskCreate", "TaskUpdate": "tasks"
-        case "update_plan": "codex-plan"
-        default: "desktop-plan"
-        }
-    }
-
-    static func read(name: String, id: String, input: [String: Any]) -> HarnessCall? {
-        func string(_ value: Any?) -> String? { (value as? String) ?? (value as? Int).map(String.init) }
-        func int(_ value: Any?) -> Int? { (value as? Int) ?? (value as? String).flatMap { Int($0) } }
-        /// The whole list under `key`, each item titled by its `title` field.
-        func list(_ key: String, _ title: String, ids: Bool = false) -> HarnessCall? {
-            (input[key] as? [[String: Any]]).map { items in
-                .planList(tool: toolLabel(name), items: items.compactMap { item in
-                    (item[title] as? String).map { PlanDraft(id: ids ? string(item["id"]) : nil, title: $0, status: item["status"] as? String) }
-                })
-            }
-        }
-        switch name {
-        case "AskUserQuestion", "request_user_input", "request_user_input_async":
-            return HarnessText.question(input).map { .ask(id: id, text: $0.text, options: $0.options, async: name.hasSuffix("_async")) }
-        case "ExitPlanMode":
-            let first = (input["plan"] as? String).flatMap(HarnessText.firstLine)
-            return .ask(id: id, text: HarnessText.clip("Approve the plan?" + (first.map { " " + $0 } ?? ""), TaskQuestion.maxLength),
-                        options: ["Approve", "Keep planning"], async: false)
-        case "TodoWrite":
-            return list("todos", "content", ids: true)
-        case "update_plan":
-            return list("plan", "step")
-        case "TaskCreate":
-            return (input["subject"] as? String).map { .planCreate(id: id, title: $0) }
-        case "TaskUpdate":
-            return string(input["taskId"]).map { .planUpdate(taskID: $0, status: input["status"] as? String, title: input["subject"] as? String) }
-        case "mcp__ccd_turn__update_plan":
-            if let whole = list("items", "content") { return whole }
-            let done = (input["done"] as? [Any])?.compactMap(int) ?? []
-            let start = int(input["start"])
-            let advance = input["advance"] as? Bool ?? false
-            return advance || !done.isEmpty || start != nil ? .planStep(advance: advance, done: done, start: start) : nil
-        case "mcp__ccd_turn__wrap_up":
-            return .planFinish
-        default:
-            return nil
-        }
     }
 }
 
@@ -610,161 +84,490 @@ enum HarnessText {
     }
 }
 
-// MARK: - Codex
+// MARK: - Claude Code
 
-/// What the task observer needs from one Codex rollout line.
-enum CodexTranscript {
-    enum Event {
-        case meta(id: String, cwd: String?, at: Double?, repo: String?, branch: String?)
-        case model(String)
-        case started
-        /// The turn ended; `limited` when it ended on a usage limit.
-        case completed(limited: Bool)
-        /// `turn_aborted`; `interrupted` when the person stopped it.
-        case aborted(interrupted: Bool)
-        /// Running total; `limited` when the rate-limit snapshot says a limit was reached.
-        case tokens(Int64, limited: Bool)
-        case text(String)
-        /// Any other line of a turn: a tool call, its output, reasoning.
-        case activity
-        /// A user message other than the first (answers an async question).
-        case userMessage
-        /// `update_plan` or `request_user_input`.
-        case call(HarnessCall)
-        /// The output of a call the observer waits on.
-        case output(callID: String)
-        /// An error event saying a usage limit was hit.
-        case limit
-    }
+/// Only what a line says about the session, its agents, questions and plan is read. Everything else
+/// (tool inputs and outputs, what anyone typed) is skipped unread or read and dropped.
+extension TaskObserver {
+    /// How much a line had to say: all that was read, only that the session is still at work, or nothing.
+    enum LineUse { case skipped, read, activity }
 
-    /// A line's time, when it is one of the first two keys (Codex writes it first): read without
-    /// walking the payload.
-    static func activity(_ p: UnsafePointer<UInt8>, _ n: Int) -> Double? {
-        let s = JSONScan(p, n)
-        var at: Double?
-        var seen = 0
-        s.forEachMember(0) { k, v in
-            if s.key(k, is: "timestamp") { at = s.time(v) }
-            seen += 1
-            return at == nil && seen < 2
+    private static let spawners: [String: SpawnRec.Tool] = [
+        "Agent": .agent, "Task": .agent, "Workflow": .workflow,
+        "mcp__t3-code__delegate_task": .delegate, "mcp__t3-code__task_status": .taskStatus,
+    ]
+
+    /// What a main session's line says about its run; lines skipped for activity, such as untracked
+    /// tool results, say it too.
+    func claudeMetadata(_ line: JSONValue, session: String) {
+        // Every line carries the branch after its message: a short one says it as well as a
+        // multi-megabyte tool result, without scanning the result byte by byte.
+        guard line.prefix(220).contains("itle\"") || line.count <= 64 * 1024 && line.contains("\"gitBranch\"") else { return }
+        let fields = line.object
+        func set(_ field: WritableKeyPath<SessionRec, String?>, _ value: String?) {
+            guard fields.isWhole, let value else { return }
+            state.sessions[session]?[keyPath: field] = value
+            touch("session:" + session)
         }
-        return at
+        switch fields["type"] {
+        case "ai-title": set(\.sessionTitle, fields["aiTitle"].label(TaskText.titleLimit))
+        case "custom-title": set(\.customTitle, fields["customTitle"].label(TaskText.titleLimit))
+        case "user", "assistant": set(\.branch, fields["gitBranch"].label(400))
+        default: break
+        }
     }
 
-    static func parse(_ p: UnsafePointer<UInt8>, _ n: Int, wantText: Bool, pendingCall: String? = nil) -> (at: Double?, event: Event)? {
-        /// Whether the line's first `reach` bytes (nil: all of it) hold `needle`.
-        func has(_ needle: StaticString, within reach: Int? = 220) -> Bool { Bytes.contains(p, min(n, reach ?? n), needle) }
-        enum Kind { case meta, context, event, item, call, output, activity }
-        let kind: Kind
-        if has("\"type\":\"event_msg\"") {
-            let read = has("\"type\":\"token_count\"") || has("\"type\":\"task_started\"") || has("\"type\":\"task_complete\"")
-                || has("\"type\":\"turn_aborted\"") || (has("\"type\":\"error\"") && has("usage_limit", within: nil))
-            kind = read ? .event : .activity
-        } else if has("\"type\":\"session_meta\"") {
-            kind = .meta
-        } else if has("\"type\":\"turn_context\"") {
-            kind = .context
-        } else if has("\"type\":\"response_item\"") {
-            if has("\"role\":\"user\"", within: 400) {
-                let typed = has("\"user.text\"", within: nil)
-                if wantText, typed { kind = .item } else {
-                    // Codex's own context messages ride as user messages too; only typed ones answer.
-                    return activity(p, n).map { ($0, typed || !has("content_item_kinds", within: nil) ? .userMessage : .activity) }
-                }
-            } else if has("\"name\":\"update_plan\"", within: 600) || has("\"name\":\"request_user_input", within: 600) {
-                // A call's name sits in the first few hundred bytes.
-                kind = .call
-            } else if let id = pendingCall, has("_output\"", within: 400), memmem(p, min(n, 800), id, id.utf8.count) != nil {
-                kind = .output
-            } else {
-                kind = .activity
+    func claudeLine(_ line: JSONValue, _ file: inout TranscriptFile) -> LineUse {
+        let use = readClaude(line, &file)
+        if use != .read, file.role == .session, let session = file.session { claudeMetadata(line, session: session) }
+        return use
+    }
+
+    private func readClaude(_ line: JSONValue, _ file: inout TranscriptFile) -> LineUse {
+        let wantText = file.role == .session && !file.sawText
+        // The harness's own lines are small; tool output is never looked into for them.
+        let short = line.count < 16_384
+        if !line.contains("\"type\":\"assistant\"") {
+            guard line.contains("\"type\":\"user\"") else {
+                // Older Claude Code wrote a foreground agent's and a long command's progress as
+                // lines of their own; the type sits near the start.
+                return line.prefix(600).contains("\"type\":\"progress\"") ? .activity : .skipped
             }
-        } else {
-            return nil
+            // Tool results (often megabytes of output) are walked only when one is for a tracked
+            // spawn or call; any other result only says the session is still at work.
+            if !wantText, !line.contains("task-notification"), !line.contains("\"content\":\"Delegated task "),
+               !(short && line.contains(Self.interruption)) {
+                let results = line.strings(after: "\"tool_use_id\":\"", limit: 200).compactMap(\.string)
+                if !results.contains(where: { state.spawns[$0] != nil || state.calls?[$0] != nil }) { return results.isEmpty ? .skipped : .activity }
+            }
         }
-        if kind == .activity { return activity(p, n).map { ($0, .activity) } }
-        let s = JSONScan(p, n)
-        var at: Double?
-        var payload: ByteSpan?
-        s.members { key, v in
-            switch key {
-            case "timestamp": at = s.time(v)
-            case "payload": payload = v
+        let fields = line.object
+        guard fields.isWhole, let session = file.session, let owner = file.owner, fields["message"].exists else { return .skipped }
+        let message = fields["message"].object, at = fields["timestamp"].time ?? 0
+        switch fields["type"] {
+        case "assistant": claudeReply(fields, message, short: short, &file, owner: owner, session: session, at: at)
+        case "user": claudeInput(fields, message, short: short, wantText: wantText, &file, owner: owner, session: session, at: at)
+        case "progress": return .activity
+        default: return .skipped
+        }
+        return .read
+    }
+
+    private static let interruption: StaticString = "[Request interrupted by user"
+
+    /// Work in a transcript at `at`, and what the line says about its session.
+    func claudeWork(_ file: TranscriptFile, _ fields: JSONObject = JSONObject(), at: Double, works: Bool, reply: Bool = false) {
+        if let agent = file.agent {
+            if works, var a = state.attempts[agent] {
+                if a.out.run == nil { a.startedAt = min(a.startedAt, at) }
+                a.worked(at: at)
+                state.attempts[agent] = a
+                if !reply { foregroundWork(agent, at: at) }
+            }
+            touch(agent)
+        } else if let session = file.session, var s = state.sessions[session] {
+            // After its turn ended, only a reply of its own counts as activity.
+            if works, reply || s.stoppedAt == nil {
+                s.startedAt = s.lastAt == 0 ? at : min(s.startedAt, at)
+                s.worked(at: at)
+            }
+            if s.project == nil || s.cwd == nil, let cwd = fields["cwd"].string {
+                s.project = s.project ?? Bytes.lastPathComponent(cwd)
+                s.cwd = s.cwd ?? (cwd.isEmpty ? nil : cwd)
+            }
+            s.branch = fields["gitBranch"].label(400) ?? s.branch
+            if s.host == nil, fields["entrypoint"] == "claude-desktop" { s.host = Self.desktopHost }
+            state.sessions[session] = s
+            touch("session:" + session)
+        }
+    }
+
+    /// An assistant line: a reply, whose tool calls may spawn agents, ask a person or change the plan.
+    private func claudeReply(_ fields: JSONObject, _ message: JSONObject, short: Bool, _ file: inout TranscriptFile,
+                             owner: String, session: String, at: Double) {
+        file.sawText = true
+        let model = message["model"].string, key = ClaudeLogParser.key(fields, message)
+        // Each message's usage once.
+        var tokens = ClaudeLogParser.usage(message)?.tokens.fresh ?? 0
+        if let hash = key.map({ Bytes.hash($0.utf8) }) {
+            if file.recentKeys.contains(hash) { tokens = 0 } else { file.recentKeys = Array((file.recentKeys + [hash]).suffix(8)) }
+        }
+        let limit = short ? Self.limitNote(fields, message, model: model) : nil
+        // The harness's limit message is no work: it must not clear the wait it raises.
+        let works = at > 0 && limit == nil
+        let calls = message["content"].elements.map(\.object).filter { $0["type"] == "tool_use" }
+        let ends = message["stop_reason"] == "end_turn"
+
+        claudeWork(file, fields, at: at, works: works, reply: true)
+        state[owner]?.tokens += tokens
+        if let agent = file.agent, var a = state.attempts[agent] {
+            a.model = a.model ?? model
+            // A subagent's turn ends once, with its answer; a workflow agent hands its result back.
+            if ends || calls.contains(where: { $0["name"] == "StructuredOutput" }), at > a.endedAt ?? 0 { (a.endedAt, a.outcome) = (at, .ok) }
+            state.attempts[agent] = a
+            if works { foregroundWork(agent, at: at) }
+        } else if file.agent == nil, var s = state.sessions[session] {
+            if let model, limit == nil, model != "<synthetic>" { s.model = model }
+            if works, s.stoppedAt != nil, key != s.stopKey { (s.stoppedAt, s.stopKey, s.interrupted) = (nil, nil, nil) }
+            if ends, at > 0 { (s.stoppedAt, s.stopKey) = (at, key) }
+            state.sessions[session] = s
+        }
+        if let limit { state[owner]?.limited(at: at, note: limit) }
+
+        for call in calls {
+            guard let id = call["id"].string, let name = call["name"].string else { continue }
+            if let tool = Self.spawners[name] {
+                if call["input"].exists { spawned(tool, id: id, call["input"].object, by: owner, session: session, at: at) }
+            } else if Self.harnessTools.contains(name) {
+                harnessCall(name, id: id, call["input"].decoded as? [String: Any] ?? [:], owner: owner, session: session, at: at)
+            }
+        }
+    }
+
+    /// The harness's usage-limit message ("You've hit your session limit · resets 3pm"), when the line is one.
+    private static func limitNote(_ fields: JSONObject, _ message: JSONObject, model: String?) -> String? {
+        let limited = fields["error"] == "rate_limit"
+        guard limited || fields["isApiErrorMessage"].bool == true || model == "<synthetic>", let text = message["content"].firstText else { return nil }
+        let lower = text.lowercased()
+        return limited || lower.contains("limit reached") || lower.contains("limit") && lower.contains("hit your") ? HarnessText.limitNote(text) : nil
+    }
+
+    /// A user line: tool results, a notice from the harness, or what someone typed.
+    private func claudeInput(_ fields: JSONObject, _ message: JSONObject, short: Bool, wantText: Bool, _ file: inout TranscriptFile,
+                             owner: String, session: String, at: Double) {
+        let content = message["content"], blocks = content.elements.map(\.object)
+        // "[Request interrupted by user]" (or "… for tool use"): the person stopped the turn.
+        let interrupted = short && (content.startsWith(Self.interruption)
+            || blocks.contains { $0["type"] == "text" && $0["text"].startsWith(Self.interruption) })
+        claudeWork(file, fields, at: at, works: at > 0)
+
+        for block in blocks where block["type"] == "tool_result" {
+            guard let id = block["tool_use_id"].string else { continue }
+            let failed = block["is_error"].bool == true
+            if let call = state.pendingCalls[id] { answered(id, call, failed: failed, fields["toolUseResult"].object, at: at) }
+            else if let spawn = state.spawns[id] {
+                result(of: id, spawn, block["content"], fields["toolUseResult"].object, at: at, failure: failed ? interrupted ? .interrupted : .error : nil)
+            }
+        }
+        if interrupted {
+            if at > 0 { interrupt(owner, session: session, at: at) }
+        } else if content.isString, content.contains("<task-notification>"),
+                  let id = content.between("<tool-use-id>", "</tool-use-id>"), let status = content.between("<status>", "</status>") {
+            // A background agent or workflow ended.
+            end(spawn: id, at: at, status == "completed" ? .ok : .error)
+        } else if content.startsWith("Delegated task ") {
+            delegateNotice(content.rawText(limit: 2000), at: at)
+        } else if wantText, fields["isMeta"].bool != true, let text = content.firstText {
+            file.sawText = true
+            firstMessage(text, session)
+        }
+    }
+
+    /// The first message typed into a session: kept as hashes while it might be a delegate's brief.
+    private func firstMessage(_ text: String, _ session: String) {
+        let candidates = Fingerprint.candidates(text)
+        if !candidates.isEmpty, state.sessions[session]?.boundTo == nil { state.sessions[session]?.candidates = candidates }
+    }
+
+    /// T3 Code: "Delegated task ID (title) [status]:" on the first line, or "Delegated task ID asked a question …".
+    private func delegateNotice(_ text: String, at: Double) {
+        let line = text.components(separatedBy: "\\n")[0].dropFirst(15)
+        guard let space = line.firstIndex(of: " "), let key = state.delegateTasks[String(line[..<space])] else { return }
+        if line[space...].hasPrefix(" asked a question") {
+            state.attempts[key]?.waitAt = at
+            touch(key)
+        } else if let close = line.range(of: "]:", options: .backwards), let open = line[space..<close.lowerBound].lastIndex(of: "[") {
+            end(key, at: at, line[open..<close.lowerBound] == "[completed" ? .ok : .error)
+        }
+    }
+
+    // MARK: Spawns and their results
+
+    private func spawned(_ tool: SpawnRec.Tool, id: String, _ input: JSONObject, by owner: String, session: String, at: Double) {
+        guard state.spawns[id] == nil else { return }
+        var spawn = SpawnRec(tool: tool, spawner: owner, session: session, at: at)
+        /// Where a tag may be: the label first, then the prompt.
+        func label(_ label: JSONValue, prompt: JSONValue) {
+            spawn.title = label.string.map(Self.untagged)
+            spawn.tag = (label.firstTag ?? prompt.firstTag)?.description
+        }
+        switch tool {
+        case .agent:
+            label(input["description"], prompt: input["prompt"])
+            (spawn.agentType, spawn.model) = (input["subagent_type"].string, input["model"].string)
+        case .delegate:
+            let key = "delegate:" + id, target = input["target"].object
+            label(input["title"], prompt: input["task"])
+            (spawn.agentType, spawn.model, spawn.attempt) = (input["role"].string, target["model"].string, key)
+            state.attempts[key] = AttemptRec(key: key, kind: .delegate, session: session, spawner: owner, toolUseID: id, tag: spawn.tag, title: spawn.title,
+                                             agentType: spawn.agentType, model: spawn.model, provider: Self.harness(target["providerInstanceId"].string),
+                                             startedAt: at, lastAt: at, brief: input["task"].string.flatMap(Fingerprint.brief))
+            touch(key)
+        case .taskStatus: spawn.statusTaskID = input["taskId"].string
+        case .workflow: break
+        }
+        state.spawns[id] = spawn
+        // An agent whose meta named this call was read first.
+        if tool == .agent, let a = state.attempts.values.first(where: { $0.toolUseID == id && $0.kind == .agent }) { link(a.key, to: id) }
+    }
+
+    /// Only the harness family, never the instance id (which can name the account).
+    private static func harness(_ instance: String?) -> String? {
+        guard let i = instance?.lowercased() else { return nil }
+        return i.contains("codex") || i.contains("openai") ? "codex" : i.contains("claude") || i.contains("anthropic") ? "claude" : nil
+    }
+
+    private func result(of id: String, _ spawn: SpawnRec, _ content: JSONValue, _ meta: JSONObject, at: Double, failure: TaskAttemptOutcome?) {
+        state.spawns[id]?.resultAt = spawn.resultAt ?? at
+        func attempt(_ key: String, _ kind: TaskAttemptKind) -> AttemptRec {
+            AttemptRec(key: key, kind: kind, session: spawn.session, spawner: spawn.spawner, provider: "claude", startedAt: spawn.at, lastAt: spawn.at)
+        }
+        switch spawn.tool {
+        case .agent:
+            guard let key = meta["agentId"].string.flatMap(TaskRunID.sanitize).map({ "agent:" + $0 }) else {
+                // No agent id: it failed or was cut short, maybe after its meta file linked it.
+                if let failure { end(spawn: id, at: at, failure) }
+                return
+            }
+            if state.attempts[key] == nil { state.attempts[key] = attempt(key, .agent) }
+            link(key, to: id)
+            if let model = meta["resolvedModel"].string { state.attempts[key]?.model = model }
+            if let outcome = failure ?? (meta["status"] == "completed" ? .ok : nil) { end(key, at: at, outcome) }
+            touch(key)
+        case .workflow:
+            guard let run = meta["runId"].string, let key = TaskRunID.sanitize(run).map({ "workflow:" + $0 }) else { return }
+            if state.attempts[key] == nil {
+                var a = attempt(key, .workflow)
+                (a.toolUseID, a.title, a.agentType) = (id, meta["workflowName"].string, "workflow")
+                a.workflowFile = state.sessions[spawn.session]?.dir.map { $0 + "/workflows/" + run + ".json" }
+                state.attempts[key] = a
+            }
+            state.spawns[id]?.attempt = key
+            if let ended = spawn.endedAt { end(key, at: ended, spawn.outcome ?? .ok) }
+            if failure != nil { end(key, at: at, .error) }
+            touch(key)
+        case .delegate:
+            guard let key = spawn.attempt else { return }
+            let json = content.firstText.flatMap { jsonObject(Data($0.utf8)) }
+            if let task = json?["taskId"] as? String { state.delegateTasks[task] = key }
+            // A waited call returns the outcome itself; no later message to the parent follows it.
+            if let outcome = failure != nil ? .error : Self.outcome(json) { end(key, at: at, outcome) }
+            touch(key)
+        case .taskStatus:
+            guard let key = spawn.statusTaskID.flatMap({ state.delegateTasks[$0] }) else { return }
+            if let outcome = Self.outcome(content.firstText.flatMap { jsonObject(Data($0.utf8)) }) { end(key, at: at, outcome) }
+        }
+    }
+
+    /// How a T3 Code task ended, from its `status`; nil while it runs.
+    private static func outcome(_ task: [String: Any]?) -> TaskAttemptOutcome? {
+        switch task?["status"] as? String {
+        case "completed": .ok
+        case "failed", "interrupted", "cancelled", "canceled": .error
+        default: nil
+        }
+    }
+
+    /// The person interrupted a turn: the session stops, and the foreground agents it was
+    /// waiting on are cut off with it. In an agent's own transcript, that agent is.
+    private func interrupt(_ owner: String, session: String, at: Double) {
+        guard owner.hasPrefix("session:") else { return end(owner, at: at, .interrupted) }
+        for (id, spawn) in state.spawns where spawn.tool == .agent && spawn.spawner == owner && spawn.resultAt == nil && spawn.endedAt == nil && spawn.at <= at {
+            end(spawn: id, at: at, .interrupted)
+        }
+        if var s = state.sessions[session], s.stoppedAt == nil {
+            (s.stoppedAt, s.stopKey, s.interrupted) = (at, nil, true)
+            state.sessions[session] = s
+            touch(owner)
+        }
+    }
+
+    // MARK: Questions and plans
+
+    /// The Claude Code tools read for what they say to a person or about the session's plan. Only
+    /// these inputs are decoded, and only the question, its answers and the plan's titles are kept.
+    private static let harnessTools: Set<String> = ["AskUserQuestion", "ExitPlanMode", "TodoWrite", "TaskCreate", "TaskUpdate",
+                                                    "mcp__ccd_turn__update_plan", "mcp__ccd_turn__wrap_up"]
+
+    /// A question to a person or a change to the plan. Plans count only from the main session's own transcript.
+    private func harnessCall(_ name: String, id: String, _ input: [String: Any], owner: String, session: String, at: Double) {
+        func ask(_ text: String, _ options: [String]) {
+            state[owner]?.question = PendingQuestion(id: id, text: text, options: options, at: at)
+            // The output of Codex's `request_user_input_async` comes back at once; the person's next message answers it.
+            state.pendingCalls[id] = CallRec(kind: name.hasSuffix("_async") ? .asyncQuestion : .question, owner: owner, session: session, at: at)
+            touch(owner)
+        }
+        switch name {
+        case "AskUserQuestion", "request_user_input", "request_user_input_async":
+            if let question = HarnessText.question(input) { ask(question.text, question.options) }
+        case "ExitPlanMode":
+            let plan = (input["plan"] as? String).flatMap(HarnessText.firstLine)
+            ask(HarnessText.clip("Approve the plan?" + (plan.map { " " + $0 } ?? ""), TaskQuestion.maxLength), ["Approve", "Keep planning"])
+        case _ where !owner.hasPrefix("session:"):
+            break
+        case "TaskCreate":
+            // Its id comes back in the result.
+            if let title = input["subject"] as? String {
+                state.pendingCalls[id] = CallRec(kind: .planCreate, owner: owner, session: session, at: at, title: title)
+            }
+        default:
+            state.sessions[session]?.replan(name, input, at: at)
+            touch(owner)
+        }
+    }
+
+    /// The result of a question or plan call.
+    private func answered(_ id: String, _ call: CallRec, failed: Bool = false, _ meta: JSONObject = JSONObject(), at: Double) {
+        state.pendingCalls[id] = nil
+        if call.kind == .planCreate {
+            guard !failed else { return }
+            let item = meta["task"].object["id"]
+            state.sessions[call.session]?.planned(call.title ?? "", id: item.string ?? item.int.map(String.init), at: at)
+            touch("session:" + call.session)
+        } else if state[call.owner]?.question?.id == id {
+            state[call.owner]?.question?.answeredAt = at
+            touch(call.owner)
+        }
+    }
+
+    // MARK: - Codex
+
+    /// A rollout's `session_meta`: which session it is, and where it runs.
+    func codexMetadata(_ line: JSONValue, _ file: inout TranscriptFile) {
+        let fields = line.object, payload = fields["payload"].object
+        guard let id = payload["id"].string, TaskRunID.sanitize(id) == id else { return }
+        file.session = id
+        let cwd = payload["cwd"].string, git = payload["git"].object, remote = git["repository_url"]
+        let at = payload["timestamp"].time ?? fields["timestamp"].time ?? 0
+        var s = state.sessions[id] ?? SessionRec(id: id, harness: "codex", project: cwd.flatMap(Bytes.lastPathComponent), startedAt: at, lastAt: at)
+        s.cwd = s.cwd ?? cwd.flatMap { $0.isEmpty ? nil : $0 }
+        s.repo = (remote.count <= 8192 ? remote.string : nil).flatMap(TaskGit.slug) ?? s.repo
+        s.branch = git["branch"].label(400) ?? s.branch
+        state.sessions[id] = s
+        touch("session:" + id)
+    }
+
+    func codexLine(_ line: JSONValue, _ file: inout TranscriptFile) {
+        /// Whether the line's first bytes hold `needle`: what a line is, and a call's name, sit there.
+        func starts(with needle: StaticString, within reach: Int = 220) -> Bool { line.prefix(reach).contains(needle) }
+        let isEvent = starts(with: "\"type\":\"event_msg\"")
+        if !isEvent, starts(with: "\"type\":\"session_meta\"") { return codexMetadata(line, &file) }
+        let isContext = !isEvent && starts(with: "\"type\":\"turn_context\""), isItem = !isEvent && !isContext
+        guard let session = file.session, let question = state.sessions[session].map({ $0.question }),
+              !isItem || starts(with: "\"type\":\"response_item\"") else { return }
+        let owner = "session:" + session
+        let isMessage = isItem && starts(with: "\"role\":\"user\"", within: 400)
+        // Codex's own context messages ride as user messages too; only typed ones answer.
+        let isTyped = isMessage && line.contains("\"user.text\"")
+        let isCall = isItem && !isMessage
+            && (starts(with: "\"name\":\"update_plan\"", within: 600) || starts(with: "\"name\":\"request_user_input", within: 600))
+        // Any other line of a turn (a tool call, its output, reasoning) is read only for its time.
+        let isRead = isContext || isCall || isTyped && !file.sawText || isEvent && (
+            starts(with: "\"type\":\"token_count\"") || starts(with: "\"type\":\"task_started\"") || starts(with: "\"type\":\"task_complete\"")
+                || starts(with: "\"type\":\"turn_aborted\"") || starts(with: "\"type\":\"error\"") && line.contains("usage_limit"))
+        // Codex writes the time first.
+        let fields = line.object(first: isRead ? .max : 2), payload = isRead ? fields["payload"].object : JSONObject()
+        let at = fields["timestamp"].time ?? 0, type = payload["type"]
+        // `rate_limits.rate_limit_reached_type` is null until a limit is hit. A turn that failed on
+        // a usage limit says so in its error (`usage_limit_exceeded`).
+        let limited = isEvent && isRead && (type == "token_count" ? line.contains("\"rate_limit_reached_type\":\"")
+            : (type == "task_complete" || type == "error") && line.contains("usage_limit"))
+        let model = isContext ? payload["model"].string : nil
+        guard isContext ? model != nil : isRead || at > 0, var s = state.sessions[session] else { return }
+        // Bookkeeping lines after a turn's end don't reopen it.
+        if at > 0, !limited, s.stoppedAt == nil || type == "task_started" { s.worked(at: at) }
+        if limited { s.limited(at: at, note: "Usage limit reached") }
+        s.model = model ?? s.model
+        if isEvent {
+            switch type {
+            case "task_started": (s.stoppedAt, s.aborted, s.interrupted) = (nil, false, nil)
+            case "task_complete": s.stoppedAt = at
+            case "turn_aborted": (s.stoppedAt, s.aborted, s.interrupted) = (at, true, payload["reason"] == "interrupted" ? true : nil)
+            case "token_count":
+                s.tokens = max(s.tokens, CodexLogParser.freshTotal(payload["info"].object["total_token_usage"]) ?? 0)
             default: break
             }
         }
-        guard let payload else { return nil }
-        // What each kind reads of the payload.
-        var type: ByteSpan?, info: ByteSpan?, reason: ByteSpan?
-        var name: String?, callID: String?, arguments: String?, id: String?, cwd: String?, model: String?, repo: String?, branch: String?, text: String?
-        var started: Double?
-        s.members(payload) { key, v in
-            switch (kind, key) {
-            case (.call, "type"), (.event, "type"): type = v
-            case (.call, "name"): name = s.string(v)
-            case (.call, "call_id"): callID = s.string(v)
-            case (.output, "call_id"): callID = callID ?? s.string(v)
-            case (.call, "arguments"): arguments = s.string(v)
-            case (.meta, "id"): id = s.string(v)
-            case (.meta, "cwd"): cwd = s.string(v)
-            case (.meta, "timestamp"): started = s.time(v)
-            case (.meta, "git"):
-                s.members(v) { key, v in
-                    switch key {
-                    case "branch" where v.count <= 8192: branch = TaskText.clean(s.string(v), limit: 400)
-                    case "repository_url" where v.count <= 8192: repo = s.string(v).map(TaskGit.slug) ?? repo
-                    default: break
-                    }
-                }
-            case (.context, "model"): model = s.string(v)
-            case (.event, "info"): info = s.isNull(v) ? nil : v
-            case (.event, "reason"): reason = v
-            case (.item, "content"):
-                s.forEachElement(v.start) { el in
-                    s.forEachMember(el.start) { k, v in
-                        if s.key(k, is: "text") { text = s.string(v) }
-                        return text == nil
-                    }
-                    return text == nil
-                }
-            default: break
-            }
+        state.sessions[session] = s
+        touch(owner)
+
+        if isRead, isMessage, let text = payload["content"].firstText {
+            file.sawText = true
+            firstMessage(text, session)
         }
-        switch kind {
-        case .activity:
-            return (at, .activity)
-        case .call:
-            guard let type, s.string(type, is: "function_call"), let name, let callID else { return (at, .activity) }
-            let input = arguments.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) } as? [String: Any]
-            return (at, HarnessCall.read(name: name, id: callID, input: input ?? [:]).map { .call($0) } ?? .activity)
-        case .output:
-            return (at, callID.map { .output(callID: $0) } ?? .activity)
-        case .meta:
-            return id.map { (at, .meta(id: $0, cwd: cwd, at: started ?? at, repo: repo, branch: branch)) }
-        case .context:
-            return model.map { (at, .model($0)) }
-        case .event:
-            guard let type else { return nil }
-            if s.string(type, is: "task_started") { return (at, .started) }
-            // A turn that failed on a usage limit says so in its error (`usage_limit_exceeded`).
-            if s.string(type, is: "task_complete") { return (at, .completed(limited: has("usage_limit", within: nil))) }
-            if s.string(type, is: "turn_aborted") { return (at, .aborted(interrupted: reason.map { s.string($0, is: "interrupted") } ?? false)) }
-            if s.string(type, is: "error") { return (at, .limit) }
-            // `rate_limits.rate_limit_reached_type` is null until a limit is hit.
-            let limited = has("\"rate_limit_reached_type\":\"", within: nil)
-            var total: [Int64]?
-            if let info {
-                s.members(info) { key, v in
-                    if "total_token_usage" ~= key { total = CodexLogParser.codexTotals(s, v) }
-                }
-            } else if !limited {
-                return (at, .activity)
-            }
-            // input − cached + output: the tokens that weren't cache reads. Wrapping: the totals are
-            // whatever the line holds, and a damaged number must not trap.
-            return total.map { (at, .tokens(max(0, $0[0] &- $0[1]) &+ $0[2], limited: limited)) } ?? (limited ? (at, .limit) : nil)
-        case .item:
-            return text.map { (at, .text($0)) }
+        // An output answers the question it belongs to; what the person does next, an async one.
+        if let question, question.answeredAt == nil, let call = state.pendingCalls[question.id] {
+            let isAnswer = call.kind == .question
+                ? isItem && !isMessage && !isCall && starts(with: "_output\"", within: 400)
+                    && line.prefix(800).strings(after: "\"call_id\":\"", limit: 200).contains { $0.string == question.id }
+                : at > question.at && (type == "task_started" || isTyped || isMessage && !line.contains("content_item_kinds"))
+            if isAnswer { answered(question.id, call, at: at) }
         }
+        if isCall, type == "function_call", let name = payload["name"].string, let id = payload["call_id"].string {
+            harnessCall(name, id: id, payload["arguments"].string.flatMap { jsonObject(Data($0.utf8)) } ?? [:], owner: owner, session: session, at: at)
+        }
+    }
+}
+
+// MARK: - Plan lists
+
+extension SessionRec {
+    /// The id the harness gave an item, when it can be one here.
+    private static func given(_ id: String?) -> String? { id.flatMap { TaskRunID.sanitize($0) == $0 ? $0 : nil } }
+
+    /// Applies a plan tool call to the list.
+    mutating func replan(_ tool: String, _ input: [String: Any], at: Double) {
+        var list = plan ?? []
+        func int(_ value: Any?) -> Int? { (value as? Int) ?? (value as? String).flatMap { Int($0) } }
+        func string(_ value: Any?) -> String? { (value as? String) ?? (value as? Int).map(String.init) }
+        /// Takes the whole list under `key`, each item titled by its `title` field.
+        func replace(_ key: String, _ title: String, ids: Bool = false, tool: String) -> Bool {
+            guard let items = input[key] as? [[String: Any]] else { return false }
+            var seen: Set<String> = []
+            list = items.filter { $0[title] is String }.enumerated().map { i, item in
+                let title = item[title] as? String ?? ""
+                var id = Self.given(ids ? string(item["id"]) : nil) ?? HarnessText.positionalID(i, title)
+                if !seen.insert(id).inserted { id = HarnessText.positionalID(i, title + "\u{1F}\(i)") }
+                return PlanEntry(id: id, title: HarnessText.clip(title, HarnessText.titleLength), status: TaskObserver.planStatus(item["status"] as? String))
+            }
+            planTool = tool
+            return true
+        }
+        /// Marks a step by its position, 1-based.
+        func mark(_ step: Int, _ status: TaskPlanItem.Status) { if step >= 1, step <= list.count { list[step - 1].status = status } }
+        switch tool {
+        case "TodoWrite": _ = replace("todos", "content", ids: true, tool: "todo")
+        case "update_plan": _ = replace("plan", "step", tool: "codex-plan")
+        case "TaskUpdate":
+            guard let i = list.firstIndex(where: { $0.id == string(input["taskId"]) }) else { return }
+            if let title = input["subject"] as? String { list[i].title = HarnessText.clip(title, HarnessText.titleLength) }
+            if let status = input["status"] as? String { list[i].status = TaskObserver.planStatus(status) }
+            if input["status"] as? String == "deleted" { list.remove(at: i) }
+        case "mcp__ccd_turn__update_plan":
+            // The Claude desktop app's plan tool: the whole list, or steps done and started.
+            if replace("items", "content", tool: "desktop-plan") { break }
+            let start = int(input["start"])
+            for step in (input["done"] as? [Any] ?? []).compactMap(int) { mark(step, .completed) }
+            if input["advance"] as? Bool == true {
+                if let i = list.firstIndex(where: { $0.status == .inProgress }) { list[i].status = .completed }
+                if start == nil, let i = list.firstIndex(where: { $0.status == .pending }) { list[i].status = .inProgress }
+            }
+            if let start { mark(start, .inProgress) }
+        default:
+            // The desktop app's turn wrap-up, which checks off the list.
+            for i in list.indices where list[i].status == .pending || list[i].status == .inProgress { list[i].status = .completed }
+        }
+        if list != plan ?? [] { (plan, planAt) = (list, at) }
+    }
+
+    /// Adds the item a `TaskCreate` made, now that its id is known.
+    mutating func planned(_ title: String, id: String?, at: Double) {
+        var list = plan ?? []
+        // Claude Code's ids count up from 1 when the result doesn't say.
+        let id = Self.given(id) ?? String((list.compactMap { Int($0.id) }.max() ?? 0) + 1)
+        let entry = PlanEntry(id: id, title: HarnessText.clip(title, HarnessText.titleLength), status: .pending)
+        // A reused id (the list was started over) takes the old item's place.
+        if let i = list.firstIndex(where: { $0.id == id }) { list[i] = entry } else { list.append(entry) }
+        (plan, planTool, planAt) = (list, "tasks", at)
     }
 }
