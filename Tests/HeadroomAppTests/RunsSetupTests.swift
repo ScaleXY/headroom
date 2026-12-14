@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 @testable import HeadroomApp
-import HeadroomKit
+@testable import HeadroomKit
 
 /// Settings › Runs › Connect your agents: what each row says it will change.
 @Suite struct RunsSetupTests {

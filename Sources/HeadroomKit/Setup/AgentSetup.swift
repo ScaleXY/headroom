@@ -22,21 +22,16 @@ public struct HookInstallStatus: Sendable, Hashable {
     /// The settings file the hooks live in.
     public var path: String
     /// Hook events with Headroom's handler, out of the ones it installs.
-    public var installedEvents: Int
-    public var totalEvents: Int
+    public var installedEvents = 0
+    public var totalEvents = 0
     /// The Stop hook sends unfinished tasks back (`--enforce`).
-    public var enforcing: Bool
+    public var enforcing = false
     /// When a Headroom hook last ran for this harness (the heartbeat), if ever.
     public var lastEventAt: Date?
     /// The settings file exists but isn't JSON Headroom can edit safely.
-    public var unreadable: Bool
+    public var unreadable = false
     /// Claude Code only: `permissions.allow` lets `headroom task …` run without a prompt.
-    public var allowsReports: Bool = false
-
-    public init(path: String, installedEvents: Int = 0, totalEvents: Int = 0, enforcing: Bool = false, lastEventAt: Date? = nil, unreadable: Bool = false) {
-        self.path = path; self.installedEvents = installedEvents; self.totalEvents = totalEvents; self.enforcing = enforcing
-        self.lastEventAt = lastEventAt; self.unreadable = unreadable
-    }
+    public var allowsReports = false
 
     public var installed: Bool { totalEvents > 0 && installedEvents == totalEvents }
 }
@@ -288,7 +283,6 @@ public enum AgentInstructions {
     public struct Status: Sendable, Hashable {
         public var path: String
         public var present: Bool
-        public init(path: String, present: Bool) { self.path = path; self.present = present }
     }
 
     public static let begin = "<!-- headroom:begin -->"

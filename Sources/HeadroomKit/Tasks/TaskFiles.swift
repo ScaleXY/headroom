@@ -134,26 +134,10 @@ public enum TaskJournal {
         runs(home: home, modifiedSince: modifiedSince).flatMap { read(run: $0, home: home) }
     }
 
-    public static func encoder() -> JSONEncoder {
-        let e = JSONEncoder()
-        e.dateEncodingStrategy = .custom { date, encoder in
-            var c = encoder.singleValueContainer()
-            try c.encode(ISO8601DateFormatter.headroomEventString(date))
-        }
-        e.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return e
-    }
+    public static func encoder() -> JSONEncoder { SnapshotFile.encoder(dates: ISO8601DateFormatter.headroomEventString) }
 
     /// Reads milliseconds or whole seconds.
-    public static func decoder() -> JSONDecoder {
-        let d = JSONDecoder()
-        d.dateDecodingStrategy = .custom { decoder in
-            let s = try decoder.singleValueContainer().decode(String.self)
-            if let date = ISO8601DateFormatter.headroomEventDate(s) { return date }
-            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "bad date \(s)"))
-        }
-        return d
-    }
+    public static func decoder() -> JSONDecoder { SnapshotFile.decoder(dates: ISO8601DateFormatter.headroomEventDate) }
 }
 
 /// Reads runs' event files over and over without decoding a line twice: what `TaskJournal.read`
@@ -272,19 +256,10 @@ public enum TasksFile {
     public static func encoder(pretty: Bool = false) -> JSONEncoder { SnapshotFile.encoder(pretty: pretty) }
     public static func decoder() -> JSONDecoder { SnapshotFile.decoder() }
 
-    public static func read(from url: URL) -> TasksFeed? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return try? decoder().decode(TasksFeed.self, from: data)
-    }
+    public static func read(from url: URL) -> TasksFeed? { SnapshotFile.read(TasksFeed.self, from: url) }
 
     /// Whether the process that wrote the file is still running.
-    public static func writerIsAlive(_ f: TasksFeed) -> Bool {
-        #if os(macOS)
-        f.writerPID > 0 && kill(f.writerPID, 0) == 0
-        #else
-        false
-        #endif
-    }
+    public static func writerIsAlive(_ f: TasksFeed) -> Bool { SnapshotFile.isRunning(f.writerPID) }
 }
 
 extension ISO8601DateFormatter {

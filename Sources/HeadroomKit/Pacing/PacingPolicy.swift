@@ -42,8 +42,6 @@ public struct PacingPolicy: Codable, Sendable, Hashable {
     /// Windows at least this long are described as a month rather than a week.
     public var monthlyWindow: TimeInterval = 28 * 86400
 
-    public init() {}
-
     public static let standard = PacingPolicy()
 
     /// The standard policy with the 5-hour warning moved to `warnAt` (Settings). The rose level

@@ -6,9 +6,16 @@ import HeadroomKit
 enum TaskOps {
     struct Failure: Error {
         var message: String
-        /// The journal couldn't be written (exit 1), rather than a usage mistake (exit 64).
-        var io = false
-        init(_ message: String, io: Bool = false) { self.message = message; self.io = io }
+        /// A usage mistake (64), unless the journal couldn't be written (1).
+        var code = Int32.usage
+        init(_ message: String, code: Int32 = .usage) { self.message = message; self.code = code }
+
+        /// `--help` was asked for and printed: nothing more to say.
+        static let helped = Failure("", code: .ok)
+    }
+
+    static func write(_ events: [TaskEvent], ctx: TaskContext) throws(Failure) {
+        do { try ctx.append(events) } catch { throw Failure("could not write the journal: \(error.localizedDescription)", code: .failure) }
     }
 
     static let actions = ["add", "start", "progress", "wait", "done", "fail", "skip", "cancel"]
@@ -145,7 +152,6 @@ enum TaskOps {
     }
 
     struct Outcome {
-        var run: String
         /// `add`: the new task's tag.
         var tags: [String]
         /// The echo: at most three lines.
@@ -181,11 +187,11 @@ enum TaskOps {
         var events: [TaskEvent] = []
         for p in ordered { events.append(try event(action: q.action, run: runID, path: p, options: q.options, answers: q.answers, now: now)) }
         let written = withMeta(events, run: runID, title: nil, project: nil, ctx: ctx, existing: before)
-        do { try ctx.append(written) } catch { throw Failure("could not write the journal: \(error.localizedDescription)", io: true) }
-        guard let after = TaskFold.fold(before + written, now: now).first else { return Outcome(run: runID, tags: [], lines: []) }
+        try write(written, ctx: ctx)
+        guard let after = TaskFold.fold(before + written, now: now).first else { return Outcome(tags: [], lines: []) }
         let known = Set(folded?.nodes.map(\.id) ?? [])
         let tags = q.action == "add" ? paths.map { TaskRef(run: runID, path: $0).tag } : []
-        return Outcome(run: runID, tags: tags,
+        return Outcome(tags: tags,
                        lines: TaskEcho.lines(changed: changed(q, paths: paths, after: after, known: known), touched: Set(paths), run: after, ctx: ctx))
     }
 
@@ -400,14 +406,12 @@ enum TaskOps {
 
 /// `headroom task …`
 enum TaskCommand {
+    typealias Failure = TaskOps.Failure
+
+    static let planUsage = "headroom task plan [--run ID] [--title T] [--file PATH | -]"
     static let help = """
-    usage: headroom task plan [--run ID] [--title T] [--file PATH | -]
-           headroom task add ID --title T [--effort xs|s|m|l|xl|N] [--importance critical|normal|optional] [--steps N]
-           headroom task start ID [ID …]
-           headroom task progress ID [--step K/N] [--fraction F] [--note TEXT]
-           headroom task wait ID --for input|dependency|limit|you [--note TEXT] [--option ANSWER …]
-           headroom task done ID [ID …] [--evidence TEXT] [--force]
-           headroom task fail ID [ID …] --reason TEXT [--instead NEW] [--force]
+    usage: \(planUsage)
+    \(["add", "start", "progress", "wait", "done", "fail"].map { "       headroom task \(TaskOps.usage[$0]!)\n" }.joined())\
            headroom task skip|cancel ID [ID …] [--reason TEXT] [--force]
            headroom task close [--reason TEXT]        (abandon works too)
            headroom task status [--titles]
@@ -422,36 +426,48 @@ enum TaskCommand {
     `headroom task ACTION --help` explains one action.
     """
 
-    static let ok = HeadroomCLI.Exit.ok.rawValue
-
+    /// Every verb says what went wrong by throwing: the message goes to standard error after `headroom task: `.
     static func run(_ args: [String], ctx: TaskContext) -> Int32 {
         guard let action = args.first else {
             ctx.output(help)
-            return HeadroomCLI.Exit.usage.rawValue
+            return .usage
         }
         let rest = Array(args.dropFirst())
-        switch action {
-        case "--help", "-h", "help":
-            ctx.output(help)
-            return ok
-        case "guide": return guide(rest, ctx: ctx)
-        case "status": return status(rest, ctx: ctx)
-        case "adopt": return adopt(rest, ctx: ctx)
-        case "hook": return HookCommand.run(rest, ctx: ctx)
-        case "plan": return plan(rest, ctx: ctx)
-        case "close", "abandon": return close(rest, ctx: ctx)
-        case let a where TaskOps.actions.contains(a): return report(a, rest, ctx: ctx)
-        default:
-            let near = Fuzzy.closest(action, in: TaskOps.actions + ["plan", "status", "guide", "adopt", "close"], limit: 1)
-            ctx.error("headroom task: unknown command '\(TaskText.display(action, limit: 40))'" + (near.first.map { ". Did you mean \($0)?" } ?? ""))
-            ctx.output(help)
-            return HeadroomCLI.Exit.usage.rawValue
+        do {
+            switch action {
+            case "--help", "-h", "help": ctx.output(help)
+            case "guide": try guide(rest, ctx: ctx)
+            case "status": try status(rest, ctx: ctx)
+            case "adopt": try adopt(rest, ctx: ctx)
+            case "hook": return HookCommand.run(rest, ctx: ctx)
+            case "plan": try plan(rest, ctx: ctx)
+            case "close", "abandon": try close(rest, ctx: ctx)
+            case let a where TaskOps.actions.contains(a): try report(a, rest, ctx: ctx)
+            default:
+                let near = Fuzzy.closest(action, in: TaskOps.actions + ["plan", "status", "guide", "adopt", "close"], limit: 1)
+                ctx.error("headroom task: unknown command '\(TaskText.display(action, limit: 40))'" + (near.first.map { ". Did you mean \($0)?" } ?? ""))
+                ctx.output(help)
+                return .usage
+            }
+            return .ok
+        } catch {
+            if !error.message.isEmpty { ctx.error("headroom task: \(error.message)") }
+            return error.code
         }
     }
 
-    static func usage(_ message: String, _ ctx: TaskContext) -> Int32 {
-        ctx.error("headroom task: \(message)")
-        return HeadroomCLI.Exit.usage.rawValue
+    /// A verb's flags and ids. A mistake stops with `VERB: what's wrong. USAGE`; `--help` prints `help` and stops.
+    static func parse(_ args: [String], _ verb: String, usage: String, help: String, valued: Set<String> = [], flags: Set<String> = [],
+                      repeated: Set<String> = [], ctx: TaskContext) throws(Failure) -> Args {
+        let a: Args
+        do { a = try Args(args, valued: valued, flags: flags.union(["--help", "-h"]), repeated: repeated) } catch {
+            throw Failure("\(verb): \(error.message). \(usage)")
+        }
+        if a.has("--help") || a.has("-h") {
+            ctx.output(help)
+            throw Failure.helped
+        }
+        return a
     }
 
     static func actionHelp(_ action: String) -> String {
@@ -464,40 +480,25 @@ enum TaskCommand {
     }
 
     /// `start|progress|wait|done|fail|skip|cancel|add`.
-    static func report(_ action: String, _ args: [String], ctx: TaskContext) -> Int32 {
+    static func report(_ action: String, _ args: [String], ctx: TaskContext) throws(Failure) {
         let allowed = TaskOps.options[action] ?? []
-        let valued = Set(["--run"] + allowed.filter { $0 != "force" && $0 != "option" }.map { "--\($0)" })
-        var flags: Set<String> = ["--quiet", "--help", "-h"]
-        if allowed.contains("force") { flags.insert("--force") }
-        let a: Args
-        do { a = try Args(args, valued: valued, flags: flags, repeated: allowed.contains("option") ? ["--option"] : []) } catch {
-            return usage("\(action): \(error.message). \(action) takes \(TaskOps.takes(action)). Usage: headroom task \(TaskOps.usage[action] ?? action)", ctx)
-        }
-        if a.has("--help") || a.has("-h") {
-            ctx.output(actionHelp(action))
-            return ok
-        }
+        let a = try parse(args, action, usage: "\(action) takes \(TaskOps.takes(action)). Usage: headroom task \(TaskOps.usage[action] ?? action)",
+                          help: actionHelp(action), valued: Set(["--run"] + allowed.filter { $0 != "force" && $0 != "option" }.map { "--\($0)" }),
+                          flags: allowed.contains("force") ? ["--quiet", "--force"] : ["--quiet"],
+                          repeated: allowed.contains("option") ? ["--option"] : [], ctx: ctx)
         var options: [String: String] = [:]
         for (k, v) in a.values where k != "--run" { options[String(k.dropFirst(2))] = v }
         let q = TaskOps.Request(action: action, ids: a.positional, options: options, answers: a.lists["--option"] ?? [], force: a.has("--force"), run: a["--run"])
-        let out: TaskOps.Outcome
-        do { out = try TaskOps.apply(q, ctx: ctx) } catch {
-            if error.io {
-                ctx.error("headroom task: \(error.message)")
-                return HeadroomCLI.Exit.failure.rawValue
-            }
-            return usage(error.message, ctx)
-        }
+        let out = try TaskOps.apply(q, ctx: ctx)
         if a.has("--quiet") {
             out.tags.forEach(ctx.output)
         } else {
             for (i, line) in out.lines.enumerated() { ctx.output(i == 0 && !out.tags.isEmpty ? out.tags.joined(separator: " ") + " " + line : line) }
         }
-        return ok
     }
 
     static let planHelp = """
-    usage: headroom task plan [--run ID] [--title T] [--file PATH | -] [--quiet]
+    usage: \(planUsage) [--quiet]
 
     Declares the run's tasks from a JSON tree on standard input (or --file PATH) and prints each
     task's tag. Child ids are relative to their parent; ids must be unique.
@@ -512,39 +513,31 @@ enum TaskCommand {
     optional), steps (a count), children.
     """
 
-    static func plan(_ args: [String], ctx: TaskContext) -> Int32 {
-        let a: Args
-        do { a = try Args(args, valued: ["--run", "--title", "--file"], flags: ["--quiet", "--help", "-h"]) } catch {
-            return usage("plan: \(error.message). Usage: headroom task plan [--run ID] [--title T] [--file PATH | -]", ctx)
-        }
-        if a.has("--help") || a.has("-h") {
-            ctx.output(planHelp)
-            return ok
-        }
-        guard a.positional.isEmpty || a.positional == ["-"] else { return usage("plan takes no ids: it reads the whole tree as JSON. See headroom task plan --help", ctx) }
-        guard let run = RunResolver.resolve(flag: a["--run"], environment: ctx.environment, home: ctx.home) else { return usage(RunResolver.missing, ctx) }
+    static func plan(_ args: [String], ctx: TaskContext) throws(Failure) {
+        let a = try parse(args, "plan", usage: "Usage: \(planUsage)", help: planHelp, valued: ["--run", "--title", "--file"], flags: ["--quiet"], ctx: ctx)
+        guard a.positional.isEmpty || a.positional == ["-"] else { throw Failure("plan takes no ids: it reads the whole tree as JSON. See headroom task plan --help") }
+        guard let run = RunResolver.resolve(flag: a["--run"], environment: ctx.environment, home: ctx.home) else { throw Failure(RunResolver.missing) }
         let data: Data
         if let file = a["--file"], file != "-" {
-            guard let d = FileManager.default.contents(atPath: file) else { return usage("plan: can't read \(file)", ctx) }
+            guard let d = FileManager.default.contents(atPath: file) else { throw Failure("plan: can't read \(file)") }
             data = d
         } else {
             let asked = a["--file"] == "-" || a.positional == ["-"]
             guard ctx.input.isPiped else {
-                return usage("plan reads a JSON tree from standard input, but it's a terminal: pipe it in (headroom task plan <<'EOF' … EOF) or pass --file PATH", ctx)
+                throw Failure("plan reads a JSON tree from standard input, but it's a terminal: pipe it in (headroom task plan <<'EOF' … EOF) or pass --file PATH")
             }
             // A pipe nobody writes to would block for ever: wait a moment, then say so.
             guard let d = ctx.input.readPiped(timeout: asked ? 2000 : 500) else {
-                return usage("plan: nothing arrived on standard input. Pipe the JSON tree in (headroom task plan <<'EOF' … EOF) or pass --file PATH; headroom task plan --help shows the format", ctx)
+                throw Failure("plan: nothing arrived on standard input. Pipe the JSON tree in (headroom task plan <<'EOF' … EOF) or pass --file PATH; headroom task plan --help shows the format")
             }
             data = d
         }
         let json: Any
         do { json = try JSONSerialization.jsonObject(with: data) } catch {
-            return usage("plan: not valid JSON: \(TaskOps.jsonError(error)). headroom task plan --help shows the format", ctx)
+            throw Failure("plan: not valid JSON: \(TaskOps.jsonError(error)). headroom task plan --help shows the format")
         }
-        let p: TaskOps.Plan
-        do { p = try TaskOps.plan(json) } catch { return usage(error.message, ctx) }
-        guard !p.tasks.isEmpty else { return usage("plan: no tasks. Give a list under \"tasks\"; headroom task plan --help shows the format", ctx) }
+        let p = try TaskOps.plan(json)
+        guard !p.tasks.isEmpty else { throw Failure("plan: no tasks. Give a list under \"tasks\"; headroom task plan --help shows the format") }
         let now = ctx.now()
         let before = TaskJournal.read(run: run, home: ctx.home)
         var warnings = p.warnings
@@ -558,75 +551,57 @@ enum TaskCommand {
         }
         let events = p.tasks.map { TaskEvent(at: now, run: run, source: .agent, op: .add($0)) }
         let written = TaskOps.withMeta(events, run: run, title: TaskText.title(a["--title"]) ?? p.title, project: p.project, ctx: ctx, existing: before, place: true)
-        do { try ctx.append(written) } catch {
-            ctx.error("headroom task: could not write the journal: \(error.localizedDescription)")
-            return HeadroomCLI.Exit.failure.rawValue
-        }
+        try TaskOps.write(written, ctx: ctx)
         ctx.output("Declared \(p.tasks.count) task\(p.tasks.count == 1 ? "" : "s") in run \(run). Put a task's tag in the description of the agent you spawn for it:")
         for t in p.tasks {
             ctx.output(String(repeating: "  ", count: TaskPath.depth(t.id) + 1) + TaskRef(run: run, path: t.id).tag + "  " + (t.title ?? TaskPath.last(t.id)))
         }
         for w in warnings { ctx.output("note: " + w) }
         if !a.has("--quiet"), let r = TaskFold.fold(before + written, now: now).first, let room = TaskEcho.room(r, ctx: ctx) { ctx.output(room) }
-        return ok
     }
 
     /// `headroom task status`: the caller's run, compact, for an agent.
-    static func status(_ args: [String], ctx: TaskContext) -> Int32 {
-        let a: Args
-        do { a = try Args(args, valued: ["--run"], flags: ["--titles", "--help", "-h"]) } catch {
-            return usage("status: \(error.message). Usage: headroom task status [--titles] [--run ID]", ctx)
-        }
-        if a.has("--help") || a.has("-h") {
-            ctx.output("usage: headroom task status [--titles] [--run ID]\n\nYour run as a compact tree: one line per task, id, state, steps, and how long it has run or its note. "
-                       + "Finished groups are one line. --titles adds each task's title. Use it to find your place after a context compaction.")
-            return ok
-        }
-        guard a.positional.isEmpty else { return usage("status takes no ids; it shows the whole run. Usage: headroom task status [--titles]", ctx) }
-        guard let run = RunResolver.resolve(flag: a["--run"], environment: ctx.environment, home: ctx.home) else { return usage(RunResolver.missing, ctx) }
+    static func status(_ args: [String], ctx: TaskContext) throws(Failure) {
+        let usage = "headroom task status [--titles] [--run ID]"
+        let help = "usage: \(usage)\n\nYour run as a compact tree: one line per task, id, state, steps, and how long it has run or its note. "
+            + "Finished groups are one line. --titles adds each task's title. Use it to find your place after a context compaction."
+        let a = try parse(args, "status", usage: "Usage: \(usage)", help: help, valued: ["--run"], flags: ["--titles"], ctx: ctx)
+        guard a.positional.isEmpty else { throw Failure("status takes no ids; it shows the whole run. Usage: headroom task status [--titles]") }
+        guard let run = RunResolver.resolve(flag: a["--run"], environment: ctx.environment, home: ctx.home) else { throw Failure(RunResolver.missing) }
         let now = ctx.now()
         guard let r = TaskFold.fold(TaskJournal.read(run: run, home: ctx.home), now: now).first else {
-            ctx.output("run \(run): nothing reported yet. For work with 3 or more steps, declare a plan: headroom task guide explains how.")
-            return ok
+            return ctx.output("run \(run): nothing reported yet. For work with 3 or more steps, declare a plan: headroom task guide explains how.")
         }
         TaskEcho.status(r, now: now, titles: a.has("--titles")).forEach(ctx.output)
-        return ok
     }
 
     /// `headroom task adopt RUN`: this harness session reports into an earlier run, after a
     /// resume or /clear gave it a new session id.
-    static func adopt(_ args: [String], ctx: TaskContext) -> Int32 {
-        let a: Args
-        do { a = try Args(args, flags: ["--help", "-h"]) } catch { return usage("adopt: \(error.message). Usage: headroom task adopt RUN", ctx) }
-        if a.has("--help") || a.has("-h") {
-            ctx.output("usage: headroom task adopt RUN\n\nMakes this session report into an earlier run (after a resume or /clear started a new session id). "
-                       + "Task commands and hooks then use RUN. headroom task adopt with this session's own id undoes it.")
-            return ok
-        }
-        guard a.positional.count == 1, let target = TaskRunID.sanitize(a.positional[0]) else { return usage("adopt needs one run id. Usage: headroom task adopt RUN", ctx) }
+    static func adopt(_ args: [String], ctx: TaskContext) throws(Failure) {
+        let help = "usage: headroom task adopt RUN\n\nMakes this session report into an earlier run (after a resume or /clear started a new session id). "
+            + "Task commands and hooks then use RUN. headroom task adopt with this session's own id undoes it."
+        let a = try parse(args, "adopt", usage: "Usage: headroom task adopt RUN", help: help, ctx: ctx)
+        guard a.positional.count == 1, let target = TaskRunID.sanitize(a.positional[0]) else { throw Failure("adopt needs one run id. Usage: headroom task adopt RUN") }
         guard let session = RunResolver.harnessSession(environment: ctx.environment) else {
-            return usage("adopt links this harness session to a run, but no session id is set ($CLAUDE_CODE_SESSION_ID, $CODEX_THREAD_ID, $T3CODE_THREAD_ID). Pass --run \(target) on each command instead", ctx)
+            throw Failure("adopt links this harness session to a run, but no session id is set ($CLAUDE_CODE_SESSION_ID, $CODEX_THREAD_ID, $T3CODE_THREAD_ID). Pass --run \(target) on each command instead")
         }
         let url = RunResolver.aliasURL(session: session, home: ctx.home)
         if target == session {
             try? FileManager.default.removeItem(at: url)
-            ctx.output("This session reports into its own run, \(session), again.")
-            return ok
+            return ctx.output("This session reports into its own run, \(session), again.")
         }
-        guard RunResolver.exists(target, home: ctx.home) else { return usage("no run \(target): nothing was ever reported to it. Check the id (headroom tasks --all lists runs)", ctx) }
+        guard RunResolver.exists(target, home: ctx.home) else { throw Failure("no run \(target): nothing was ever reported to it. Check the id (headroom tasks --all lists runs)") }
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             try Data((target + "\n").utf8).write(to: url, options: .atomic)
         } catch {
-            ctx.error("headroom task: could not write \(url.path): \(error.localizedDescription)")
-            return HeadroomCLI.Exit.failure.rawValue
+            throw Failure("could not write \(url.path): \(error.localizedDescription)", code: .failure)
         }
         var lines = ["This session (\(session)) now reports into run \(target)."]
         if ctx.environment["HEADROOM_RUN"]?.isEmpty == false { lines.append("Note: $HEADROOM_RUN is set and still wins over this.") }
         let now = ctx.now()
         if let r = TaskFold.fold(TaskJournal.read(run: target, home: ctx.home), now: now).first { lines += TaskEcho.status(r, now: now, titles: false) }
         lines.forEach(ctx.output)
-        return ok
     }
 
     static let closeHelp = """
@@ -638,39 +613,28 @@ enum TaskCommand {
     """
 
     /// `close` (and its old name, `abandon`): `run.abandon` in the run's journal.
-    static func close(_ args: [String], ctx: TaskContext) -> Int32 {
-        let a: Args
-        do { a = try Args(args, valued: ["--run", "--reason"], flags: ["--help", "-h", "--quiet"]) } catch {
-            return usage("close: \(error.message). Usage: headroom task close [--run ID] [--reason TEXT]", ctx)
-        }
-        if a.has("--help") || a.has("-h") {
-            ctx.output(closeHelp)
-            return ok
-        }
-        guard a.positional.isEmpty else { return usage("close takes no task ids: it closes the whole run. Usage: headroom task close [--run ID]", ctx) }
+    static func close(_ args: [String], ctx: TaskContext) throws(Failure) {
+        let a = try parse(args, "close", usage: "Usage: headroom task close [--run ID] [--reason TEXT]", help: closeHelp, valued: ["--run", "--reason"],
+                          flags: ["--quiet"], ctx: ctx)
+        guard a.positional.isEmpty else { throw Failure("close takes no task ids: it closes the whole run. Usage: headroom task close [--run ID]") }
         guard let run = RunResolver.resolve(flag: a["--run"], environment: ctx.environment, home: ctx.home) else {
-            return usage("close needs a run: pass --run ID or set HEADROOM_RUN", ctx)
+            throw Failure("close needs a run: pass --run ID or set HEADROOM_RUN")
         }
-        guard RunResolver.exists(run, home: ctx.home) else { return usage("no run \(run): nothing was ever reported to it. Check the id (headroom tasks --all lists runs)", ctx) }
+        guard RunResolver.exists(run, home: ctx.home) else { throw Failure("no run \(run): nothing was ever reported to it. Check the id (headroom tasks --all lists runs)") }
         let now = ctx.now()
-        do { try ctx.append([TaskEvent(at: now, run: run, source: .agent, op: .abandon(reason: TaskText.note(a["--reason"])))]) } catch {
-            ctx.error("headroom task: could not write the journal: \(error.localizedDescription)")
-            return HeadroomCLI.Exit.failure.rawValue
-        }
-        guard !a.has("--quiet") else { return ok }
+        try TaskOps.write([TaskEvent(at: now, run: run, source: .agent, op: .abandon(reason: TaskText.note(a["--reason"])))], ctx: ctx)
+        guard !a.has("--quiet") else { return }
         if let r = TaskFold.fold(TaskJournal.read(run: run, home: ctx.home), now: now).first {
             TaskEcho.status(r, now: now, titles: false).forEach(ctx.output)
         } else {
             ctx.output("run \(run) closed")
         }
-        return ok
     }
 
-    static func guide(_ args: [String], ctx: TaskContext) -> Int32 {
+    static func guide(_ args: [String], ctx: TaskContext) throws(Failure) {
         let a: Args
-        do { a = try Args(args, valued: ["--run"], flags: ["--help", "-h"]) } catch { return usage("guide: \(error.message)", ctx) }
+        do { a = try Args(args, valued: ["--run"], flags: ["--help", "-h"]) } catch { throw Failure("guide: \(error.message)") }
         ctx.output(guide(run: RunResolver.resolve(flag: a["--run"], environment: ctx.environment, home: ctx.home)))
-        return ok
     }
 
     static func guide(run: String?) -> String {
@@ -726,17 +690,17 @@ enum TasksCommand {
         let a: Args
         do { a = try Args(args, valued: ["--run"], flags: ["--all", "--json", "--watch"]) } catch {
             ctx.error("headroom tasks: \(error.message)")
-            return HeadroomCLI.Exit.usage.rawValue
+            return .usage
         }
         guard a.positional.isEmpty else {
             ctx.error("headroom tasks: unexpected '\(a.positional[0])'")
-            return HeadroomCLI.Exit.usage.rawValue
+            return .usage
         }
         let only = a["--run"].flatMap(TaskRunID.sanitize)
         // Not every run instead, when the id names none (an empty one is no id, as everywhere).
         if let asked = a["--run"], !asked.isEmpty, only == nil {
             ctx.error("headroom tasks: bad --run '\(TaskText.display(asked, limit: 60))': use letters, digits, '.', '_' and '-'")
-            return HeadroomCLI.Exit.usage.rawValue
+            return .usage
         }
         let store = TaskStore(home: ctx.home)
         while true {
@@ -750,14 +714,13 @@ enum TasksCommand {
             }
             let frame: String
             if a.has("--json") {
-                let feed = TasksFeed(generatedAt: now, writerPID: 0, runs: loaded.runs)
-                frame = (try? TasksFile.encoder(pretty: true).encode(feed)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+                frame = TaskStore.json(loaded.runs, now: now)
             } else {
                 let text = TaskRender.render(loaded.runs, style: ctx.style, now: now, live: loaded.live, all: a.has("--all") || only != nil)
                 frame = a.has("--watch") && ctx.style.colors ? "\u{1B}[H\u{1B}[2J" + text : text
             }
             ctx.output(frame)
-            guard a.has("--watch"), keepWatching(frame) else { return HeadroomCLI.Exit.ok.rawValue }
+            guard a.has("--watch"), keepWatching(frame) else { return .ok }
             // A minute at most, so ages, stale marks and the forecast stay current.
             TaskWatch.wait(home: ctx.home, runs: loaded.runs.map(\.id), timeout: 60)
         }
@@ -771,20 +734,20 @@ enum RunWaitCommand {
         let a: Args
         do { a = try Args(args, valued: ["--run", "--until", "--timeout"], flags: ["--json"]) } catch {
             ctx.output("headroom wait: \(error.message)")
-            return HeadroomCLI.Exit.usage.rawValue
+            return .usage
         }
         guard let run = a["--run"].flatMap(TaskRunID.sanitize) else {
             ctx.output("headroom wait: --run needs a run id")
-            return HeadroomCLI.Exit.usage.rawValue
+            return .usage
         }
         let until = a["--until"] ?? "done"
         guard until == "done" || until == "attention" else {
             ctx.output("headroom wait: --until must be done or attention")
-            return HeadroomCLI.Exit.usage.rawValue
+            return .usage
         }
         guard let timeout = WaitCommand.parseDuration(a["--timeout"] ?? "6h") else {
             ctx.output("headroom wait: bad --timeout (use e.g. 90s, 45m, 6h, 2d)")
-            return HeadroomCLI.Exit.usage.rawValue
+            return .usage
         }
         let json = a.has("--json")
         let deadline = ctx.now().addingTimeInterval(timeout)
@@ -794,9 +757,10 @@ enum RunWaitCommand {
             if json {
                 var obj: [String: Any] = ["run": run, "state": r?.state.rawValue ?? NSNull(), "wait_reason": r?.waitReason?.rawValue ?? NSNull(), "timed_out": timedOut]
                 if let r { obj["done"] = r.progress.done }
-                ctx.output((try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])).map { String(decoding: $0, as: UTF8.self) } ?? "{}")
+                // Nothing in it has a slash to escape: a run id is letters, digits, '.', '_' and '-'.
+                ctx.output(jsonText(obj) ?? "{}")
             } else if let r {
-                ctx.output((timedOut ? "⏱ timed out · " : "▶ ") + TaskRender.summary(r, style: ctx.style))
+                ctx.output((timedOut ? "⏱ timed out · " : "▶ ") + TaskRender.summary(r))
             } else {
                 ctx.output("⏱ timed out · no events for run \(run)")
             }
@@ -805,7 +769,7 @@ enum RunWaitCommand {
             let r = store.run(run, now: ctx.now())
             if let r, r.state.isTerminal || (until == "attention" && (r.state == .stopped || r.needsInput)) {
                 report(r, timedOut: false)
-                return HeadroomCLI.Exit.ok.rawValue
+                return .ok
             }
             if !announced && !json {
                 announced = true
@@ -814,7 +778,7 @@ enum RunWaitCommand {
             let left = deadline.timeIntervalSince(ctx.now())
             if left <= 0 {
                 report(r, timedOut: true)
-                return HeadroomCLI.Exit.timeout.rawValue
+                return .timeout
             }
             TaskWatch.wait(home: ctx.home, runs: [run], timeout: left)
         }

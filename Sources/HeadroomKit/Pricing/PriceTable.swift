@@ -13,24 +13,6 @@ public struct ModelRates: Codable, Sendable, Hashable {
     /// Speed premiums keyed by `Speed.rawValue` (`fast`, `ultrafast`). They multiply every token class.
     public var speed: [String: Double]?
 
-    public init(
-        input: Double,
-        cacheWrite5m: Double,
-        cacheWrite1h: Double? = nil,
-        cacheRead: Double,
-        output: Double,
-        longContext: LongContextTier? = nil,
-        speed: [String: Double]? = nil
-    ) {
-        self.input = input
-        self.cacheWrite5m = cacheWrite5m
-        self.cacheWrite1h = cacheWrite1h
-        self.cacheRead = cacheRead
-        self.output = output
-        self.longContext = longContext
-        self.speed = speed
-    }
-
     enum CodingKeys: String, CodingKey {
         case input
         case cacheWrite5m = "cache_write_5m"
@@ -45,13 +27,13 @@ public struct ModelRates: Codable, Sendable, Hashable {
     /// so a short override such as `{"input": 0.6, "output": 2.2}` is enough to price a proxy model.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        input = try c.decode(Double.self, forKey: .input)
-        output = try c.decode(Double.self, forKey: .output)
-        cacheWrite5m = try c.decodeIfPresent(Double.self, forKey: .cacheWrite5m) ?? input
-        cacheWrite1h = try c.decodeIfPresent(Double.self, forKey: .cacheWrite1h)
-        cacheRead = try c.decodeIfPresent(Double.self, forKey: .cacheRead) ?? input
-        longContext = try c.decodeIfPresent(LongContextTier.self, forKey: .longContext)
-        speed = try c.decodeIfPresent([String: Double].self, forKey: .speed)
+        input = try c.required(.input)
+        output = try c.required(.output)
+        cacheWrite5m = try c.optional(.cacheWrite5m) ?? input
+        cacheWrite1h = try c.optional(.cacheWrite1h)
+        cacheRead = try c.optional(.cacheRead) ?? input
+        longContext = try c.optional(.longContext)
+        speed = try c.optional(.speed)
     }
 
     /// Rates that apply to a request with `promptTokens` tokens of prompt.
@@ -135,10 +117,10 @@ public struct PriceTable: Codable, Sendable, Hashable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        asOf = try c.decodeIfPresent(String.self, forKey: .asOf) ?? ""
-        let raw = try c.decodeIfPresent([String: ModelRates].self, forKey: .models) ?? [:]
+        asOf = try c.optional(.asOf) ?? ""
+        let raw: [String: ModelRates] = try c.optional(.models) ?? [:]
         models = Dictionary(raw.map { (ModelID.canonicalKey($0.key), $0.value) }, uniquingKeysWith: { _, b in b })
-        let rawAliases = try c.decodeIfPresent([String: String].self, forKey: .aliases) ?? [:]
+        let rawAliases: [String: String] = try c.optional(.aliases) ?? [:]
         aliases = Dictionary(rawAliases.map { ($0.key.lowercased(), ModelID.canonicalKey($0.value)) }, uniquingKeysWith: { _, b in b })
     }
 

@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-import HeadroomKit
+@testable import HeadroomKit
 @testable import HeadroomSync
 
 @Suite struct MergeTests {
