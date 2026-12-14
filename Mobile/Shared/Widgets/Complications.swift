@@ -7,72 +7,48 @@ import WidgetKit
 // and on Apple Watch faces (where corners are added).
 
 struct SessionComplication: Widget {
-    var body: some WidgetConfiguration { complication(.session, relevance: FeedTimeline.sessionRelevance) }
+    var body: some WidgetConfiguration { complication(.session, .session) }
 }
 
 struct WeekComplication: Widget {
-    var body: some WidgetConfiguration { complication(.week, relevance: FeedTimeline.paceRelevance) }
+    var body: some WidgetConfiguration { complication(.week, .pace) }
 }
 
 struct PaceComplication: Widget {
-    var body: some WidgetConfiguration { complication(.pace, relevance: FeedTimeline.paceRelevance) }
+    var body: some WidgetConfiguration { complication(.pace, .pace) }
 }
 
 struct BurnComplication: Widget {
-    var body: some WidgetConfiguration { complication(.burn, relevance: FeedTimeline.burnRelevance) }
+    var body: some WidgetConfiguration { complication(.burn, .burn) }
 }
 
 @MainActor
-private func complication(_ kind: ComplicationKind, relevance: @escaping @Sendable (WidgetProvider?, Date) -> TimelineEntryRelevance?) -> some WidgetConfiguration {
-    AppIntentConfiguration(kind: kind.kind, intent: SelectAccountIntent.self, provider: AccountTimelineProvider(relevance: relevance)) { entry in
-        ComplicationEntryView(kind: kind, entry: entry)
-    }
-    .configurationDisplayName(kind.title)
-    .description(kind.summary)
-    .supportedFamilies(kind.shapes.compactMap(\.family))
+private func complication(_ kind: ComplicationKind, _ relevance: Relevance) -> some WidgetConfiguration {
+    AppIntentConfiguration(kind: kind.kind, intent: SelectAccountIntent.self, provider: FeedTimeline(relevance: relevance)) { ComplicationEntryView(kind: kind, entry: $0) }
+        .configurationDisplayName(kind.title)
+        .description(kind.summary)
+        .supportedFamilies(kind.shapes.compactMap { families[$0] })
 }
 
-extension AccessoryShape {
-    var family: WidgetFamily? {
-        switch self {
-        case .circular: .accessoryCircular
-        case .rectangular: .accessoryRectangular
-        case .inline: .accessoryInline
-        case .corner:
-            #if os(watchOS)
-            .accessoryCorner
-            #else
-            nil
-            #endif
-        }
-    }
+private let families: [AccessoryShape: WidgetFamily] = {
+    var families: [AccessoryShape: WidgetFamily] = [.circular: .accessoryCircular, .rectangular: .accessoryRectangular, .inline: .accessoryInline]
+    #if os(watchOS)
+    families[.corner] = .accessoryCorner
+    #endif
+    return families
+}()
 
-    init(_ family: WidgetFamily) {
-        switch family {
-        case .accessoryRectangular: self = .rectangular
-        case .accessoryInline: self = .inline
-        #if os(watchOS)
-        case .accessoryCorner: self = .corner
-        #endif
-        default: self = .circular
-        }
-    }
-}
-
-struct ComplicationEntryView: View {
-    var kind: ComplicationKind
-    var entry: FeedEntry
+private struct ComplicationEntryView: View {
+    var kind: ComplicationKind, entry: FeedEntry
     @Environment(\.widgetFamily) private var family
     @Environment(\.widgetRenderingMode) private var mode
 
     var body: some View {
-        let feed = entry.feed
-        let focus = entry.account.flatMap { feed?.account($0) } ?? feed?.focus
-        let second = feed?.providers
-            .filter { ($0.week != nil || $0.session != nil) && $0.isActive != false && $0.key != focus?.key }
-            .max { ($0.week.map { Double($0.state.rawValue) } ?? 0) < ($1.week.map { Double($0.state.rawValue) } ?? 0) }
-        ComplicationView(kind: kind, shape: AccessoryShape(family), provider: focus, second: entry.account == nil ? second : nil,
-                         generatedAt: feed?.generatedAt, now: entry.date)
+        let feed = entry.feed, focus = entry.focus
+        let second = feed?.providers.filter { $0.hasReading && $0.isActive != false && $0.key != focus?.key }
+            .max { ($0.week?.state.rawValue ?? 0) < ($1.week?.state.rawValue ?? 0) }
+        ComplicationView(kind: kind, shape: families.first { $0.value == family }?.key ?? .circular, provider: focus,
+                         second: entry.choice.account == nil ? second : nil, generatedAt: feed?.generatedAt, now: entry.date)
             .environment(\.accessoryTint, mode == .fullColor ? .color : .mono)
             .containerBackground(for: .widget) { Color.clear }
             .widgetURL(URL(string: "headroom://account/\(focus?.key ?? "")"))

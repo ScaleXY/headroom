@@ -8,78 +8,86 @@ import WidgetKit
 struct FeedEntry: TimelineEntry {
     let date: Date
     let feed: WidgetFeed?
-    /// The configured account (`WidgetProvider.key`), nil for the most urgent.
-    let account: String?
-    let relevance: TimelineEntryRelevance?
+    var choice = WidgetChoice()
+    var relevance: TimelineEntryRelevance?
+
+    /// The configured account, or the most urgent.
+    var focus: WidgetProvider? { choice.account.flatMap { feed?.account($0) } ?? feed?.focus }
+}
+
+/// What a widget is configured to show.
+struct WidgetChoice: Sendable {
+    /// `WidgetProvider.key`, nil for the most urgent.
+    var account: String?
+    var filter = AccountsFilter.all
+    var includeInactive = false
+}
+
+protocol FeedIntent: WidgetConfigurationIntent {
+    var choice: WidgetChoice { get }
+    /// What the widget gallery shows until the app has left a feed.
+    static var sample: WidgetSamples.Scenario { get }
+    static var recommended: [AppIntentRecommendation<Self>] { get }
+}
+
+extension SelectAccountIntent: FeedIntent {
+    var choice: WidgetChoice { WidgetChoice(account: account?.id) }
+    static var sample: WidgetSamples.Scenario { .busy }
+    static var recommended: [AppIntentRecommendation<Self>] { [AppIntentRecommendation(intent: Self(), description: "Most urgent account")] }
+}
+
+extension AccountsWidgetIntent: FeedIntent {
+    var choice: WidgetChoice { WidgetChoice(filter: AccountsFilter(rawValue: provider.rawValue) ?? .all, includeInactive: includeInactive) }
+    static var sample: WidgetSamples.Scenario { .both }
+    static var recommended: [AppIntentRecommendation<Self>] { [] }
 }
 
 /// Timelines that stay right between syncs: an entry every two minutes for half an hour, plus one
 /// at each moment something visibly changes on its own (a reset, a forecast run-out, going stale),
 /// so a 5-hour widget says "Back" at the reset even if the Mac is asleep.
-enum FeedTimeline {
-    static let step: TimeInterval = 120
-    static let horizon: TimeInterval = 30 * 60
+struct FeedTimeline<Intent: FeedIntent>: AppIntentTimelineProvider {
+    var relevance: Relevance
 
-    static func entries(feed: WidgetFeed?, account: String?, now: Date, relevance: (WidgetProvider?, Date) -> TimelineEntryRelevance?) -> [FeedEntry] {
-        var dates = (0..<Int(horizon / step)).map { now.addingTimeInterval(Double($0) * step) }
+    func placeholder(in context: Context) -> FeedEntry { FeedEntry(date: Date(), feed: WidgetSamples.feed(Intent.sample)) }
+
+    /// The gallery previews the user's own feed when there is one.
+    func snapshot(for configuration: Intent, in context: Context) async -> FeedEntry {
+        FeedEntry(date: Date(), feed: FeedFile.read() ?? (context.isPreview ? WidgetSamples.feed(.busy) : nil), choice: configuration.choice)
+    }
+
+    func timeline(for configuration: Intent, in context: Context) async -> Timeline<FeedEntry> {
+        let now = Date(), end = now + 30 * 60, feed = FeedFile.read()
+        var dates = Set(stride(from: now, to: end, by: 120))
         if let feed {
-            let end = now.addingTimeInterval(horizon)
-            var marks: [Date] = [feed.generatedAt.addingTimeInterval(20 * 60), feed.generatedAt.addingTimeInterval(6 * 3600)]
-            for p in feed.providers {
-                marks += [p.session?.resetsAt, p.session?.runsOutAt, p.week?.resetsAt, p.blockedUntil].compactMap { $0 }
-            }
-            dates += marks.filter { $0 > now && $0 < end }
+            let marks = [feed.generatedAt + 20 * 60, feed.generatedAt + 6 * 3600]
+                + feed.providers.flatMap { [$0.session?.resetsAt, $0.session?.runsOutAt, $0.week?.resetsAt, $0.blockedUntil].compactMap { $0 } }
+            dates.formUnion(marks.filter { $0 > now && $0 < end })
         }
-        let focus = { (date: Date) in account.flatMap { feed?.account($0) } ?? feed?.focus }
-        return Array(Set(dates)).sorted().map { FeedEntry(date: $0, feed: feed, account: account, relevance: relevance(focus($0), $0)) }
+        let entries = dates.sorted().map { date in
+            var entry = FeedEntry(date: date, feed: feed, choice: configuration.choice)
+            entry.relevance = relevance.of(entry.focus, date)
+            return entry
+        }
+        return Timeline(entries: entries, policy: .after(end))
     }
 
-    /// Smart Stacks raise the session when it warns or a reset is near.
-    static func sessionRelevance(_ p: WidgetProvider?, _ date: Date) -> TimelineEntryRelevance? {
-        guard let s = p?.session, let resetsAt = s.resetsAt, resetsAt > date, !s.isIdle else { return TimelineEntryRelevance(score: 0) }
-        if s.level >= .amber { return TimelineEntryRelevance(score: 90, duration: resetsAt.timeIntervalSince(date)) }
-        if resetsAt.timeIntervalSince(date) < 30 * 60 { return TimelineEntryRelevance(score: 50, duration: resetsAt.timeIntervalSince(date)) }
-        return TimelineEntryRelevance(score: 10)
-    }
-
-    static func paceRelevance(_ p: WidgetProvider?, _ date: Date) -> TimelineEntryRelevance? {
-        guard let w = p?.week else { return TimelineEntryRelevance(score: 0) }
-        if w.state >= .tight || w.hourglass { return TimelineEntryRelevance(score: 60) }
-        return TimelineEntryRelevance(score: 10)
-    }
-
-    static func burnRelevance(_ p: WidgetProvider?, _ date: Date) -> TimelineEntryRelevance? {
-        let ratio = [p?.session?.burn.ratio, p?.week?.burn.ratio].compactMap { $0 }.max() ?? 0
-        return TimelineEntryRelevance(score: ratio >= 1.6 ? 70 : 10)
-    }
-
-    static func lowRelevance(_ p: WidgetProvider?, _ date: Date) -> TimelineEntryRelevance? { TimelineEntryRelevance(score: 5) }
-
-    /// The feed for previews in the widget gallery: the user's own when there is one.
-    static func galleryFeed(_ context: TimelineProviderContext) -> WidgetFeed? {
-        FeedFile.read() ?? (context.isPreview ? WidgetSamples.feed(.busy) : nil)
-    }
+    func recommendations() -> [AppIntentRecommendation<Intent>] { Intent.recommended }
 }
 
-/// Timelines for widgets configured with an account.
-struct AccountTimelineProvider: AppIntentTimelineProvider {
-    var relevance: @Sendable (WidgetProvider?, Date) -> TimelineEntryRelevance? = FeedTimeline.lowRelevance
+/// What raises a widget in a Smart Stack.
+enum Relevance: Sendable {
+    /// The session, when it warns or a reset is near.
+    case session
+    case pace, burn, low
 
-    func placeholder(in context: Context) -> FeedEntry {
-        FeedEntry(date: Date(), feed: WidgetSamples.feed(.busy), account: nil, relevance: nil)
-    }
-
-    func snapshot(for configuration: SelectAccountIntent, in context: Context) async -> FeedEntry {
-        FeedEntry(date: Date(), feed: FeedTimeline.galleryFeed(context), account: configuration.account?.id, relevance: nil)
-    }
-
-    func timeline(for configuration: SelectAccountIntent, in context: Context) async -> Timeline<FeedEntry> {
-        let now = Date()
-        let entries = FeedTimeline.entries(feed: FeedFile.read(), account: configuration.account?.id, now: now, relevance: relevance)
-        return Timeline(entries: entries, policy: .after(now.addingTimeInterval(FeedTimeline.horizon)))
-    }
-
-    func recommendations() -> [AppIntentRecommendation<SelectAccountIntent>] {
-        [AppIntentRecommendation(intent: SelectAccountIntent(), description: "Most urgent account")]
+    func of(_ p: WidgetProvider?, _ date: Date) -> TimelineEntryRelevance {
+        switch self {
+        case .session:
+            guard let s = p?.session, let left = s.resetsAt?.timeIntervalSince(date), left > 0, !s.isIdle else { return .init(score: 0) }
+            return s.level >= .amber ? .init(score: 90, duration: left) : left < 30 * 60 ? .init(score: 50, duration: left) : .init(score: 10)
+        case .pace: return .init(score: p?.week.map { $0.state >= .tight || $0.hourglass ? 60 : 10 } ?? 0)
+        case .burn: return .init(score: max(p?.session?.burn.ratio ?? 0, p?.week?.burn.ratio ?? 0) >= 1.6 ? 70 : 10)
+        case .low: return .init(score: 5)
+        }
     }
 }

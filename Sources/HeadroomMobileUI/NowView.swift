@@ -10,37 +10,30 @@ struct NowView: View {
     var model: MobileModel
     var columns = 1
     @State private var showInactive = false
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.palette) private var p
 
     var body: some View {
-        let reader = model.reader
         ScrollView {
             VStack(spacing: 14) {
                 if let state = EmptyState.current(model) {
                     EmptyStateView(model: model, state: state)
                 } else {
-                    Banners(model: model)
+                    banners
                     RunsSection(model: model)
-                    let grid = Array(repeating: GridItem(.flexible(), spacing: 14, alignment: .top), count: columns)
-                    LazyVGrid(columns: grid, spacing: 14) {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14, alignment: .top), count: columns), spacing: 14) {
                         ForEach(model.orderedAccounts) { account in
-                            NavigationLink(value: account.id) {
-                                PaceCardView(model: model, account: account)
-                            }
-                            .buttonStyle(.plain)
+                            NavigationLink(value: account.id) { PaceCardView(model: model, account: account) }.buttonStyle(.plain)
                         }
                     }
-                    if !model.hiddenOrInactive.isEmpty {
+                    let inactive = model.hiddenOrInactive
+                    if !inactive.isEmpty {
                         DisclosureGroup(isExpanded: $showInactive) {
                             VStack(spacing: 10) {
-                                ForEach(model.hiddenOrInactive) { a in
-                                    NavigationLink(value: a.id) { InactiveRow(model: model, account: a) }.buttonStyle(.plain)
-                                }
+                                ForEach(inactive) { a in NavigationLink(value: a.id) { row(a) }.buttonStyle(.plain) }
                             }
                             .padding(.top, 8)
                         } label: {
-                            Text("Not signed in on any Mac, or hidden (\(model.hiddenOrInactive.count))")
-                                .font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                            Text("Not signed in on any Mac, or hidden (\(inactive.count))").font(.footnote.semibold).foregroundStyle(.secondary)
                         }
                         .padding(.horizontal, 4)
                     }
@@ -48,93 +41,44 @@ struct NowView: View {
             }
             .padding(16)
         }
-        .background(Palette(scheme).pageBackground)
+        .background(p.pageBackground)
         .navigationTitle("Limits")
-        .refreshable { await reader.reload() }
+        .refreshable { await model.reader.reload() }
     }
-}
 
-/// An account no Mac reports now: its last reading, rolled forward by the clock.
-struct InactiveRow: View {
-    var model: MobileModel
-    var account: MergedAccount
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        let p = Palette(scheme)
-        HStack(spacing: 12) {
-            BrandTile(provider: account.provider, size: 24)
+    /// An account no Mac reports now: its last reading, rolled forward by the clock.
+    private func row(_ account: MergedAccount) -> some View {
+        let when = TimeFormat.freshness(since: account.updatedAt, now: model.reader.now)
+        let seen = (when == "now" ? "Seen just now" : "Last seen \(when) ago") + (account.projected ? " · renewed since" : "")
+        return HStack(spacing: 12) {
+            BrandTile(account.provider, 24)
             VStack(alignment: .leading, spacing: 2) {
-                Text(account.label).font(.subheadline.weight(.semibold)).foregroundStyle(p.ink).lineLimit(1)
-                Text(lastSeen).font(.caption).foregroundStyle(p.muted)
+                Text(account.label).line(.subheadline.semibold, p.ink)
+                Text(seen).set(.caption, p.muted)
             }
             Spacer()
-            if model.prefs.hiddenAccounts.contains(account.id) {
-                Image(systemName: "eye.slash").foregroundStyle(p.muted)
-            }
+            if model.prefs.hiddenAccounts.contains(account.id) { Image(systemName: "eye.slash").foregroundStyle(p.muted) }
         }
         .padding(12)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(p.cardSolid))
+        .plate(14, p.cardSolid)
     }
 
-    var lastSeen: String {
-        let when = TimeFormat.freshness(since: account.updatedAt, now: model.reader.now)
-        let base = when == "now" ? "Seen just now" : "Last seen \(when) ago"
-        return account.projected ? base + " · renewed since" : base
-    }
-}
-
-/// Notes above the cards: sample data, Macs gone quiet, an app update needed.
-struct Banners: View {
-    var model: MobileModel
-
-    var body: some View {
+    /// Notes above the cards: sample data, Macs gone quiet, an app update needed.
+    private var banners: some View {
         let r = model.reader
-        VStack(spacing: 8) {
+        return VStack(spacing: 8) {
             // App Store screenshots (`-HeadroomScreenshots YES`) leave out the sample-data note.
             if r.isDemo, !UserDefaults.standard.bool(forKey: "HeadroomScreenshots") {
-                Banner(symbol: "sparkles", tone: .plenty, text: "Sample data. Turn on sync in Headroom on your Mac to see your own.") {
-                    Task { await model.setDemo(false) }
-                } action: { "Use iCloud" }
+                Note(symbol: "sparkles", color: p.azure, text: "Sample data. Turn on sync in Headroom on your Mac to see your own.", banner: true,
+                     button: ("Use iCloud", { Task { await model.setDemo(false) } }))
             }
             if !r.isDemo, r.macsQuiet, let last = r.snapshot.lastHeard {
-                Banner(symbol: "moon.zzz", tone: .tight,
-                       text: "Your Macs haven't synced since \(Copy(now: r.now).when(last)). Readings resume when one is awake.")
+                Note(symbol: "moon.zzz", color: p.amber,
+                     text: "Your Macs haven't synced since \(Copy(now: r.now).when(last)). Readings resume when one is awake.", banner: true)
             }
             if r.snapshot.tooNew > 0 {
-                Banner(symbol: "arrow.down.circle", tone: .tight, text: "A Mac sent data this version can't read. Update Headroom on this device.")
+                Note(symbol: "arrow.down.circle", color: p.amber, text: "A Mac sent data this version can't read. Update Headroom on this device.", banner: true)
             }
         }
     }
-}
-
-struct Banner: View {
-    var symbol: String
-    var tone: PacingState
-    var text: String
-    var onTap: (() -> Void)? = nil
-    var action: (() -> String)? = nil
-    @Environment(\.colorScheme) private var scheme
-
-    init(symbol: String, tone: PacingState, text: String, onTap: (() -> Void)? = nil, action: (() -> String)? = nil) {
-        self.symbol = symbol; self.tone = tone; self.text = text; self.onTap = onTap; self.action = action
-    }
-
-    var body: some View {
-        let p = Palette(scheme), t = p.tone(tone)
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: symbol).foregroundStyle(t.text)
-            Text(text).font(.footnote.weight(.medium)).foregroundStyle(p.ink).frame(maxWidth: .infinity, alignment: .leading)
-            if let onTap, let action {
-                Button(action(), action: onTap).font(.footnote.weight(.semibold))
-            }
-        }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(t.text.opacity(0.12)))
-    }
-}
-
-extension Palette {
-    /// Behind the cards: the Mac Settings window's backdrop.
-    var pageBackground: Color { dark ? Color(red: 0.08, green: 0.086, blue: 0.10) : Color(red: 0.95, green: 0.95, blue: 0.96) }
 }

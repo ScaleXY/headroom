@@ -5,48 +5,44 @@ import SwiftUI
 /// The tiles under the reservoir, as the Mac draws them (`SiblingRenderer`): every other limit as a
 /// small reservoir of its own. Two side by side, one across the whole row, more than two as rows.
 struct SiblingTiles: View {
-    var tiles: [SiblingModel]
-    var provider: Provider
+    var tiles: [SiblingModel], provider: Provider
 
     var body: some View {
-        if tiles.count > Reservoir.Tile.maxAcross {
-            VStack(spacing: CGFloat(Reservoir.Tile.rowGap)) { ForEach(tiles, id: \.id) { SiblingTile(tile: $0, provider: provider, row: true) } }
-        } else {
-            HStack(spacing: CGFloat(Reservoir.Tile.gap)) { ForEach(tiles, id: \.id) { SiblingTile(tile: $0, provider: provider, row: false) } }
-        }
+        let rows = tiles.count > Reservoir.Tile.maxAcross
+        let layout = rows ? AnyLayout(VStackLayout(spacing: Reservoir.Tile.rowGap)) : AnyLayout(HStackLayout(spacing: Reservoir.Tile.gap))
+        layout { ForEach(tiles, id: \.id) { SiblingTile(tile: $0, provider: provider, row: rows) } }
     }
 }
 
 private struct SiblingTile: View {
     typealias Style = Reservoir.Tile
-    var tile: SiblingModel
-    var provider: Provider
-    var row: Bool
-    @Environment(\.colorScheme) private var scheme
+    var tile: SiblingModel, provider: Provider, row: Bool
+    @Environment(\.palette) private var p
 
     var body: some View {
-        let p = Palette(scheme), track = Style.track(dark: p.dark)
-        let shape = RoundedRectangle(cornerRadius: CGFloat(row ? Style.rowRadius : Style.radius), style: .continuous)
+        let track = Style.track(dark: p.dark), shape = RoundedRectangle(cornerRadius: row ? Style.rowRadius : Style.radius)
         HStack(spacing: 9) {
-            number(p).frame(minWidth: row ? 38 : nil, alignment: .leading)
+            number.frame(minWidth: row ? 38 : nil, alignment: .leading)
             if row {
-                name(p)
-                line(p).frame(maxWidth: .infinity, alignment: .leading)
+                name
+                line.fullWidth()
             } else {
                 // Takes the tile's whole width itself: beside a Spacer it would be offered only half.
-                VStack(alignment: .leading, spacing: 2) { name(p); line(p) }.frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 2) {
+                    name
+                    line
+                }
+                .fullWidth()
+                if let note = tile.note { Text(note).line(11, p.muted).fixedSize() }
             }
-            if !row, let note = tile.note { Text(note).font(.system(size: 11, weight: .medium)).foregroundStyle(p.muted).lineLimit(1).fixedSize() }
         }
         .padding(.leading, 11).padding(.trailing, 8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(height: CGFloat(row ? Style.rowHeight : Style.height))
+        .fullWidth()
+        .frame(height: row ? Style.rowHeight : Style.height)
         .background {
             ZStack(alignment: .leading) {
                 Color(track.fill)
-                GeometryReader { g in
-                    fill(p).frame(width: CGFloat(Reservoir.fillWidth(percentLeft: tile.percentLeft, width: Double(g.size.width))))
-                }
+                GeometryReader { g in fill.frame(width: Reservoir.fillWidth(percentLeft: tile.percentLeft, width: g.size.width)) }
             }
             .clipShape(shape)
         }
@@ -54,53 +50,49 @@ private struct SiblingTile: View {
         .opacity(tile.moot ? Style.mootAlpha : 1)
     }
 
-    private func number(_ p: Palette) -> some View {
-        let color = tile.warning.map { Color(Reservoir.palette($0, dark: p.dark).text) } ?? (tile.quiet ? p.muted : p.ink)
-        return HStack(alignment: .top, spacing: 0.5) {
-            Text("\(tile.percentLeft)").font(.system(size: row ? 17 : 22, weight: .bold).monospacedDigit()).tracking(-0.5)
+    private var number: some View {
+        HStack(alignment: .top, spacing: 0.5) {
+            Text("\(tile.percentLeft)").font(.number(row ? 17 : 22, .bold)).tracking(-0.5)
             Text("%").font(.system(size: row ? 9.5 : 10.5, weight: .bold)).opacity(0.85).padding(.top, row ? 2.5 : 3.5)
         }
-        .foregroundStyle(color).fixedSize()
+        .foregroundStyle(tile.warning.map { Color(Reservoir.palette($0, dark: p.dark).text) } ?? (tile.quiet ? p.muted : p.ink))
+        .fixedSize()
     }
 
-    private func name(_ p: Palette) -> some View {
+    private var name: some View {
         HStack(spacing: 5) {
             ViewThatFits(in: .horizontal) {
                 Text(tile.name).lineLimit(1).fixedSize()
                 Text(tile.shortName).lineLimit(1)
             }
-            .font(.system(size: 12.5, weight: .semibold)).foregroundStyle(tile.quiet ? p.ink.opacity(0.82) : p.ink)
+            .font(.system(size: 12.5, weight: .semibold)).foregroundStyle(p.ink(tile.quiet ? 0.82 : 1))
             if tile.inUse {
                 let tone = p.providerTone(provider)
-                Circle().fill(tone).frame(width: 6, height: 6).shadow(color: tone.opacity(0.8), radius: 2.5)
+                Circle().fill(tone).square(6).shadow(color: tone.opacity(0.8), radius: 2.5)
             }
         }
         .layoutPriority(row ? 1 : 0)
     }
 
-    private func line(_ p: Palette) -> some View {
+    private var line: some View {
         ViewThatFits(in: .horizontal) {
             // Each wording at 11 pt, then a hair smaller, before the next shorter one.
-            ForEach(Array(tile.lines.enumerated()), id: \.offset) { l in
-                Text(l.element).font(.system(size: 11, weight: .medium)).lineLimit(1).fixedSize()
-                Text(l.element).font(.system(size: 10.3, weight: .medium)).lineLimit(1).fixedSize()
+            Each(tile.lines) { _, l in
+                Text(l).line(11, p.muted).fixedSize()
+                Text(l).line(10.3, p.muted).fixedSize()
             }
-            Text(tile.lines.last ?? "").font(.system(size: 10.3, weight: .medium)).lineLimit(1).minimumScaleFactor(0.8)
+            Text(tile.lines.last ?? "").line(10.3, p.muted).minimumScaleFactor(0.8)
         }
-        .foregroundStyle(p.muted)
     }
 
-    @ViewBuilder
-    private func fill(_ p: Palette) -> some View {
-        let full = Reservoir.isFull(percentLeft: tile.percentLeft)
-        if let warning = tile.warning {
-            let c = Reservoir.palette(warning, dark: p.dark)
-            LinearGradient(colors: [Color(c.deep).opacity(Style.warnDeep), Color(c.light).opacity(Style.warnLight)], startPoint: .leading, endPoint: .trailing)
-                .overlay(alignment: .trailing) { if !full, tile.percentLeft > 0 { Capsule().fill(Color(c.text)).frame(width: 1.5).padding(.vertical, 9) } }
-        } else {
-            let c = Style.fill(dark: p.dark)
-            LinearGradient(colors: [Color(c.from), Color(c.to)], startPoint: .leading, endPoint: .trailing)
-                .overlay(alignment: .trailing) { if !full, tile.percentLeft > 0 { Rectangle().fill(Color(c.edge)).frame(width: 1) } }
+    /// The level, tinted only when the limit itself is getting tight, with a line at its edge.
+    private var fill: some View {
+        let tint = tile.warning.map { Reservoir.palette($0, dark: p.dark) }, plain = Style.fill(dark: p.dark)
+        let ends = tint.map { [Color($0.deep).opacity(Style.warnDeep), Color($0.light).opacity(Style.warnLight)] } ?? [Color(plain.from), Color(plain.to)]
+        return LinearGradient(ends, from: .leading, to: .trailing).overlay(alignment: .trailing) {
+            if !Reservoir.isFull(percentLeft: tile.percentLeft), tile.percentLeft > 0 {
+                if let tint { Capsule().fill(Color(tint.text)).frame(width: 1.5).padding(.vertical, 9) } else { Color(plain.edge).frame(width: 1) }
+            }
         }
     }
 }

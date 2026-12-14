@@ -1,6 +1,7 @@
 import Foundation
 import HeadroomKit
 import HeadroomSync
+import HeadroomWidgetUI
 import Observation
 #if canImport(WatchConnectivity)
 import WatchConnectivity
@@ -15,42 +16,23 @@ import WidgetKit
 @Observable
 public final class WatchModel {
     public let reader: SyncReaderModel
-    public private(set) var relayed: WidgetFeed?
-    @ObservationIgnored private var lastWritten: Data?
+    private var relayed: WidgetFeed?
+    @ObservationIgnored private var outbox = FeedOutbox()
 
     public init(live: (any SyncReading)?) {
         reader = SyncReaderModel(source: live ?? FixtureSyncStore(DemoRecords.make(DemoRecords.launchScenario)), isDemo: live == nil)
         reader.onRebuild = { [weak self] _ in self?.publish() }
     }
 
-    public static func demo(now: Date = Date()) -> WatchModel {
-        let m = WatchModel(live: nil)
-        Task { await m.reader.use(FixtureSyncStore(DemoRecords.make(now: now)), isDemo: true) }
-        return m
-    }
-
     public func start() { reader.start() }
 
     /// The feed to draw: whichever source heard from the Macs more recently.
-    public var feed: WidgetFeed {
-        let own = reader.feed
-        guard let relayed else { return own }
-        if own.providers.isEmpty { return relayed }
-        return relayed.generatedAt > own.generatedAt ? relayed : own
+    var feed: WidgetFeed {
+        guard let relayed, reader.feed.providers.isEmpty || relayed.generatedAt > reader.feed.generatedAt else { return reader.feed }
+        return relayed
     }
 
-    public var now: Date { reader.now }
-
-    public var accounts: [WidgetProvider] {
-        feed.providers.filter { ($0.week != nil || $0.session != nil) && $0.isActive != false }
-            .sorted { urgency($0) > urgency($1) }
-    }
-
-    func urgency(_ p: WidgetProvider) -> Double {
-        if p.blockedUntil != nil { return 100 }
-        let session = p.session.map { $0.isIdle ? 0 : Double($0.level.rawValue) * 1.5 } ?? 0
-        return Double(p.week?.state.rawValue ?? 0) * 2 + session + (1 - (p.week?.left ?? 1))
-    }
+    var accounts: [WidgetProvider] { feed.providers.filter { $0.hasReading && $0.isActive != false }.sorted { $0.pressure() > $1.pressure() } }
 
     /// A feed from the iPhone.
     public func receive(_ data: Data) {
@@ -62,18 +44,10 @@ public final class WatchModel {
 
     /// Leaves the current feed for the complications and asks them to redraw when it changed.
     private func publish() {
-        // What a complication draws, not when it was built: `generatedAt` moves with every read,
-        // and each reload spends the complications' budget (the iPhone's `FeedWriter` does the same).
-        var body = feed
-        body.generatedAt = .distantPast
-        guard let encoded = try? SnapshotFile.encoder().encode(body), encoded != lastWritten else { return }
-        lastWritten = encoded
-        var previous: Data?
-        if FeedFile.write(feed, previous: &previous) {
-            #if canImport(WidgetKit)
-            WidgetCenter.shared.reloadAllTimelines()
-            #endif
-        }
+        guard outbox.write(feed) else { return }
+        #if canImport(WidgetKit)
+        WidgetCenter.shared.reloadAllTimelines()
+        #endif
     }
 }
 
@@ -90,16 +64,12 @@ public final class PhoneRelayReceiver: NSObject, WCSessionDelegate, @unchecked S
         WCSession.default.activate()
     }
 
+    private func open(_ message: [String: Any]) { if let data = message["feed"] as? Data { deliver(data) } }
+
     public func session(_ session: WCSession, activationDidCompleteWith state: WCSessionActivationState, error: Error?) {
-        if let data = session.receivedApplicationContext["feed"] as? Data { deliver(data) }
+        open(session.receivedApplicationContext)
     }
-
-    public func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
-        if let data = userInfo["feed"] as? Data { deliver(data) }
-    }
-
-    public func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
-        if let data = applicationContext["feed"] as? Data { deliver(data) }
-    }
+    public func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) { open(userInfo) }
+    public func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) { open(applicationContext) }
 }
 #endif

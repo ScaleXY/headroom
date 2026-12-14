@@ -7,78 +7,55 @@ import SwiftUI
 /// chart is built from the card's own `GlideModel`, so the lane's hours (since the same window
 /// start) land on the same x.
 struct LimitsChartView: View {
-    var glide: GlideModel
-    var lane: LimitsLaneModel?
-    var plotHeight: CGFloat
-    @Environment(\.colorScheme) private var scheme
+    var glide: GlideModel, lane: LimitsLaneModel?, plotHeight: CGFloat
+    @Environment(\.palette) private var p
 
     var body: some View {
-        let p = Palette(scheme), tone = p.tone(glide.state)
         let chart = WidgetFeedBuilder(now: Date()).chart(glide, limit: 400)
-        let height = GlideChartView.height(plot: plotHeight, lane: lane != nil)
         ZStack(alignment: .topLeading) {
-            GlideChartView(chart: chart, tone: tone, lane: lane != nil, extras: extras)
+            GlideChartView(chart: chart, tone: p.tone(glide.state), lane: lane != nil, extras: glide.neutral ? glide : nil)
             if let lane {
-                GeometryReader { g in
-                    let bottom = GlideChartView.plotBottom(height: g.size.height, lane: true)
-                    LaneView(lane: lane, nowT: chart.nowT, state: glide.state)
-                        .frame(width: g.size.width, height: GlideChartView.laneGap + GlideChartView.laneHeight)
-                        .offset(y: bottom)
-                }
+                LaneView(lane: lane, nowT: chart.nowT, state: glide.state).frame(height: GlideChartView.laneBand)
+                    .padding(.top, GlideChartView.height(plot: plotHeight, lane: false) - GlideChartView.labelBand)
             }
         }
-        .frame(height: height)
-    }
-
-    private var extras: GlideChartView.Extras? {
-        guard glide.neutral else { return nil }
-        return GlideChartView.Extras(
-            ghosts: glide.ghosts.map { .init(points: $0.points.map { WidgetPoint(t: $0.t, u: $0.used) }, label: $0.label) },
-            ticks: glide.ticks.map { ($0.t, $0.label) }, endLabel: glide.endLabel)
+        .frame(height: GlideChartView.height(plot: plotHeight, lane: lane != nil))
     }
 }
 
 /// The lane itself: `laneGap` of headroom for the × and ⚠ marks, then the 30 pt lane.
-struct LaneView: View {
-    var lane: LimitsLaneModel
-    var nowT: Double
-    var state: PacingState
-    @Environment(\.colorScheme) private var scheme
+private struct LaneView: View {
+    var lane: LimitsLaneModel, nowT: Double, state: PacingState
+    @Environment(\.palette) private var p
+
+    private let top = GlideChartView.laneGap, bottom = GlideChartView.laneBand
 
     var body: some View {
-        let p = Palette(scheme)
         GeometryReader { g in
-            let W = g.size.width, LT = GlideChartView.laneGap, LB = LT + GlideChartView.laneHeight
-            let hours = max(lane.hours, 1)
-            let X = { (h: Double) -> CGFloat in CGFloat(h / hours) * W }
-            let nx = X(nowT)
+            let width = g.size.width
+            let x = { (hour: Double) -> CGFloat in hour / max(lane.hours, 1) * width }
             ZStack(alignment: .topLeading) {
                 Canvas { ctx, _ in
-                    ctx.stroke(Path { $0.move(to: CGPoint(x: 0, y: LB)); $0.addLine(to: CGPoint(x: W, y: LB)) }, with: .color(p.chartGrid), lineWidth: 1.2)
+                    ctx.stroke(Path((0, bottom), (width, bottom)), p.chartGrid, 1.2)
                     switch lane.kind {
-                    case .sessions: drawSessions(ctx, p: p, X: X, nx: nx, LT: LT, LB: LB, W: W)
-                    case .daily: drawDays(ctx, p: p, X: X, LT: LT, LB: LB)
+                    case .sessions: drawSessions(ctx, x, width)
+                    case .daily: drawDays(ctx, x)
                     }
                     // Now runs on through the lane.
-                    ctx.stroke(Path { $0.move(to: CGPoint(x: nx, y: 0)); $0.addLine(to: CGPoint(x: nx, y: LB)) },
-                               with: .color(p.chartDash), style: StrokeStyle(lineWidth: 0.8, dash: [1.5, 2.5]))
+                    ctx.stroke(Path((x(nowT), 0), (x(nowT), bottom)), p.chartDash, 0.8, dash: [1.5, 2.5])
                 }
                 if lane.kind == .sessions, let out = lane.current?.runsOutAt {
                     ZStack {
-                        Circle().fill(p.rose.opacity(0.18)).frame(width: 14, height: 14)
-                        WarningGlyph(fill: p.rose, ink: p.cardSolid, size: 11)
+                        Circle().fill(p.rose.opacity(0.18)).square(14)
+                        WarningGlyph(p.rose, ink: p.cardSolid, size: 11)
                     }
-                    .position(x: min(max(X(out), 7), W - 7), y: LT - 8)
+                    .position(x: min(max(x(out), 7), width - 7), y: top - 8)
                 }
                 if lane.kind == .daily {
-                    ForEach(Array(lane.days.enumerated()), id: \.offset) { _, d in
-                        let x1 = X(d.start) + 3, x2 = X(d.end) - 3
-                        if let used = d.used, let label = d.label, x2 - x1 >= 18 {
-                            Text(label)
-                                .font(.system(size: 8.5, weight: .bold).monospacedDigit())
-                                .foregroundStyle(d.isToday ? p.tone(state).text : d.isHeavy ? p.amber : p.chartLabel)
-                                .fixedSize()
-                                .position(x: (x1 + x2) / 2, y: dayY(used, LT: LT, LB: LB) - 7)
+                    Each(lane.days) { _, d in
+                        if let used = d.used, let label = d.label, x(d.end) - x(d.start) >= 24 {
+                            Text(label).set(.number(8.5, .bold), d.isToday ? p.tone(state).text : d.isHeavy ? p.amber : p.chartLabel).fixedSize()
+                                .position(x: (x(d.start) + x(d.end)) / 2, y: y(used / dayScale) - 7)
                         }
                     }
                 }
@@ -88,216 +65,87 @@ struct LaneView: View {
         .accessibilityLabel(spoken)
     }
 
-    // MARK: Sessions
+    /// Where a share of the lane's scale reaches.
+    private func y(_ share: Double) -> CGFloat { bottom - share.unit * (bottom - top) }
 
-    private func drawSessions(_ ctx: GraphicsContext, p: Palette, X: (Double) -> CGFloat, nx: CGFloat, LT: CGFloat, LB: CGFloat, W: CGFloat) {
-        func LY(_ v: Double) -> CGFloat { LB - CGFloat(min(max(v, 0), 1)) * (LB - LT) }
-        func span(_ s: Double, _ e: Double) -> (CGFloat, CGFloat) {
-            let x1 = X(s) + 0.6
-            return (x1, max(x1 + 2.6, X(e) - 0.6))
-        }
-        ctx.stroke(Path { $0.move(to: CGPoint(x: 0, y: LY(lane.warnAt))); $0.addLine(to: CGPoint(x: W, y: LY(lane.warnAt))) },
-                   with: .color(p.amber.opacity(0.45)), style: StrokeStyle(lineWidth: 0.8, dash: [2, 2]))
+    private func drawSessions(_ ctx: GraphicsContext, _ x: (Double) -> CGFloat, _ width: CGFloat) {
+        func span(_ start: Double, _ end: Double) -> (left: CGFloat, right: CGFloat) { (x(start) + 0.6, max(x(start) + 3.2, x(end) - 0.6)) }
+        func limitHit(_ s: (left: CGFloat, right: CGFloat)) { ctx.stroke(.cross((s.left + s.right) / 2, top - 6, 2.4), p.rose, 1.5, round: true) }
+        ctx.stroke(Path((0, y(lane.warnAt)), (width, y(lane.warnAt))), p.amber.opacity(0.45), 0.8, dash: [2, 2])
         for s in lane.sessions {
-            let (x1, x2) = span(s.start, s.end)
-            ctx.fill(Self.topRounded(x1, LY(s.peak), x2 - x1, LB - LY(s.peak), 1.5),
-                     with: .color(p.laneSession(peak: s.peak, hit: s.hitLimit, warnAt: lane.warnAt)))
-            if s.hitLimit { Self.cross(ctx, at: CGPoint(x: (x1 + x2) / 2, y: LT - 6), color: p.rose) }
+            let at = span(s.start, s.end)
+            bar(ctx, at.left, at.right, y(s.peak), 1.5, p.laneSession(peak: s.peak, hit: s.hitLimit, warnAt: lane.warnAt))
+            if s.hitLimit { limitHit(at) }
         }
         guard let c = lane.current else { return }
-        let (x1, x2) = span(c.start, c.end)
+        let at = span(c.start, c.end), now = x(nowT)
         let color = c.level == .normal ? p.laneBarStrong : p.laneSession(peak: c.used, hit: c.hitLimit, warnAt: lane.warnAt)
-        let track = Path(roundedRect: CGRect(x: x1, y: LT, width: x2 - x1, height: LB - LT), cornerRadius: 2)
-        ctx.fill(track, with: .color(p.dark ? Color.white.opacity(0.045) : Color.black.opacity(0.04)))
-        ctx.stroke(track, with: .color(color), style: StrokeStyle(lineWidth: 0.8, dash: [1.6, 1.4]))
+        let track = Path(roundedRect: CGRect(at.left, top, at.right - at.left, bottom - top), cornerRadius: 2)
+        ctx.fill(track, p.wash(0.045, 0.04))
+        ctx.stroke(track, color, 0.8, dash: [1.6, 1.4])
         // Where the recent rate takes it by the reset.
-        if let proj = c.projectedUsed, !c.hitLimit, x2 - 0.4 > nx {
-            ctx.stroke(Path { $0.move(to: CGPoint(x: nx, y: LY(proj))); $0.addLine(to: CGPoint(x: x2 - 0.4, y: LY(proj))) },
-                       with: .color(color), style: StrokeStyle(lineWidth: 1.3, lineCap: .round, dash: [0.1, 2.4]))
+        if let ahead = c.projectedUsed, !c.hitLimit, at.right - 0.4 > now {
+            ctx.stroke(Path((now, y(ahead)), (at.right - 0.4, y(ahead))), color, 1.3, round: true, dash: [0.1, 2.4])
         }
-        let fillW = max(1.5, min(nx, x2) - x1)
-        ctx.fill(Self.topRounded(x1, LY(c.used), fillW, LB - LY(c.used), 1.5), with: .color(color))
-        if c.hitLimit { Self.cross(ctx, at: CGPoint(x: (x1 + x2) / 2, y: LT - 6), color: p.rose) }
+        bar(ctx, at.left, max(at.left + 1.5, min(now, at.right)), y(c.used), 1.5, color)
+        if c.hitLimit { limitHit(at) }
     }
 
-    // MARK: Days
+    private var dayScale: Double { max(lane.days.compactMap(\.used).max() ?? 0, (lane.days.map(\.even).max() ?? 0) * 1.5, 0.01) }
 
-    private func dayScale() -> Double {
-        max(lane.days.compactMap(\.used).max() ?? 0, (lane.days.map(\.even).max() ?? 0) * 1.5, 0.01)
-    }
-
-    private func dayY(_ v: Double, LT: CGFloat, LB: CGFloat) -> CGFloat {
-        LB - CGFloat(min(max(v / dayScale(), 0), 1)) * (LB - LT)
-    }
-
-    private func drawDays(_ ctx: GraphicsContext, p: Palette, X: (Double) -> CGFloat, LT: CGFloat, LB: CGFloat) {
-        for d in lane.days {
-            let x1 = X(d.start) + 3, x2 = X(d.end) - 3, w = x2 - x1
-            guard w >= 3 else { continue }
-            let ey = dayY(d.even, LT: LT, LB: LB)
-            ctx.stroke(Path { $0.move(to: CGPoint(x: x1 - 1, y: ey)); $0.addLine(to: CGPoint(x: x2 + 1, y: ey)) },
-                       with: .color(p.chartDash), style: StrokeStyle(lineWidth: 0.9, dash: [2, 2]))
+    private func drawDays(_ ctx: GraphicsContext, _ x: (Double) -> CGFloat) {
+        let scale = dayScale
+        for d in lane.days where x(d.end) - x(d.start) >= 9 {
+            let left = x(d.start) + 3, right = x(d.end) - 3, even = y(d.even / scale)
+            ctx.stroke(Path((left - 1, even), (right + 1, even)), p.chartDash, 0.9, dash: [2, 2])
             guard let used = d.used else { continue }
-            let color = d.isToday ? p.tone(state).text.opacity(0.85) : d.isHeavy ? p.amber : p.laneBar
-            let y = dayY(used, LT: LT, LB: LB)
-            ctx.fill(Self.topRounded(x1, y, w, LB - y, 2), with: .color(color))
+            bar(ctx, left, right, y(used / scale), 2, d.isToday ? p.tone(state).text.opacity(0.85) : d.isHeavy ? p.amber : p.laneBar)
         }
     }
 
-    // MARK: Shapes
-
-    /// A bar with rounded top corners standing on `y + h`.
-    static func topRounded(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ radius: CGFloat) -> Path {
-        var p = Path()
-        guard h > 0.2, w > 0 else { return p }
-        let r = min(radius, w / 2, h)
-        p.move(to: CGPoint(x: x, y: y + h))
-        p.addLine(to: CGPoint(x: x, y: y + r))
-        p.addQuadCurve(to: CGPoint(x: x + r, y: y), control: CGPoint(x: x, y: y))
-        p.addLine(to: CGPoint(x: x + w - r, y: y))
-        p.addQuadCurve(to: CGPoint(x: x + w, y: y + r), control: CGPoint(x: x + w, y: y))
-        p.addLine(to: CGPoint(x: x + w, y: y + h))
-        p.closeSubpath()
-        return p
-    }
-
-    /// The small rose × over a session that hit the limit.
-    static func cross(_ ctx: GraphicsContext, at c: CGPoint, color: Color) {
-        let p = Path {
-            $0.move(to: CGPoint(x: c.x - 2.4, y: c.y - 2.4)); $0.addLine(to: CGPoint(x: c.x + 2.4, y: c.y + 2.4))
-            $0.move(to: CGPoint(x: c.x + 2.4, y: c.y - 2.4)); $0.addLine(to: CGPoint(x: c.x - 2.4, y: c.y + 2.4))
-        }
-        ctx.stroke(p, with: .color(color), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+    /// A bar with rounded top corners standing on the lane's floor.
+    private func bar(_ ctx: GraphicsContext, _ left: CGFloat, _ right: CGFloat, _ y: CGFloat, _ radius: CGFloat, _ color: Color) {
+        guard bottom - y > 0.2, right > left else { return }
+        let r = min(radius, (right - left) / 2, bottom - y)
+        ctx.fill(Path {
+            $0.move(to: CGPoint(left, bottom))
+            $0.addLine(to: CGPoint(left, y + r))
+            $0.addQuadCurve(to: CGPoint(left + r, y), control: CGPoint(left, y))
+            $0.addLine(to: CGPoint(right - r, y))
+            $0.addQuadCurve(to: CGPoint(right, y + r), control: CGPoint(right, y))
+            $0.addLine(to: CGPoint(right, bottom))
+            $0.closeSubpath()
+        }, color)
     }
 
     private var spoken: String {
         switch lane.kind {
-        case .sessions:
-            var parts = lane.sessions.map(\.tooltip)
-            if let c = lane.current { parts.append(c.tooltip) }
-            return "5-hour sessions this week. " + parts.joined(separator: ". ")
-        case .daily:
-            return "Use each day. " + lane.days.compactMap(\.tooltip).joined(separator: ". ")
+        case .sessions: "5-hour sessions this week. " + (lane.sessions.map(\.tooltip) + [lane.current?.tooltip].compactMap { $0 }).joined(separator: ". ")
+        case .daily: "Use each day. " + lane.days.compactMap(\.tooltip).joined(separator: ". ")
         }
     }
 }
 
-// MARK: - Keys
-
 /// "━ This week  ─ Fable  ▮ 5-hour sessions  × 1 limit hit": the first at full strength, the rest dimmed.
 struct LimitsKeysRow: View {
     var keys: [LimitsKey]
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.palette) private var p
 
     var body: some View {
-        let p = Palette(scheme)
-        FlowLayout(spacing: 12, lineSpacing: 4) {
-            ForEach(Array(keys.enumerated()), id: \.offset) { i, key in
+        FlowRow(spacing: 12, lineSpacing: 4) {
+            Each(keys) { i, key in
                 HStack(spacing: 6) {
-                    mark(key, p)
-                    Text(key.text).font(.system(size: 11, weight: .semibold)).tracking(0.2).foregroundStyle(p.ink).lineLimit(1)
+                    switch key.mark {
+                    case .line: RoundedRectangle(cornerRadius: 1).fill(p.ink).frame(width: 14, height: 2)
+                    case .bar: UnevenRoundedRectangle(topLeadingRadius: 1.5, topTrailingRadius: 1.5).fill(p.laneBarStrong).frame(width: 5, height: 9)
+                    case .ghost: Rectangle().fill(p.ink(0.7)).frame(width: 14, height: 1)
+                    case .cross: Path.cross(3, 3, 2.4).stroke(p.rose, 1.6, round: true).square(6)
+                    }
+                    Text(key.text).tracking(0.2).line(11, .semibold, p.ink)
                 }
                 .opacity(i == 0 ? 1 : 0.62)
             }
         }
         .accessibilityElement(children: .combine)
-    }
-
-    @ViewBuilder
-    private func mark(_ key: LimitsKey, _ p: Palette) -> some View {
-        switch key.mark {
-        case .line:
-            RoundedRectangle(cornerRadius: 1).fill(p.ink).frame(width: 14, height: 2)
-        case .bar:
-            UnevenRoundedRectangle(topLeadingRadius: 1.5, topTrailingRadius: 1.5).fill(p.laneBarStrong).frame(width: 5, height: 9)
-        case .ghost:
-            Rectangle().fill(p.ink.opacity(0.7)).frame(width: 14, height: 1)
-        case .cross:
-            Path {
-                $0.move(to: CGPoint(x: 0.6, y: 0.6)); $0.addLine(to: CGPoint(x: 5.4, y: 5.4))
-                $0.move(to: CGPoint(x: 5.4, y: 0.6)); $0.addLine(to: CGPoint(x: 0.6, y: 5.4))
-            }
-            .stroke(p.rose, style: StrokeStyle(lineWidth: 1.6, lineCap: .round)).frame(width: 6, height: 6)
-        }
-    }
-}
-
-/// Lays its children out in rows, wrapping when the next one doesn't fit.
-struct FlowLayout: Layout {
-    var spacing: CGFloat = 8
-    var lineSpacing: CGFloat = 4
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let rows = arrange(width: proposal.width ?? .infinity, subviews: subviews)
-        // Spelled out step by step: as one expression it times out the type checker on slower machines (CI).
-        var width: CGFloat = 0
-        var height: CGFloat = 0
-        for (i, row) in rows.enumerated() {
-            var rowWidth: CGFloat = 0
-            var rowHeight: CGFloat = 0
-            for (j, item) in row.enumerated() {
-                if j > 0 { rowWidth += spacing }
-                rowWidth += item.size.width
-                rowHeight = max(rowHeight, item.size.height)
-            }
-            width = max(width, rowWidth)
-            if i > 0 { height += lineSpacing }
-            height += rowHeight
-        }
-        return CGSize(width: proposal.width ?? width, height: height)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var y = bounds.minY
-        for row in arrange(width: bounds.width, subviews: subviews) {
-            let h = row.map(\.size.height).max() ?? 0
-            var x = bounds.minX
-            for item in row {
-                subviews[item.index].place(at: CGPoint(x: x, y: y + (h - item.size.height) / 2), proposal: ProposedViewSize(item.size))
-                x += item.size.width + spacing
-            }
-            y += h + lineSpacing
-        }
-    }
-
-    private func arrange(width: CGFloat, subviews: Subviews) -> [[(index: Int, size: CGSize)]] {
-        var rows: [[(index: Int, size: CGSize)]] = [[]]
-        var x: CGFloat = 0
-        for (i, v) in subviews.enumerated() {
-            let s = v.sizeThatFits(.unspecified)
-            if x > 0, x + s.width > width { rows.append([]); x = 0 }
-            rows[rows.count - 1].append((i, s))
-            x += s.width + spacing
-        }
-        return rows
-    }
-}
-
-// MARK: - Card surface
-
-extension View {
-    /// A card on the phone: the solid card fill with the provider's top-edge light, plus the state
-    /// glow on Limits cards (redesign §2 rules 3 and 4).
-    func signatureCard(_ provider: Provider?, state: PacingState? = nil, radius: CGFloat = 20) -> some View {
-        modifier(SignatureCard(provider: provider, state: state, radius: radius))
-    }
-}
-
-struct SignatureCard: ViewModifier {
-    var provider: Provider?
-    var state: PacingState?
-    var radius: CGFloat
-    @Environment(\.colorScheme) private var scheme
-
-    func body(content: Content) -> some View {
-        let p = Palette(scheme)
-        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        content
-            .background {
-                shape.fill(p.cardSolid)
-                    .overlay(SignatureLight(provider: provider, state: state))
-                    .clipShape(shape)
-            }
-            .overlay(shape.strokeBorder(p.groupBorder, lineWidth: 0.5))
     }
 }

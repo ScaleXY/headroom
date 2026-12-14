@@ -1,6 +1,7 @@
 import Foundation
 import HeadroomKit
 import HeadroomSync
+import HeadroomWidgetUI
 import Observation
 import SwiftUI
 #if canImport(CloudKit)
@@ -40,16 +41,17 @@ public final class MobilePreferences {
 
     public init(defaults: UserDefaults = UserDefaults(suiteName: FeedFile.appGroup) ?? .standard) {
         self.defaults = defaults
+        func onByDefault(_ key: String) -> Bool { defaults.object(forKey: key) as? Bool ?? true }
         appearance = defaults.string(forKey: "appearance").flatMap(MobileAppearance.init(rawValue:)) ?? .system
         hiddenAccounts = Set(defaults.stringArray(forKey: "hiddenAccounts") ?? [])
         demo = defaults.bool(forKey: "demo")
-        notifySessionBack = defaults.object(forKey: "notify.sessionBack") as? Bool ?? true
+        notifySessionBack = onByDefault("notify.sessionBack")
         notifyWeekRenews = defaults.bool(forKey: "notify.weekRenews")
         autoTrackSessions = defaults.bool(forKey: "liveActivity.auto")
-        notifyRunNeedsInput = defaults.object(forKey: "notify.runNeedsInput") as? Bool ?? true
+        notifyRunNeedsInput = onByDefault("notify.runNeedsInput")
         notifyRunFinished = defaults.bool(forKey: "notify.runFinished")
-        notifyRunStopped = defaults.object(forKey: "notify.runStopped") as? Bool ?? true
-        trackRuns = defaults.object(forKey: "liveActivity.runs") as? Bool ?? true
+        notifyRunStopped = onByDefault("notify.runStopped")
+        trackRuns = onByDefault("liveActivity.runs")
     }
 
     public var appearance: MobileAppearance { didSet { defaults.set(appearance.rawValue, forKey: "appearance") } }
@@ -72,6 +74,13 @@ public final class MobilePreferences {
     /// Show the most pressing live run as a Live Activity. On by default.
     public var trackRuns: Bool { didSet { defaults.set(trackRuns, forKey: "liveActivity.runs") } }
 
+    /// A switch for hiding an account, or (`inverted`) for showing it.
+    func hides(_ id: String, inverted: Bool = false) -> Binding<Bool> {
+        Binding { self.hiddenAccounts.contains(id) != inverted } set: { on in
+            if on != inverted { self.hiddenAccounts.insert(id) } else { self.hiddenAccounts.remove(id) }
+        }
+    }
+
     /// What run notifications have already gone out (each episode once).
     public var runAlerts: RunAlertLedger {
         get { defaults.data(forKey: "notify.runLedger").flatMap { try? JSONDecoder().decode(RunAlertLedger.self, from: $0) } ?? RunAlertLedger() }
@@ -93,23 +102,19 @@ public final class MobileModel {
     /// Starts or stops an account's Live Activity (set by the app shell; nil where unsupported).
     @ObservationIgnored public var setTracking: ((String, Bool) -> Void)?
     @ObservationIgnored private let live: (any SyncReading)?
-    @ObservationIgnored private let cloudKit: Bool
 
     /// `live` is the iCloud mirror, or nil in builds that can't sync (only demo data then).
-    public init(live: (any SyncReading)?, cloudKit: Bool, prefs: MobilePreferences = MobilePreferences()) {
+    public init(live: (any SyncReading)?, prefs: MobilePreferences = MobilePreferences()) {
         self.live = live
-        self.cloudKit = cloudKit && live != nil
         self.prefs = prefs
         let demo = prefs.demo || live == nil
-        reader = SyncReaderModel(source: demo ? FixtureSyncStore(DemoRecords.make(DemoRecords.launchScenario)) : live!, isDemo: demo)
-        if !self.cloudKit { iCloud = .unsupported }
+        reader = SyncReaderModel(source: Self.source(demo ? nil : live), isDemo: demo)
+        if live == nil { iCloud = .unsupported }
     }
 
-    /// A model on demo data, for previews and the PNG renderer.
-    public static func demo(_ scenario: DemoRecords.Scenario = .twoMacs, now: Date = Date()) -> MobileModel {
-        let m = MobileModel(live: nil, cloudKit: false, prefs: MobilePreferences(defaults: UserDefaults(suiteName: "headroom.preview") ?? .standard))
-        Task { await m.reader.use(FixtureSyncStore(DemoRecords.make(scenario, now: now)), isDemo: true) }
-        return m
+    /// The live store, or sample data without one.
+    private static func source(_ live: (any SyncReading)?) -> any SyncReading {
+        live ?? FixtureSyncStore(DemoRecords.make(DemoRecords.launchScenario))
     }
 
     public func start() {
@@ -120,15 +125,12 @@ public final class MobileModel {
     /// Switches between sample data and iCloud.
     public func setDemo(_ on: Bool) async {
         prefs.demo = on
-        if on || live == nil {
-            await reader.use(FixtureSyncStore(DemoRecords.make(DemoRecords.launchScenario)), isDemo: true)
-        } else if let live {
-            await reader.use(live, isDemo: false)
-        }
+        let demo = on || live == nil
+        await reader.use(Self.source(demo ? nil : live), isDemo: demo)
     }
 
     public func refreshICloud() async {
-        guard cloudKit else { iCloud = .unsupported; return }
+        guard live != nil else { iCloud = .unsupported; return }
         #if canImport(CloudKit)
         do {
             iCloud = switch try await CKContainer(identifier: SyncContainer.cloudKitIdentifier).accountStatus() {
@@ -145,25 +147,11 @@ public final class MobileModel {
 
     // MARK: What the screens show
 
-    public var visibleAccounts: [MergedAccount] {
-        reader.activeAccounts.filter { !prefs.hiddenAccounts.contains($0.id) }
-    }
-
-    public var hiddenOrInactive: [MergedAccount] {
-        reader.accounts.filter { !$0.isActive || prefs.hiddenAccounts.contains($0.id) }
-    }
+    var hiddenOrInactive: [MergedAccount] { reader.accounts.filter { !$0.isActive || prefs.hiddenAccounts.contains($0.id) } }
 
     /// Accounts in the order the cards appear: blocked first, then the tighter.
-    public var orderedAccounts: [MergedAccount] {
-        visibleAccounts.sorted { a, b in urgency(a) > urgency(b) }
+    var orderedAccounts: [MergedAccount] {
+        func pressure(_ a: MergedAccount) -> Double { reader.feed.account(a.id)?.pressure() ?? -1 }
+        return reader.activeAccounts.filter { !prefs.hiddenAccounts.contains($0.id) }.sorted { pressure($0) > pressure($1) }
     }
-
-    func urgency(_ a: MergedAccount) -> Double {
-        guard let p = reader.feed.account(a.id) else { return -1 }
-        if p.blockedUntil != nil { return 100 }
-        let session = p.session.map { $0.isIdle ? 0 : Double($0.level.rawValue) * 1.5 } ?? 0
-        return Double(p.week?.state.rawValue ?? 0) * 2 + session + (1 - (p.week?.left ?? 1))
-    }
-
-    public func device(_ id: String) -> DeviceInfo? { reader.snapshot.device(id) }
 }
