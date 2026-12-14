@@ -80,13 +80,6 @@ struct RunBuilder {
         }
     }
 
-    /// Spans the run spent waiting for one reason.
-    struct Waited {
-        let reason: TaskWaitReason
-        var closed: [Range<Date>] = []
-        var since: Date?
-    }
-
     let abandonAfter: TimeInterval
     /// What the run's metadata and tasks say so far; `result` fills in the rest.
     var run: TaskRun
@@ -96,7 +89,10 @@ struct RunBuilder {
     var stoppedAt: Date?
     /// The session ended (`run.end`), until it works again.
     var endedAt: Date?
-    var runWait: Wait?
+    /// What the run itself waits for.
+    var runWait: Wait? {
+        didSet { noteWait(oldValue) }
+    }
     /// Work began, so tasks added now change the scope.
     var begun = false
     var lastActivity: Date
@@ -115,19 +111,22 @@ struct RunBuilder {
     /// When an agent or a person last declared the run's title.
     var titleAt: Date?
     var stretches: [Range<Date>] = []
-    var waited = [Waited(reason: .input), Waited(reason: .limit)]
+    /// The spans its tasks and the run itself spent waiting, by what for. They overlap.
+    var waited: [TaskWaitReason: [Range<Date>]] = [:]
+    /// The time of the event being applied; at the end, of the fold.
+    var clock: Date
     /// Token growth as it was seen, for the recent rate.
     var tokenSamples: [(at: Date, tokens: Int64)] = []
     /// Session tokens not yet given to the tasks the orchestrator is doing.
     var pendingSessionTokens: Int64 = 0
-    /// Why tasks wait, and the running ones the orchestrator does itself (leaves with no agent on them): read off every task
-    /// once after an event that could change them.
-    var survey: (waits: Set<TaskWaitReason>, orchestrators: [Task])?
+    /// The running tasks the orchestrator does itself (leaves with no agent on them), read off every
+    /// task once after an event that could change them.
+    var orchestratorTasks: [Task]?
 
     init(id: String, at: Date, abandonAfter: TimeInterval) {
         self.abandonAfter = abandonAfter
         run = TaskRun(id: id, title: id, startedAt: at, updatedAt: at, state: .running)
-        lastActivity = at; turnStart = at
+        lastActivity = at; turnStart = at; clock = at
     }
 
     /// Something besides the agents makes the plan: helpers then never count.
@@ -141,8 +140,8 @@ struct RunBuilder {
     mutating func apply(_ e: TaskEvent) {
         // Activity of an attempt already seen and still open is the one kind of event that changes
         // nothing but times and token totals, so session tokens can pile up across it.
-        if case .activity(let key, _, _) = e.op, isOpen(key) {} else { flushSessionTokens(); survey = nil }
-        defer { noteWaits(at: e.at) }
+        if case .activity(let key, _, _) = e.op, isOpen(key) {} else { flushSessionTokens(); orchestratorTasks = nil }
+        clock = e.at
         if case .hide = e.op {} else { run.updatedAt = max(run.updatedAt, e.at) }
         let byAgent = e.source == .agent, byPerson = e.source == .user, declares = byAgent || byPerson
         if e.op.task != nil {
@@ -224,7 +223,7 @@ struct RunBuilder {
             // The orchestrator: its time and tokens go to what it is doing itself.
             pendingSessionTokens += gained
             orchestratorActive(at: when)
-            for t in surveyed().orchestrators { t.stretches.mark(when) }
+            for t in orchestrated() { t.stretches.mark(when) }
         case .attemptEnd(let key, let outcome):
             // An end for an agent never seen starting is one of the harness's own (prompt
             // suggestions, side questions): nothing to show.
@@ -340,16 +339,18 @@ struct RunBuilder {
     }
 
     mutating func remove(_ t: Task) {
+        noteWait(on: t)
         TaskPath.parent(t.node.id).flatMap { tasks[$0] }?.pathChildren -= 1
         tasks[t.node.id] = nil
         order.removeAll { $0 === t }
     }
 
     mutating func set(_ t: Task, _ state: TaskState, _ reason: TaskWaitReason? = nil, at: Date) {
+        noteWait(on: t)
         t.node.state = state
         t.node.waitReason = reason
         t.setAt = at
-        survey = nil
+        orchestratorTasks = nil
     }
 
     /// Work on it began, unless it already had.
@@ -512,26 +513,19 @@ struct RunBuilder {
 
     // MARK: Bookkeeping
 
-    mutating func surveyed() -> (waits: Set<TaskWaitReason>, orchestrators: [Task]) {
-        if let survey { return survey }
-        let waits = Set(order.lazy.filter { $0.node.state == .waiting }.compactMap(\.node.waitReason))
-        let own = order.filter { $0.node.state == .running && $0.ownerAttempt == nil && $0.pathChildren == 0 && !$0.isBusy }
-        survey = (waits, own)
-        return (waits, own)
+    mutating func orchestrated() -> [Task] {
+        let own = orchestratorTasks ?? order.filter { $0.node.state == .running && $0.ownerAttempt == nil && $0.pathChildren == 0 && !$0.isBusy }
+        orchestratorTasks = own
+        return own
     }
 
-    /// Opens or closes the spans waiting for input and for a limit.
-    mutating func noteWaits(at: Date) {
-        let waits = surveyed().waits
-        for i in waited.indices {
-            let waiting = waits.contains(waited[i].reason) || runWait?.reason == waited[i].reason
-            if waiting, waited[i].since == nil {
-                waited[i].since = at
-            } else if !waiting, let since = waited[i].since {
-                waited[i].closed.append(since..<at)
-                waited[i].since = nil
-            }
-        }
+    /// The time spent on a wait that ends now.
+    mutating func noteWait(_ wait: Wait?) {
+        if let wait { waited[wait.reason, default: []].append(wait.question.askedAt..<clock) }
+    }
+
+    mutating func noteWait(on t: Task) {
+        if t.node.state == .waiting { noteWait(t.wait) }
     }
 
     /// Gives the session tokens seen since the last change to the tasks the orchestrator is doing,
@@ -539,7 +533,7 @@ struct RunBuilder {
     /// stretch of activity differently never changes the result.
     mutating func flushSessionTokens() {
         guard pendingSessionTokens > 0 else { return }
-        let pool = pendingSessionTokens, tasks = surveyed().orchestrators.sorted { $0.node.id < $1.node.id }, total = tasks.sum(\.node.effort)
+        let pool = pendingSessionTokens, tasks = orchestrated().sorted { $0.node.id < $1.node.id }, total = tasks.sum(\.node.effort)
         pendingSessionTokens = 0
         var rest = pool
         for t in tasks {

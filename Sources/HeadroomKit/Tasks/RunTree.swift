@@ -229,6 +229,10 @@ extension RunBuilder.Task {
 extension RunBuilder {
     mutating func result(now: Date, staleAfter: TimeInterval, tokensPerEffort: Double?) -> TaskRun {
         flushSessionTokens()
+        // What still waits goes on waiting: closed here, and cut to the run's end with the rest.
+        clock = max(clock, now)
+        for t in order { noteWait(on: t) }
+        noteWait(runWait)
         let gone = endedAt != nil, idle = now.timeIntervalSince(lastActivity), silent = idle > abandonAfter
         // An agent silent for longer than `abandonAfter` was cut short.
         for a in attempts.values where a.now.isActive && now.timeIntervalSince(a.now.lastActivityAt) > abandonAfter {
@@ -318,7 +322,7 @@ extension RunBuilder {
     mutating func spendTime(now: Date, doneLeaves: Int, tokensPerEffort: Double?) {
         let live = !run.state.isTerminal && run.state != .stopped, end = live ? max(now, run.updatedAt) : run.updatedAt
         func clipped(_ spans: [Range<Date>]) -> RangeSet<Date> { RangeSet(spans).clipped(from: run.startedAt, to: end) }
-        let waits = waited.map { w in clipped(w.closed + (w.since.map { [$0..<max($0, end)] } ?? [])) }, input = waits[0], limit = waits[1]
+        let input = clipped(waited[.input] ?? []), limit = clipped(waited[.limit] ?? [])
         let working = clipped(stretches).subtracting(input.union(limit))
         run.time = TaskTimeSplit(working: working.seconds, waitingInput: input.seconds, waitingLimit: limit.subtracting(input).seconds)
         run.time.idle = max(0, end.timeIntervalSince(run.startedAt) - run.time.working - run.time.waitingInput - run.time.waitingLimit)
