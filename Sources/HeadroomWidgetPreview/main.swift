@@ -56,27 +56,22 @@ extension View {
     func watch(_ padding: CGFloat) -> some View { frame(width: 198).padding(.vertical, padding).background(RoundedRectangle(cornerRadius: 36).fill(.black)) }
 }
 
-/// One widget as it sits on the desktop: its surface, clipped to the system's corner radius, with a shadow.
-struct Tile: View {
-    var kind: HeadroomWidgetKind, family: WidgetFamily, feed: WidgetFeed?
+/// Each family's name in a file, and its size.
+let sizes: [WidgetFamily: (name: String, width: CGFloat, height: CGFloat)] =
+    [.systemSmall: ("small", 164, 164), .systemMedium: ("medium", 344, 164), .systemLarge: ("large", 344, 344), .systemExtraLarge: ("xl", 715, 330)]
 
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 22)
-        let size = switch family {
-        case .systemSmall: CGSize(width: 164, height: 164)
-        case .systemMedium: CGSize(width: 344, height: 164)
-        case .systemExtraLarge: CGSize(width: 715, height: 330)
-        default: CGSize(width: 344, height: 344)
-        }
-        ZStack {
-            HeadroomWidgetView.surface(kind: kind, feed: feed)
-            HeadroomWidgetView(kind: kind, family: family, feed: feed, now: now)
-        }
-        .frame(width: size.width, height: size.height)
-        .clipShape(shape)
-        .overlay(shape.strokeBorder(Color.white.opacity(0.08), lineWidth: 0.5))
-        .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
+/// One widget as it sits on the desktop: its surface, clipped to the system's corner radius, with a shadow.
+@MainActor
+func tile(_ kind: HeadroomWidgetKind, _ family: WidgetFamily, _ feed: WidgetFeed?) -> some View {
+    let shape = RoundedRectangle(cornerRadius: 22), size = sizes[family]!
+    return ZStack {
+        HeadroomWidgetView.surface(kind: kind, feed: feed)
+        HeadroomWidgetView(kind: kind, family: family, feed: feed, now: now)
     }
+    .frame(width: size.width, height: size.height)
+    .clipShape(shape)
+    .overlay(shape.strokeBorder(Color.white.opacity(0.08), lineWidth: 0.5))
+    .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
 }
 
 /// Rows of widgets.
@@ -84,7 +79,7 @@ struct Tile: View {
 func sheet(_ rows: [[(HeadroomWidgetKind, WidgetFamily)]], _ feed: WidgetFeed?) -> some View {
     Column(28) {
         Each(rows) { _, row in
-            HStack(alignment: .top, spacing: 28) { Each(row) { _, tile in Tile(kind: tile.0, family: tile.1, feed: feed) } }
+            HStack(alignment: .top, spacing: 28) { Each(row) { tile($1.0, $1.1, feed) } }
         }
     }
 }
@@ -110,18 +105,21 @@ func activitySheet<A: View>(_ lockScreens: Int, @ViewBuilder _ view: @escaping (
 
 @MainActor
 func complication(_ kind: ComplicationKind, _ shape: AccessoryShape, _ feed: WidgetFeed, second: WidgetProvider? = nil) -> some View {
-    let size = shape == .circular ? CGSize(width: 72, height: 72) : shape == .rectangular ? CGSize(width: 172, height: 76) : CGSize(width: 230, height: 20)
-    return ComplicationView(kind: kind, shape: shape, provider: feed.focus, second: second, generatedAt: feed.generatedAt, now: now)
-        .frame(width: size.width, height: size.height)
+    ComplicationView(kind: kind, shape: shape, provider: feed.focus, second: second, generatedAt: feed.generatedAt, now: now)
+        .frame(width: shape == .circular ? 72 : shape == .rectangular ? 172 : 230, height: shape == .circular ? 72 : shape == .rectangular ? 76 : 20)
 }
 
 // MARK: - The phone and the Watch
+
+/// What the phone's widgets read from `records`.
+@MainActor
+func readerFeed(_ records: SyncRecords) -> WidgetFeed { ReaderFeed.build(AccountReader(now: now).read(records), now: now) }
 
 /// Each demo scenario's complications, Lock Screen, session Live Activity and the widgets the Mac doesn't have.
 @MainActor
 func renderScenarios() {
     for scenario in DemoRecords.Scenario.allCases {
-        let feed = ReaderFeed.build(AccountReader(now: now).read(DemoRecords.make(scenario, now: now)), now: now), focus = feed.focus
+        let feed = readerFeed(DemoRecords.make(scenario, now: now)), focus = feed.focus
         let second = feed.providers.first { $0.key != focus?.key && $0.hasReading }
         // Complications: every kind and shape, in full color and tinted, on dark and light faces.
         for dark in [true, false] {
@@ -135,18 +133,18 @@ func renderScenarios() {
                     }
                 }
                 .foregroundStyle(dark ? .white : .black).staged(dark).environment(\.accessoryTint, tint)
-                render(sheet, dark: dark, to: "mobile-complications-\(scenario.rawValue)-\(tint == .color ? "color" : "tinted")")
+                render(sheet, dark: dark, to: "mobile-complications-\(scenario)-\(tint == .color ? "color" : "tinted")")
             }
         }
-        render(LockScreenPreview(feed: feed, now: now).frame(width: 300, height: 640), to: "mobile-lockscreen-\(scenario.rawValue)")
+        render(LockScreenPreview(feed: feed, now: now).frame(width: 300, height: 640), to: "mobile-lockscreen-\(scenario)")
         if let focus, let state = SessionActivityState.from(focus, generatedAt: feed.generatedAt) {
             render(activitySheet(1) { place, _ in SessionActivityView(place, provider: focus.id, label: focus.name, state: state, now: now) },
-                   to: "mobile-liveactivity-\(scenario.rawValue)")
+                   to: "mobile-liveactivity-\(scenario)")
         }
         for dark in [true, false] {
             let widgets = sheet([[(.accounts, .systemMedium), (.accounts, .systemLarge), (.activity, .systemMedium), (.activity, .systemLarge)],
                                  [(.session, .systemLarge), (.pace, .systemExtraLarge)], [(.accounts, .systemExtraLarge), (.activity, .systemExtraLarge)]], feed)
-            render(widgets.staged(dark, padding: 36).environment(\.drawnOffscreen, true), dark: dark, to: "mobile-widgets-\(scenario.rawValue)")
+            render(widgets.staged(dark, padding: 36).environment(\.drawnOffscreen, true), dark: dark, to: "mobile-widgets-\(scenario)")
         }
     }
 }
@@ -181,10 +179,10 @@ func renderScreens() async {
     let solo = await phoneModel(DemoRecords.records([Demo.claudeMockup(now: now)], now: now))
     screen("activity-claude-only", true, MobileScreenPreview.activity(solo, range: .day, mode: .all))
     for scenario in Demo.everyLimitScenarios(now: now) {
-        let feed = ReaderFeed.build(AccountReader(now: now).read(DemoRecords.records(scenario.inputs, now: now)), now: now)
+        let feed = readerFeed(DemoRecords.records(scenario.inputs, now: now))
         guard let focus = feed.focus else { continue }
         let surfaces = HStack(alignment: .top, spacing: 24) {
-            Each([WidgetFamily.systemSmall, .systemMedium, .systemLarge]) { _, family in Tile(kind: .pace, family: family, feed: feed) }
+            Each([WidgetFamily.systemSmall, .systemMedium, .systemLarge]) { _, family in tile(.pace, family, feed) }
             WatchAccountPage(provider: focus, feed: feed, now: now).watch(16)
             VStack(spacing: 14) {
                 complication(.week, .circular, feed)
@@ -192,7 +190,7 @@ func renderScreens() async {
             }
             .foregroundStyle(.white)
         }
-        render(surfaces.staged().environment(\.drawnOffscreen, true), to: "mobile-surfaces-\(scenario.name)")
+        render(surfaces.staged(), to: "mobile-surfaces-\(scenario.name)")
     }
     for scenario in Demo.limitsScenarios(now: now) + Demo.everyLimitScenarios(now: now) {
         let m = await phoneModel(DemoRecords.records(scenario.inputs, now: now))
@@ -204,19 +202,16 @@ func renderScreens() async {
 /// Mac that went to sleep mid-run, merged the way the phone merges them.
 @MainActor
 func runDigests(names: Bool) -> [RunDigest] {
-    let laptop = [Demo.inputRun(now: now), Demo.declaredRun(now: now), Demo.observedRun(now: now), Demo.limitRun(now: now),
-                  Demo.finishedRun(now: now), Demo.failedRun(now: now), Demo.largeRun(now: now)]
+    let laptop = [Demo.inputRun, Demo.declaredRun, Demo.observedRun, Demo.limitRun, Demo.finishedRun, Demo.failedRun, Demo.largeRun].map { $0(now) }
     var asleep = Demo.yourTurnRun(now: now)
     asleep.state = .running; asleep.title = "Index the photo archive"; asleep.updatedAt = now - 131 * 60
-    func device(_ id: String, _ name: String, seen: Date, state: DevicePowerState, _ runs: [TaskRun]) -> DeviceEnvelope {
-        DeviceEnvelope(deviceID: id, updatedAt: seen, lastSeenAt: seen,
-                       payload: DevicePayload(name: name, model: nil, appVersion: "0.5.0", enabledProviders: [.claude, .codex], currentAccounts: [:],
-                                              sessionWarnAt: 0.75, planPriceOverrides: [:], outages: [:], state: state, syncSince: nil,
-                                              runs: RunSummaryBuilder.summaries(runs.map { DemoRecords.detailed($0, now: now) }, includeNames: names,
-                                                                                includeQuestion: names, now: now)))
+    func device(_ id: String, _ name: String, seen: Date, _ runs: [TaskRun]) -> DeviceEnvelope {
+        DemoRecords.device(id, name: name, model: "", now: seen, current: [:], runs: RunSummaryBuilder.summaries(
+            runs.map { DemoRecords.detailed($0, now: now) }, includeNames: names, includeQuestion: names, now: now))
     }
-    return RunMerge.digests([device("laptop", "MacBook Pro", seen: now, state: .awake, laptop),
-                             device("studio", "Mac Studio", seen: now - 2 * 3600, state: .sleeping, [asleep])], now: now)
+    var studio = device("studio", "Mac Studio", seen: now - 2 * 3600, [asleep])
+    studio.payload.state = .sleeping
+    return RunMerge.digests([device("laptop", "MacBook Pro", seen: now, laptop), studio], now: now)
 }
 
 @MainActor
@@ -269,11 +264,10 @@ if args.contains("--mobile") {
         }
     }
     // Each widget on its own too, for close inspection.
-    let sizes: [WidgetFamily: String] = [.systemSmall: "small", .systemMedium: "medium", .systemExtraLarge: "xl"]
     for kind in HeadroomWidgetKind.allCases {
         for family in kind.families {
             for (label, feed) in feeds.prefix(2) {
-                render(Tile(kind: kind, family: family, feed: feed).staged(padding: 24, still: false), to: "\(kind.rawValue)-\(sizes[family] ?? "large")-\(label)")
+                render(tile(kind, family, feed).staged(padding: 24, still: false), to: "\(kind)-\(sizes[family]!.name)-\(label)")
             }
         }
     }

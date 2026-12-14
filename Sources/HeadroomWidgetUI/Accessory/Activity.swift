@@ -13,15 +13,13 @@ public enum ActivityPlace: Sendable {
     case compactLeading, compactTrailing, minimal
 }
 
-/// The tile's neighbors at the top of the Lock Screen: what it's about over a quieter line.
-struct ActivityTitle: View {
-    var title: String, subtitle: String
-    @Environment(\.palette) private var p
-
-    var body: some View {
+@MainActor
+extension Palette {
+    /// The tile's neighbors at the top of the Lock Screen: what it's about over a quieter line.
+    func heading(_ title: String, _ subtitle: String) -> some View {
         Column(0) {
-            Text(title).line(14, .semibold, p.ink).privacySensitive()
-            Text(subtitle).line(11, p.muted)
+            Text(title).line(14, .semibold, ink).privacySensitive()
+            Text(subtitle).line(11, muted)
         }
     }
 }

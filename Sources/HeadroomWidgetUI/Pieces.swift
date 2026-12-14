@@ -11,9 +11,6 @@ public struct SVGShape: Shape {
     nonisolated(unsafe) let data: CGPath
     let box: CGSize
 
-    init(_ path: CGPath, _ width: CGFloat, _ height: CGFloat) { data = path; box = CGSize(width: width, height: height) }
-    init(_ d: String, _ width: CGFloat, _ height: CGFloat) { self.init(SVGPath.parse(d), width, height) }
-
     public func path(in r: CGRect) -> Path {
         let r = box.width == box.height ? r.insetBy(dx: max(0, r.width - r.height) / 2, dy: max(0, r.height - r.width) / 2) : r
         var fit = CGAffineTransform(translationX: r.minX, y: r.minY).scaledBy(x: r.width / box.width, y: r.height / box.height)
@@ -21,9 +18,13 @@ public struct SVGShape: Shape {
     }
 }
 
+extension SVGShape {
+    init(_ d: String, _ width: CGFloat, _ height: CGFloat) { self.init(data: SVGPath.parse(d), box: CGSize(width: width, height: height)) }
+}
+
 extension Provider {
     /// The brand mark from `assets/brand`, for a square frame.
-    public var mark: SVGShape { SVGShape(BrandPaths.path(named: markName), 24, 24) }
+    public var mark: SVGShape { SVGShape(data: BrandPaths.path(named: markName), box: CGSize(width: 24, height: 24)) }
 }
 
 private let hourglassCaps = SVGShape("M2 1.6h10M2 18.4h10", 14, 20)
@@ -133,6 +134,9 @@ extension Palette {
     public func caps(_ text: String, _ size: CGFloat = 8, _ color: Color? = nil) -> some View {
         Text(text.uppercased()).tracking(size * 0.09).line(size, .bold, color ?? chartLabel)
     }
+
+    /// A figure in ink.
+    func number(_ text: String, _ size: CGFloat, _ color: Color? = nil) -> Text { Text(text).set(.number(size), color ?? ink) }
 
     /// "Plenty available" with the state's dot.
     public func chip(_ state: PacingState, _ title: String) -> some View {

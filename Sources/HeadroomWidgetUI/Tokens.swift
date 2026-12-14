@@ -149,6 +149,9 @@ extension SessionOutlook {
 extension WidgetProvider {
     /// Some Mac has read a limit of it.
     public var hasReading: Bool { week != nil || session != nil }
+    /// How fast the session burns against the rate that lasts, while one runs, and the busier of it and the week.
+    var sessionRatio: Double? { session.flatMap { $0.isIdle ? nil : $0.burn.ratio } }
+    var burnRatio: Double? { [sessionRatio, week?.burn.ratio].compactMap { $0 }.max() }
     /// "Claude", or "Claude · athul" when there are two.
     public var name: String { shortLabel ?? id.displayName }
 

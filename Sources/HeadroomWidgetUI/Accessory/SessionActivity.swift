@@ -22,7 +22,6 @@ public struct SessionActivityAttributes: ActivityAttributes {
 public struct SessionActivityState: Codable, Hashable, Sendable, SessionOutlook {
     public var used: Double
     public var resetsAt: Date
-    var startedAt: Date?
     public var level: SessionLevel
     public var outlook: SessionForecast.Outlook
     var runsOutAt: Date?
@@ -35,7 +34,7 @@ public struct SessionActivityState: Codable, Hashable, Sendable, SessionOutlook 
     /// The state for an account in the feed, or nil when no session is running.
     public static func from(_ p: WidgetProvider, generatedAt: Date) -> SessionActivityState? {
         guard let s = p.session, let resetsAt = s.resetsAt, !s.isIdle else { return nil }
-        return SessionActivityState(used: s.used, resetsAt: resetsAt, startedAt: s.startedAt, level: s.level, outlook: s.outlook,
+        return SessionActivityState(used: s.used, resetsAt: resetsAt, level: s.level, outlook: s.outlook,
                                     runsOutAt: s.runsOutAt, leftAtReset: s.leftAtReset, weekLeft: p.week?.left, weekState: p.week?.state,
                                     updatedAt: p.readingAt ?? generatedAt, sourceDevice: p.sourceDevice)
     }
@@ -69,8 +68,9 @@ public struct SessionActivityView: View {
     @Environment(\.calendar) private var calendar
     @Environment(\.locale) private var locale
     private let p = Palette(.dark)
-    private var copy: Copy { Copy(now: now, (calendar, locale)) }
+    private var copy: Copy { Copy(now: now, calendar: calendar, locale: locale) }
     private var tone: Tone { p.tone(state.state) }
+    private var countdown: Countdown { Countdown(now: now, to: state.resetsAt) }
     private var warns: Bool { state.level >= .amber }
 
     public var body: some View {
@@ -89,7 +89,7 @@ public struct SessionActivityView: View {
                 }
                 .square(36)
                 Column(0) {
-                    Countdown(now: now, to: state.resetsAt).font(.number(17))
+                    countdown.font(.number(17))
                     Text("\(state.left.percent) left · 5H").set(11, .medium, .secondary)
                 }
             }
@@ -99,7 +99,7 @@ public struct SessionActivityView: View {
                 Text(state.left.percent).font(.number(17))
             }
         case .center: Text(label).font(.fixed(13, .semibold)).lineLimit(1)
-        case .trailing: Countdown(now: now, to: state.resetsAt).font(.number(17)).frame(maxWidth: 90, alignment: .trailing)
+        case .trailing: countdown.font(.number(17)).frame(maxWidth: 90, alignment: .trailing)
         case .bottom:
             Column(6) {
                 p.meter(state.state, cells: PacingEngine.cells(remaining: state.left), height: 9)
@@ -111,14 +111,14 @@ public struct SessionActivityView: View {
             }
         case .compactLeading: provider.mark.fill(warns ? tone.text : p.providerTone(provider)).square(16)
         case .compactTrailing:
-            Countdown(now: now, to: state.resetsAt).font(.number(14)).foregroundStyle(warns ? tone.text : .white).frame(maxWidth: 64)
+            countdown.font(.number(14)).foregroundStyle(warns ? tone.text : .white).frame(maxWidth: 64)
         case .minimal: p.ring(state.left, tone, width: 2.5)
         }
     }
 
     @ViewBuilder
     private var week: some View {
-        if let left = state.weekLeft, let pacing = state.weekState { Text("Week \(left.percent)").set(.number(11), p.tone(pacing).text) }
+        if let left = state.weekLeft, let pacing = state.weekState { p.number("Week \(left.percent)", 11, p.tone(pacing).text) }
     }
 
     private var lockScreen: some View {
@@ -126,13 +126,13 @@ public struct SessionActivityView: View {
         return Column(10) {
             HStack(spacing: 8) {
                 p.tile(provider, 22)
-                ActivityTitle(title: label, subtitle: "5-hour session")
+                p.heading(label, "5-hour session")
                 Spacer()
                 VStack(alignment: .trailing, spacing: 0) {
                     if back {
                         Text("Back").set(24, .semibold, p.azure)
                     } else {
-                        Countdown(now: now, to: state.resetsAt).font(.number(24)).foregroundStyle(warns ? tone.text : p.ink)
+                        countdown.font(.number(24)).foregroundStyle(warns ? tone.text : p.ink)
                             .multilineTextAlignment(.trailing).frame(maxWidth: 120, alignment: .trailing)
                     }
                     p.caps(back ? "ready" : "to reset")
@@ -140,7 +140,7 @@ public struct SessionActivityView: View {
             }
             HStack(spacing: 10) {
                 p.meter(back ? .plenty : state.state, cells: PacingEngine.cells(remaining: left), height: 11)
-                Text(left.percent).set(.number(15), p.ink).frame(width: 44, alignment: .trailing)
+                p.number(left.percent, 15).frame(width: 44, alignment: .trailing)
             }
             HStack(spacing: 6) {
                 if warns, !back { WarningGlyph(tone.text, ink: p.cardSolid, size: 11) }

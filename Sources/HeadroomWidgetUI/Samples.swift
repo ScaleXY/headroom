@@ -17,28 +17,28 @@ public enum WidgetSamples {
 
         /// Each account: the week's share left with its recent and average burn (as multiples of the
         /// rate that lasts), then the session's share used, its burn and the hours it has run.
-        fileprivate var accounts: [(week: (left: Double, burn: Double, average: Double), session: (used: Double, burn: Double, hours: Double))] {
+        fileprivate var accounts: [(left: Double, burn: Double, average: Double, used: Double, rate: Double, hours: Double)] {
             switch self {
-            case .busy: [((0.62, 1.3, 0.8), (0.84, 2.2, 3.2))]
-            case .calm: [((0.82, 0.55, 0.45), (0.31, 0.6, 2.1))]
-            case .blocked: [((0.41, 1.7, 1.1), (1, 0, 4.1))]
-            case .idle: [((0.74, 0, 0.6), (0, 0, 0))]
-            case .both: [((0.82, 0.7, 0.5), (0.46, 0.9, 1.8)), ((0.27, 1.9, 1.2), (0.58, 1.1, 2.6))]
+            case .busy: [(0.62, 1.3, 0.8, 0.84, 2.2, 3.2)]
+            case .calm: [(0.82, 0.55, 0.45, 0.31, 0.6, 2.1)]
+            case .blocked: [(0.41, 1.7, 1.1, 1, 0, 4.1)]
+            case .idle: [(0.74, 0, 0.6, 0, 0, 0)]
+            case .both: [(0.82, 0.7, 0.5, 0.46, 0.9, 1.8), (0.27, 1.9, 1.2, 0.58, 1.1, 2.6)]
             }
         }
     }
 
     public static func feed(_ scenario: Scenario, now: Date = Date()) -> WidgetFeed {
         WidgetFeed(generatedAt: now, providers: zip([Provider.claude, .codex], scenario.accounts).map { provider, a in
-            let session = session(now: now, used: a.session.used, burn: a.session.burn, elapsed: a.session.hours)
+            let session = session(now: now, used: a.used, burn: a.rate, elapsed: a.hours)
             // Tokens in the working hours, next to none at night.
             let hourly = (0..<24).map { h -> Int64 in
-                guard works(now.addingTimeInterval(Double(h - 23) * 3600)) else { return h % 3 == 0 ? 40_000 : 0 }
+                guard works(now + Double(h - 23) * 3600) else { return h % 3 == 0 ? 40_000 : 0 }
                 return Int64(900_000 + 1_400_000 * abs(sin(Double(h) * 1.7)))
             }
             let tokens = hourly.reduce(0, +)
             return WidgetProvider(id: provider, plan: provider == .claude ? "MAX" : "PRO", readingAt: now,
-                                  week: week(now: now, left: a.week.left, burn: a.week.burn, average: a.week.average), session: session,
+                                  week: week(now: now, left: a.left, burn: a.burn, average: a.average), session: session,
                                   hourlyTokens: hourly, tokens24h: tokens, cost24hUSD: Double(tokens) / 1_000_000 * 1.9, weekCostUSD: 214.6,
                                   blockedUntil: scenario == .blocked ? session.resetsAt : nil)
         })
@@ -50,36 +50,33 @@ public enum WidgetSamples {
     private static func week(now: Date, left: Double, burn: Double, average: Double) -> WidgetWeek {
         let cal = Calendar.current
         // The week renews at the next 6 AM, five days from now: two and a bit days in.
-        let resetsAt = (cal.nextDate(after: now, matching: DateComponents(hour: 6, minute: 0), matchingPolicy: .nextTime) ?? now).addingTimeInterval(4 * 86400)
-        let start = resetsAt.addingTimeInterval(-7 * 86400), hoursLeft = resetsAt.timeIntervalSince(now) / 3600
-        let nowT = now.timeIntervalSince(start) / 3600, lasting = left / hoursLeft, perHour = burn * lasting, multiple = left / (hoursLeft / 168)
+        let resetsAt = (cal.nextDate(after: now, matching: DateComponents(hour: 6, minute: 0), matchingPolicy: .nextTime) ?? now) + 4 * 86400
+        let start = resetsAt - 7 * 86400, nowT = now.timeIntervalSince(start) / 3600, hoursLeft = 168 - nowT
+        let lasting = left / hoursLeft, multiple = lasting * 168, runsOut = burn >= 1
         let state: PacingState = multiple >= 1.35 ? .plenty : multiple >= 0.95 ? .onPace : multiple >= 0.75 ? .tight : .veryTight
 
         // Usage piles up in the working hours.
         var sum = 0.0
         let raw = stride(from: 0, through: nowT, by: 0.5).map { t in
-            sum += works(start.addingTimeInterval(t * 3600)) ? 1 + 0.6 * sin(t * 0.9) * sin(t * 0.37) : 0.05
+            sum += works(start + t * 3600) ? 1 + 0.6 * sin(t * 0.9) * sin(t * 0.37) : 0.05
             return (t, sum)
         }
-        let points = raw.map { WidgetPoint(t: $0.0, u: $0.1 / max(sum, 0.001) * (1 - left)) }
-        let runsOut = burn >= 1, lasts = left / max(perHour, 0.0001)
         let verdict = runsOut
-            ? "At this rate you run out \(TimeFormat.shortDayTime(now.addingTimeInterval(lasts * 3600), now: now, calendar: cal, locale: .current)), ahead of the renewal."
+            ? "At this rate you run out \(TimeFormat.shortDayTime(now + hoursLeft / burn * 3600, now: now, calendar: cal, locale: .current)), ahead of the renewal."
             : "On track to renew with room to spare. Spend it before it renews \(TimeFormat.weekdayShort(resetsAt, calendar: cal, locale: .current))."
         return WidgetWeek(
-            caption: "left this week", left: left, state: state, multiple: (multiple * 10).rounded() / 10,
-            cells: max(1, Int((left * 5).rounded())), caret: hoursLeft / 168, resetsAt: resetsAt, hourglass: state == .plenty && hoursLeft < 48,
-            verdictTitle: state.title, verdict: verdict,
-            burn: WidgetBurn(perHour: perHour, averagePerHour: average * lasting, lastingPerHour: lasting),
-            chart: WidgetChart(start: start, hours: 168, nowT: nowT, points: BurnGauge.thin(points, limit: 160), endT: runsOut ? nowT + lasts : 168,
-                               endRemaining: runsOut ? 0 : max(0, left - average * lasting * hoursLeft), runsOut: runsOut, evenFrom: 0))
+            caption: "left this week", left: left, state: state, multiple: (multiple * 10).rounded() / 10, cells: PacingEngine.cells(remaining: left),
+            caret: hoursLeft / 168, resetsAt: resetsAt, hourglass: false, verdictTitle: state.title, verdict: verdict,
+            burn: WidgetBurn(perHour: burn * lasting, averagePerHour: average * lasting, lastingPerHour: lasting),
+            chart: WidgetChart(start: start, hours: 168, nowT: nowT,
+                               points: BurnGauge.thin(raw.map { WidgetPoint(t: $0.0, u: $0.1 / sum * (1 - left)) }, limit: 160),
+                               endT: min(168, nowT + hoursLeft / burn), endRemaining: runsOut ? 0 : left * (1 - average), runsOut: runsOut, evenFrom: 0))
     }
 
     /// A running session, graphed start to reset; between sessions, two earlier ones (one ran dry)
     /// as the 24-hour trail. The app's feed draws them the same way.
     private static func session(now: Date, used: Double, burn: Double, elapsed: Double) -> WidgetSession {
         guard used > 0 else {
-            let start = now.addingTimeInterval(-24 * 3600)
             // Hours before now, the peak, and the hours to it.
             let trail = [(ago: 15.5, peak: 0.62, rise: 3.6), (8.2, 1.0, 3.1)].flatMap { s in
                 let at = 24 - s.ago
@@ -90,23 +87,20 @@ public enum WidgetSamples {
             }
             return WidgetSession(used: 0, resetsAt: nil, startedAt: nil, level: .normal, outlook: .idle, runsOutAt: nil, leftAtReset: nil,
                                  burn: WidgetBurn(perHour: 0, averagePerHour: nil, lastingPerHour: 1),
-                                 chart: WidgetChart(start: start, hours: 24, nowT: 24, points: trail, endT: 24, endRemaining: 1, runsOut: false, evenFrom: nil))
+                                 chart: WidgetChart(start: now - 24 * 3600, hours: 24, nowT: 24, points: trail, endT: 24, endRemaining: 1, runsOut: false, evenFrom: nil))
         }
-        let start = now.addingTimeInterval(-elapsed * 3600), reset = start.addingTimeInterval(5 * 3600)
-        let left = 1 - used, hoursLeft = reset.timeIntervalSince(now) / 3600
-        let lasting = max(0, left) / max(hoursLeft, 0.01), perHour = burn * lasting, blocked = used >= 1, runsOut = !blocked && burn >= 1
-        let runsOutAt = runsOut ? now.addingTimeInterval(left / max(perHour, 0.0001) * 3600) : nil
-        let leftAtReset = blocked || runsOut ? nil : max(0, left - perHour * hoursLeft)
+        let start = now - elapsed * 3600, hoursLeft = 5 - elapsed, left = 1 - used, lasting = left / hoursLeft, blocked = used >= 1
+        let runsOut = burn >= 1, leftAtReset = blocked || runsOut ? nil : left * (1 - burn)
         let points = (0...14).map { i in
             let f = Double(i) / 14
             return WidgetPoint(t: elapsed * f, u: used * pow(f, 1.4))
         }
         return WidgetSession(
-            used: used, resetsAt: reset, startedAt: start, level: blocked ? .blocked : used >= 0.9 ? .rose : used >= 0.75 ? .amber : .normal,
-            outlook: blocked ? .blocked : runsOut ? .runsOut : (leftAtReset ?? 0) >= SessionForecast.comfortableLeft ? .comfortable : .lasts,
-            runsOutAt: runsOutAt, leftAtReset: leftAtReset,
-            burn: WidgetBurn(perHour: perHour, averagePerHour: used / max(elapsed, 0.1), lastingPerHour: lasting),
-            chart: WidgetChart(start: start, hours: 5, nowT: elapsed, points: points, endT: runsOutAt.map { $0.timeIntervalSince(start) / 3600 } ?? 5,
-                               endRemaining: runsOut ? 0 : leftAtReset ?? max(0, left), runsOut: runsOut, evenFrom: nil))
+            used: used, resetsAt: start + 5 * 3600, startedAt: start, level: blocked ? .blocked : used >= 0.75 ? .amber : .normal,
+            outlook: blocked ? .blocked : runsOut ? .runsOut : left * (1 - burn) >= SessionForecast.comfortableLeft ? .comfortable : .lasts,
+            runsOutAt: runsOut ? now + hoursLeft / burn * 3600 : nil, leftAtReset: leftAtReset,
+            burn: WidgetBurn(perHour: burn * lasting, averagePerHour: used / elapsed, lastingPerHour: lasting),
+            chart: WidgetChart(start: start, hours: 5, nowT: elapsed, points: points, endT: min(5, elapsed + hoursLeft / burn),
+                               endRemaining: leftAtReset ?? 0, runsOut: runsOut, evenFrom: nil))
     }
 }

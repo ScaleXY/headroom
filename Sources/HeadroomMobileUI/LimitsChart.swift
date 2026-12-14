@@ -11,7 +11,7 @@ extension Palette {
     func limitsChart(_ glide: GlideModel, _ lane: LimitsLaneModel?, plotHeight: CGFloat) -> some View {
         let chart = WidgetFeedBuilder(now: Date()).chart(glide, limit: 400)
         return ZStack(alignment: .topLeading) {
-            GlideChartView(chart: chart, tone: tone(glide.state), lane: lane != nil, extras: glide)
+            self.glide(chart, tone(glide.state), lane: lane != nil, extras: glide)
             if let lane {
                 LaneView(lane: lane, nowT: chart.nowT, state: glide.state).frame(height: GlideChartView.laneBand)
                     .padding(.top, GlideChartView.height(plot: plotHeight, lane: false) - GlideChartView.labelBand)

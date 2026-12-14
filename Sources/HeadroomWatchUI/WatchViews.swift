@@ -89,7 +89,7 @@ public struct WatchAccountPage: View {
                 Column(4) {
                     Text("\(w.verdictTitle.isEmpty ? w.state.word : w.verdictTitle) · \(copy.renews(w.resetsAt))").set(.caption2, .secondary).wraps()
                     if !w.verdict.isEmpty { Text(w.verdict).font(.caption2).wraps() }
-                    if let chart = w.chart, !dimmed { GlideChartView(chart: chart, tone: p.tone(w.state), nowChip: false, labels: false).frame(height: 54) }
+                    if let chart = w.chart, !dimmed { p.glide(chart, p.tone(w.state), nowChip: false, labels: false).frame(height: 54) }
                     ForEach(others.filter { !$0.isSession }) { p.limit($0).padding(.top, 3) }
                 }
             }

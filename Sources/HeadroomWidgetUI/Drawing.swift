@@ -47,6 +47,7 @@ extension View {
     public func inset(_ x: CGFloat, _ y: CGFloat) -> some View { padding(.horizontal, x).padding(.vertical, y) }
     public func square(_ side: CGFloat) -> some View { frame(width: side, height: side) }
     public func fullWidth(_ alignment: Alignment = .leading) -> some View { frame(maxWidth: .infinity, alignment: alignment) }
+    public func fullHeight() -> some View { frame(maxHeight: .infinity) }
     /// Takes the height its lines need rather than cutting them.
     public func wraps() -> some View { fixedSize(horizontal: false, vertical: true) }
 }
@@ -89,11 +90,12 @@ extension CGRect {
 
 extension Path {
     /// Straight lines through `points` in turn.
-    public init(_ points: (CGFloat, CGFloat)..., closed: Bool = false) {
+    public init(_ points: [CGPoint], closed: Bool = false) {
         self.init()
-        addLines(points.map { CGPoint($0.0, $0.1) })
+        addLines(points)
         if closed { closeSubpath() }
     }
+    public init(_ points: (CGFloat, CGFloat)..., closed: Bool = false) { self.init(points.map { CGPoint($0.0, $0.1) }, closed: closed) }
 
     /// An × reaching `r` from its center each way.
     public static func cross(_ x: CGFloat, _ y: CGFloat, _ r: CGFloat) -> Path {

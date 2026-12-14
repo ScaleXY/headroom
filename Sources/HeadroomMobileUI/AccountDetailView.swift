@@ -64,7 +64,7 @@ struct AccountDetailView: View {
             HStack(spacing: 12) {
                 Each(readings) { _, r in
                     VStack(spacing: 6) {
-                        SpeedDial(ratio: r.burn.ratio, average: r.burn.averageRatio, value: ComplicationView.ratioText(r.burn.ratio), caption: r.label)
+                        p.speedDial(r.burn.ratio, average: r.burn.averageRatio, value: ComplicationView.ratioText(r.burn.ratio), caption: r.label)
                             .frame(height: 120)
                         Text(Copy(now: model.reader.now).burn(r).text).set(.caption.medium, p.muted).multilineTextAlignment(.center).lineLimit(2)
                     }

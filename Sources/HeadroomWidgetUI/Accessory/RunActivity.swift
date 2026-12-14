@@ -85,8 +85,9 @@ public struct RunActivityView: View {
 
     @Environment(\.calendar) private var calendar
     @Environment(\.locale) private var locale
+    @Environment(\.staticTimers) private var staticTimers
     private let p = Palette(.dark)
-    private var copy: Copy { Copy(now: now, (calendar, locale)) }
+    private var copy: Copy { Copy(now: now, calendar: calendar, locale: locale) }
     private var color: Color { p.run(state.hue) }
     /// The state's color where it asks for a look, plain otherwise.
     private func figureColor(_ plain: Color) -> Color { state.hue == .alert || state.hue == .warn ? color : plain }
@@ -103,7 +104,7 @@ public struct RunActivityView: View {
             HStack(spacing: 8) {
                 ring(4).square(36)
                 Column(0) {
-                    Text(state.figure).set(.number(17), .white)
+                    p.number(state.figure, 17, .white)
                     Text(state.stateText).line(11, p.run(state.hue == .neutral ? .quiet : state.hue))
                 }
             }
@@ -178,7 +179,7 @@ public struct RunActivityView: View {
         return Column(10) {
             HStack(spacing: 8) {
                 if let provider = state.provider { p.tile(provider, 22) } else { state.mark.drawn(color, 16) }
-                ActivityTitle(title: state.title, subtitle: state.subtitle)
+                p.heading(state.title, state.subtitle)
                 Spacer(minLength: 6)
                 VStack(alignment: .trailing, spacing: 0) {
                     Text(finish ?? state.figure).line(.number(24), figureColor(p.ink)).minimumScaleFactor(0.7)
@@ -187,7 +188,7 @@ public struct RunActivityView: View {
             }
             HStack(spacing: 10) {
                 progress(11)
-                if finish != nil { Text(state.figure).set(.number(15), p.ink).frame(width: 48, alignment: .trailing) }
+                if finish != nil { p.number(state.figure, 15).frame(width: 48, alignment: .trailing) }
             }
             HStack(spacing: 6) {
                 if state.question != nil {
@@ -200,25 +201,12 @@ public struct RunActivityView: View {
                 if let detail = state.detail { Text(detail).line(.number(11), p.muted) }
             }
             HStack(spacing: 0) {
-                RunUpdatedText(updatedAt: state.updatedAt, now: now)
+                // Ticking on its own between updates (fixed in rendered previews).
+                Text("Updated \(staticTimers ? Text(copy.ago(state.updatedAt)) : Text(.currentDate, format: .reference(to: state.updatedAt, allowedFields: [.minute, .hour, .day], maxFieldCount: 1)))")
                 Text(" · " + state.subtitle).lineLimit(1)
             }
             .font(.fixed(10, .medium)).foregroundStyle(p.muted2)
         }
         .padding(14)
-    }
-}
-
-/// "Updated 4 min ago", ticking on its own between updates (fixed in rendered previews).
-private struct RunUpdatedText: View {
-    var updatedAt: Date, now: Date
-    @Environment(\.staticTimers) private var staticTimers
-
-    var body: some View {
-        if staticTimers {
-            Text("Updated \(Copy(now: now).ago(updatedAt))")
-        } else {
-            Text("Updated \(Text(.currentDate, format: .reference(to: updatedAt, allowedFields: [.minute, .hour, .day], maxFieldCount: 1)))")
-        }
     }
 }
