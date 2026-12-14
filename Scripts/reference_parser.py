@@ -36,56 +36,44 @@ def decompress(path):
         return subprocess.run(["zstd", "-dc", path], capture_output=True, check=True).stdout
 
 
-def last_component(p):
-    if not p:
-        return None
-    p = p.rstrip("/")
-    return p.rsplit("/", 1)[-1] or None
-
-
-class Ledger:
+def add(ledger, key, ts, path, provider, model, tokens):
     """key -> (ts, path, provider, model, tokens). Same file: last wins; across files the later
     timestamp wins and the larger path breaks ties."""
+    old = ledger.get(key)
+    if not old or old[1] == path or (ts, path) >= old[:2]:
+        ledger[key] = (ts, path, provider, model or "unknown", tokens)
 
-    def __init__(self):
-        self.entries = {}
 
-    def add(self, key, ts, path, provider, model, tokens):
-        old = self.entries.get(key)
-        if old is not None and old[1] != path:
-            if ts < old[0] or (ts == old[0] and path < old[1]):
-                return
-        self.entries[key] = (ts, path, provider, model, tokens)
-
-    def retract(self, keys):
-        for k in keys:
-            self.entries.pop(k, None)
+def counts(usage, *names):
+    return [usage.get(name) or 0 for name in names]
 
 
 def claude_tokens(u):
-    inp = u.get("input_tokens") or 0
-    creation = u.get("cache_creation_input_tokens") or 0
-    read = u.get("cache_read_input_tokens") or 0
-    out = u.get("output_tokens") or 0
+    inp, creation, read, out = counts(u, "input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
     cc = u.get("cache_creation")
     w5, w1 = creation, 0
     if isinstance(cc, dict) and ("ephemeral_5m_input_tokens" in cc or "ephemeral_1h_input_tokens" in cc):
-        w1 = max(cc.get("ephemeral_1h_input_tokens") or 0, 0)
-        w5 = max(cc.get("ephemeral_5m_input_tokens") or 0, 0)
-        if w5 + w1 < creation:
-            w5 = creation - w1
-    return (max(inp, 0), max(w5, 0), w1, max(read, 0), max(out, 0))
+        w5, w1 = (max(n, 0) for n in counts(cc, "ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"))
+        w5 = max(w5, creation - w1)
+    return [max(n, 0) for n in (inp, w5, w1, read, out)]
+
+
+def codex_tokens(u):
+    inp, cached, write, out = counts(u, "input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens")
+    return [max(n, 0) for n in (inp - cached - write, write, 0, cached, out)]
+
+
+def whole_lines(data):
+    """Mirrors the tailer: a trailing partial line is not consumed."""
+    return data[:data.rfind(b"\n") + 1].split(b"\n")
 
 
 def scan_claude(path, ledger):
     with open(path, "rb") as f:
-        data = f.read()
-    # Mirror the tailer: a trailing partial line is not consumed.
-    end = data.rfind(b"\n") + 1
+        lines = whole_lines(f.read())
     offset = 0
-    for raw in data[:end].split(b"\n"):
-        line_start = offset
-        offset += len(raw) + 1
+    for raw in lines:
+        line_start, offset = offset, offset + len(raw) + 1
         if b'"usage":{' not in raw or b'"type":"assistant"' not in raw:
             continue
         try:
@@ -95,39 +83,25 @@ def scan_claude(path, ledger):
         if not isinstance(d, dict) or d.get("type") != "assistant":
             continue
         m = d.get("message") or {}
-        u = m.get("usage")
-        ts = parse_ts(d.get("timestamp"))
-        if not isinstance(u, dict) or ts is None:
-            continue
-        tokens = claude_tokens(u)
-        if sum(tokens) == 0:
+        u, ts = m.get("usage"), parse_ts(d.get("timestamp"))
+        if not isinstance(u, dict) or ts is None or not any(tokens := claude_tokens(u)):
             continue
         mid, rid = m.get("id"), d.get("requestId")
-        if mid is not None:
-            key = f"{mid}:{rid}" if rid is not None else mid
-        else:
-            key = f"@{path}:{line_start}"
-        ledger.add(key, ts, path, "claude", m.get("model") or "unknown", tokens)
+        key = f"@{path}:{line_start}" if mid is None else mid if rid is None else f"{mid}:{rid}"
+        add(ledger, key, ts, path, "claude", m.get("model"), tokens)
 
 
-def codex_tokens(u):
-    inp = u.get("input_tokens") or 0
-    cached = u.get("cached_input_tokens") or 0
-    write = u.get("cache_write_input_tokens") or 0
-    out = u.get("output_tokens") or 0
-    return (max(inp - cached - write, 0), max(write, 0), 0, max(cached, 0), max(out, 0))
-
-
-def scan_codex(path, logical, ledger, final):
-    data = decompress(path) if path.endswith(".zst") else open(path, "rb").read()
-    if not final:
-        data = data[: data.rfind(b"\n") + 1]
-    model = None
+def scan_codex(path, ledger):
+    if path.endswith(".zst"):
+        lines = decompress(path).split(b"\n")
+    else:
+        with open(path, "rb") as f:
+            lines = whole_lines(f.read())
+    logical = path.removesuffix(".zst")
+    model = last_total = None
     saw_record = False
     legacy_keys = []
-    last_total = None
-    legacy_count = 0
-    for raw in data.split(b"\n"):
+    for raw in lines:
         head = raw[:160]
         if not any(t in head for t in (b'"type":"token_usage_record"', b'"type":"event_msg"',
                                        b'"type":"session_meta"', b'"type":"turn_context"')):
@@ -136,44 +110,28 @@ def scan_codex(path, logical, ledger, final):
             d = json.loads(raw)
         except ValueError:
             continue
-        t = d.get("type")
-        p = d.get("payload") or {}
-        ts = parse_ts(d.get("timestamp"))
+        t, p, ts = d.get("type"), d.get("payload") or {}, parse_ts(d.get("timestamp"))
         if t == "turn_context":
-            if p.get("model"):
-                model = p["model"]
-        elif t == "token_usage_record" and ts is not None:
-            u = p.get("usage")
-            if not isinstance(u, dict):
-                continue
+            model = p.get("model") or model
+        elif ts is None:
+            continue
+        elif t == "token_usage_record" and isinstance(p.get("usage"), dict):
+            # A file with usage records is counted from those alone.
+            saw_record = True
+            for key in legacy_keys:
+                ledger.pop(key, None)
             rid = p.get("response_id")
-            key = f"R:{rid}" if rid is not None else f"R@{logical}:{ts}"
-            if not saw_record:
-                saw_record = True
-                ledger.retract(legacy_keys)
-                legacy_keys = []
-            ledger.add(key, ts, logical, "codex", model or "unknown", codex_tokens(u))
-        elif t == "event_msg" and p.get("type") == "token_count" and ts is not None and not saw_record:
-            info = p.get("info")
-            if not isinstance(info, dict):
-                continue
-            total = info.get("total_token_usage")
-            tkey = None
+            add(ledger, f"R@{logical}:{ts}" if rid is None else f"R:{rid}", ts, logical, "codex", model, codex_tokens(p["usage"]))
+        elif t == "event_msg" and p.get("type") == "token_count" and isinstance(p.get("info"), dict) and not saw_record:
+            total, last = p["info"].get("total_token_usage"), p["info"].get("last_token_usage")
             if isinstance(total, dict):
-                tkey = (total.get("input_tokens") or 0, total.get("cached_input_tokens") or 0,
-                        total.get("output_tokens") or 0, total.get("total_tokens") or 0)
-            last = info.get("last_token_usage")
-            if tkey is not None and tkey == last_total:
-                pass
-            elif isinstance(last, dict):
-                tokens = codex_tokens(last)
-                if sum(tokens) > 0:
-                    legacy_count += 1
-                    key = f"L:{logical}#{legacy_count}"
-                    legacy_keys.append(key)
-                    ledger.add(key, ts, logical, "codex", model or "unknown", tokens)
-            if tkey is not None:
-                last_total = tkey
+                total = counts(total, "input_tokens", "cached_input_tokens", "output_tokens", "total_tokens")
+                if total == last_total:
+                    continue
+                last_total = total
+            if isinstance(last, dict) and any(tokens := codex_tokens(last)):
+                legacy_keys.append(f"L:{logical}#{len(legacy_keys)}")
+                add(ledger, legacy_keys[-1], ts, logical, "codex", model, tokens)
 
 
 def main():
@@ -181,42 +139,29 @@ def main():
     ap.add_argument("--cutoff", type=float, required=True)
     ap.add_argument("--home", default=os.path.expanduser("~"))
     args = ap.parse_args()
-    ledger = Ledger()
 
-    claude = sorted(glob.glob(os.path.join(args.home, ".claude/projects/**/*.jsonl"), recursive=True))
-    for path in claude:
-        if os.path.getmtime(path) >= args.cutoff:
-            scan_claude(path, ledger)
+    def logs(*patterns):
+        paths = (path for pattern in patterns for path in glob.glob(os.path.join(args.home, pattern), recursive=True))
+        return sorted(path for path in paths if os.path.getmtime(path) >= args.cutoff)
 
-    codex = []
-    for root in (".codex/sessions", ".codex/archived_sessions"):
-        codex += glob.glob(os.path.join(args.home, root, "**/*.jsonl"), recursive=True)
-        codex += glob.glob(os.path.join(args.home, root, "**/*.jsonl.zst"), recursive=True)
-    plain = {p for p in codex if not p.endswith(".zst")}
-    for path in sorted(codex):
-        if path.endswith(".zst") and path[:-4] in plain:
-            continue
-        if os.path.getmtime(path) < args.cutoff:
-            continue
-        logical = path[:-4] if path.endswith(".zst") else path
-        scan_codex(path, logical, ledger, final=path.endswith(".zst"))
+    ledger = {}
+    for path in logs(".claude/projects/**/*.jsonl"):
+        scan_claude(path, ledger)
+    for path in logs(*(f".codex/{folder}/**/*.jsonl{end}" for folder in ("sessions", "archived_sessions") for end in ("", ".zst"))):
+        if not (path.endswith(".zst") and os.path.exists(path[:-4])):
+            scan_codex(path, ledger)
 
-    totals = collections.defaultdict(lambda: [0, 0, 0, 0, 0, 0])
-    for ts, _path, provider, model, tokens in ledger.entries.values():
-        if ts < args.cutoff:
-            continue
-        day = datetime.datetime.fromtimestamp(ts, datetime.timezone.utc).strftime("%Y-%m-%d")
-        row = totals[(provider, model, day)]
-        for i, v in enumerate(tokens):
-            row[i] += v
-        row[5] += 1
-    grand = collections.defaultdict(lambda: [0, 0, 0, 0, 0, 0])
-    for (provider, model, day), row in sorted(totals.items()):
-        print(provider, model, day, *row)
-        for i, v in enumerate(row):
-            grand[provider][i] += v
-    for provider, row in sorted(grand.items()):
-        print("TOTAL", provider, *row, file=sys.stderr)
+    totals = collections.defaultdict(lambda: [0] * 6)
+    for ts, _path, provider, model, tokens in ledger.values():
+        if ts >= args.cutoff:
+            day = datetime.datetime.fromtimestamp(ts, datetime.timezone.utc).strftime("%Y-%m-%d")
+            for key in ((provider, model, day), (provider,)):
+                totals[key] = [total + n for total, n in zip(totals[key], (*tokens, 1))]
+    for key, row in sorted(totals.items()):
+        if len(key) == 1:
+            print("TOTAL", *key, *row, file=sys.stderr)
+        else:
+            print(*key, *row)
 
 
 if __name__ == "__main__":
