@@ -159,7 +159,8 @@ import Testing
         let o = await h.scanned()
         let ev = s.events
         let spec = try #require(ev.attempt("delegate:tu1"))
-        #expect(spec.kind == .delegate && spec.title == "Retry queue" && spec.model == "gpt-6.1" && spec.provider == "codex" && spec.agentType == "implementation")
+        #expect(spec.kind == .delegate && spec.title == "Retry queue" && spec.model == "gpt-6.1" && spec.provider == "codex")
+        #expect(spec.agentType == "implementation")
         #expect(await o.boundChildren == ["c1-child"])
         #expect(!h.runs().contains("c1-child"))
         #expect(ev.tokens("delegate:tu1") == 1300)
@@ -216,7 +217,8 @@ import Testing
         let h = try ObserverHome(), s = h.session("s8")
         try h.declare("s8", "audit")
         try s.write([
-            s.assistant(1, "m1", [Fx.delegateCall("tu1", "Audit [hr:s8:audit]", task: "Audit the GLM side of things with care please, all of it", provider: "zcode_acp")]),
+            s.assistant(1, "m1", [Fx.delegateCall("tu1", "Audit [hr:s8:audit]", task: "Audit the GLM side of things with care please, all of it",
+                                                  provider: "zcode_acp")]),
             s.result(2, "tu1", [Fx.text(#"{"taskId":"node:dt:ghi","status":"running"}"#)]),
             s.user(10, "Delegated task node:dt:ghi asked a question and is still working. Read it with t3_pending_request action read"),
         ])
@@ -235,7 +237,8 @@ import Testing
         let h = try ObserverHome(), s = h.session("s9")
         try s.write([
             s.assistant(1, "m1", [Fx.toolUse("tw", "Workflow", ["script": "export const meta = {}"])]),
-            s.result(2, "tw", "launched", ["status": "async_launched", "runId": "wf_1", "workflowName": "verify", "taskId": "t1", "transcriptDir": "/somewhere"]),
+            s.result(2, "tw", "launched", ["status": "async_launched", "runId": "wf_1", "workflowName": "verify", "taskId": "t1",
+                                           "transcriptDir": "/somewhere"]),
         ])
         for (id, done) in [("w1", true), ("w2", false)] {
             let a = s.agent(id, folder: "subagents/workflows/wf_1")
@@ -324,7 +327,8 @@ import Testing
         let h = try ObserverHome(), s = h.session("s14"), a = s.agent("a1")
         try s.write([
             s.user(0, "my typed words SECRET-TYPED-2"),
-            s.assistant(1, "m1", [Fx.agentCall("tu1", "Survey", prompt: Self.secretPrompt), Fx.delegateCall("tu2", "Retry queue", task: Self.brief + " SECRET-TASK-3")]),
+            s.assistant(1, "m1", [Fx.agentCall("tu1", "Survey", prompt: Self.secretPrompt),
+                                  Fx.delegateCall("tu2", "Retry queue", task: Self.brief + " SECRET-TASK-3")]),
             s.result(2, "tu1", "output SECRET-OUTPUT-4", ["status": "async_launched", "agentId": "a1", "prompt": Self.secretPrompt]),
             s.result(3, "tu2", [Fx.text(#"{"taskId":"node:dt:p","status":"running","summary":"SECRET-OUTPUT-5"}"#)]),
         ])

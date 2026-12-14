@@ -169,7 +169,8 @@ import Testing
         func desktop(_ t: Double, _ id: String, _ input: [String: Any], tool: String = "update_plan") -> String {
             s.assistant(t, "m" + id, [Fx.toolUse("tu" + id, "mcp__ccd_turn__" + tool, input)], extra: ["entrypoint": "claude-desktop"])
         }
-        let items = [["content": "Look around", "status": "in_progress"], ["content": "Change it", "status": "pending"], ["content": "Check it", "status": "pending"]]
+        let items = [["content": "Look around", "status": "in_progress"], ["content": "Change it", "status": "pending"],
+                     ["content": "Check it", "status": "pending"]]
         try s.write([desktop(1, "1", ["items": items, "scope": "first_task"]), desktop(2, "2", ["advance": true])])
         let o = await h.scanned()
         var ev = s.events
