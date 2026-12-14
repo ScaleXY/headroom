@@ -285,13 +285,6 @@ public struct ActivityBar: Equatable {
     public var end: Date
     public var tokens: TokenCounts
     public var micros: Int64
-
-    public init(start: Date, end: Date, tokens: TokenCounts, micros: Int64) {
-        self.start = start
-        self.end = end
-        self.tokens = tokens
-        self.micros = micros
-    }
 }
 
 public struct BreakdownRow: Equatable {
@@ -311,25 +304,12 @@ public struct ActivityCardModel: Equatable {
     public var totals: TokenCounts
     public var micros: Int64
     public var breakdown: [BreakdownKind: [BreakdownRow]]
-    public var footnote: String?
+    public var footnote: String? = nil
 
     public static func == (a: ActivityCardModel, b: ActivityCardModel) -> Bool {
         a.provider == b.provider && a.bars == b.bars && a.selection == b.selection && a.spanLabel == b.spanLabel
             && a.totals == b.totals && a.micros == b.micros && a.breakdown == b.breakdown
             && a.axisLabels.map(\.index) == b.axisLabels.map(\.index) && a.axisLabels.map(\.text) == b.axisLabels.map(\.text)
-    }
-
-    public init(provider: Provider, bars: [ActivityBar], selection: Range<Int>, axisLabels: [(index: Int, text: String)], spanLabel: String, spanLong: String, totals: TokenCounts, micros: Int64, breakdown: [BreakdownKind: [BreakdownRow]], footnote: String? = nil) {
-        self.provider = provider
-        self.bars = bars
-        self.selection = selection
-        self.axisLabels = axisLabels
-        self.spanLabel = spanLabel
-        self.spanLong = spanLong
-        self.totals = totals
-        self.micros = micros
-        self.breakdown = breakdown
-        self.footnote = footnote
     }
 }
 

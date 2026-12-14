@@ -103,25 +103,10 @@ public struct PriceTable: Codable, Sendable, Hashable {
     /// Bare names (`opus`, `sonnet`) mapped to a full model ID.
     public var aliases: [String: String]
 
-    public init(asOf: String, models: [String: ModelRates], aliases: [String: String] = [:]) {
-        self.asOf = asOf
-        self.models = models
-        self.aliases = aliases
-    }
-
     enum CodingKeys: String, CodingKey {
         case asOf = "as_of"
         case models
         case aliases
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        asOf = try c.optional(.asOf) ?? ""
-        let raw: [String: ModelRates] = try c.optional(.models) ?? [:]
-        models = Dictionary(raw.map { (ModelID.canonicalKey($0.key), $0.value) }, uniquingKeysWith: { _, b in b })
-        let rawAliases: [String: String] = try c.optional(.aliases) ?? [:]
-        aliases = Dictionary(rawAliases.map { ($0.key.lowercased(), ModelID.canonicalKey($0.value)) }, uniquingKeysWith: { _, b in b })
     }
 
     /// The rate card shipped inside the app.
@@ -184,5 +169,16 @@ public struct PriceTable: Codable, Sendable, Hashable {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Headroom/pricing.override.json")
         #endif
+    }
+}
+
+extension PriceTable {
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        asOf = try c.optional(.asOf) ?? ""
+        let raw: [String: ModelRates] = try c.optional(.models) ?? [:]
+        models = Dictionary(raw.map { (ModelID.canonicalKey($0.key), $0.value) }, uniquingKeysWith: { _, b in b })
+        let rawAliases: [String: String] = try c.optional(.aliases) ?? [:]
+        aliases = Dictionary(rawAliases.map { ($0.key.lowercased(), ModelID.canonicalKey($0.value)) }, uniquingKeysWith: { _, b in b })
     }
 }

@@ -40,20 +40,12 @@ public struct ProviderSnapshot: Codable, Sendable, Hashable {
     /// The limit that stops you first, when it's a model's own (`label`) rather than the week above.
     public var lead: WeeklySnapshot? = nil
     public var session: SessionSnapshot?
-    public var caps: [CapSnapshot]
+    public var caps: [CapSnapshot] = []
     public var credits: CreditsSnapshot?
     public var blocked: BlockedSnapshot?
     public var activity24h: ActivitySnapshot?
     public var weekCostUSD: Double?
     public var planMultiple: Double?
-
-    public init(id: Provider, plan: String? = nil, readingAt: Date? = nil, source: String? = nil, fault: FaultSnapshot? = nil,
-                weekly: WeeklySnapshot? = nil, session: SessionSnapshot? = nil, caps: [CapSnapshot] = [], credits: CreditsSnapshot? = nil,
-                blocked: BlockedSnapshot? = nil, activity24h: ActivitySnapshot? = nil, weekCostUSD: Double? = nil, planMultiple: Double? = nil) {
-        self.id = id; self.plan = plan; self.readingAt = readingAt; self.source = source; self.fault = fault
-        self.weekly = weekly; self.session = session; self.caps = caps; self.credits = credits; self.blocked = blocked
-        self.activity24h = activity24h; self.weekCostUSD = weekCostUSD; self.planMultiple = planMultiple
-    }
 
     enum CodingKeys: String, CodingKey {
         case id, plan, source, fault, weekly, lead, session, caps, credits, blocked
@@ -62,6 +54,11 @@ public struct ProviderSnapshot: Codable, Sendable, Hashable {
         case weekCostUSD = "week_cost_usd"
         case planMultiple = "plan_multiple"
     }
+}
+
+extension ProviderSnapshot {
+    /// What the builder starts from; in an extension, so the kit keeps the memberwise one.
+    public init(id: Provider) { self.init(id: id, plan: nil) }
 }
 
 public struct FaultSnapshot: Codable, Sendable, Hashable {

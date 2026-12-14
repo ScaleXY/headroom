@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 @testable import HeadroomCLI
-import HeadroomKit
+@testable import HeadroomKit
 
 @Suite(.serialized) struct CLITests {
     let now = Date(timeIntervalSince1970: 1_792_500_000)

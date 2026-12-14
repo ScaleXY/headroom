@@ -20,24 +20,19 @@ public struct PaceInput {
     /// Live agent runs spending this provider and their shares of its current spend (live app only).
     public var runSpend: [RunSpend] = []
 
-    public init(provider: Provider, reading: LimitReading? = nil, samples: [String: [UsageSample]] = [:], pastSessions: [SessionRecord] = [], fault: Fault? = nil, smoothedState: PacingState? = nil, weekCostMicros: Int64? = nil, planMonthlyOverride: Double? = nil, earlyResetAt: Date? = nil) {
-        self.provider = provider
-        self.reading = reading
-        self.samples = samples
-        self.pastSessions = pastSessions
-        self.fault = fault
-        self.smoothedState = smoothedState
-        self.weekCostMicros = weekCostMicros
-        self.planMonthlyOverride = planMonthlyOverride
-        self.earlyResetAt = earlyResetAt
-    }
-
     /// The reading's limits in their places. Nil without a reading, or without a long window to lead.
     public func stack(now: Date, policy: PacingPolicy = .standard) -> LimitStack? {
         guard let reading else { return nil }
         var states = smoothedStates
         if let id = reading.headline?.id, let smoothedState, states[id] == nil { states[id] = smoothedState }
         return LimitStack(reading: reading, samples: samples, states: states, now: now, policy: policy)
+    }
+}
+
+extension PaceInput {
+    /// The rest is filled in by whoever has it; inside the kit, fixtures use the memberwise initialiser.
+    public init(provider: Provider, reading: LimitReading? = nil) {
+        self.init(provider: provider, reading: reading, samples: [:])
     }
 }
 

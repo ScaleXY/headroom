@@ -18,11 +18,6 @@ public enum ProviderHeadline: Codable, Sendable, Hashable {
     case blocked(reason: BlockReason, until: Date?)
     case session(level: SessionLevel, resetsAt: Date?)
     case weekly(PacingState)
-
-    public var isBlocked: Bool {
-        if case .blocked = self { return true }
-        return false
-    }
 }
 
 /// Everything the binding-constraint resolver needs for one provider.
