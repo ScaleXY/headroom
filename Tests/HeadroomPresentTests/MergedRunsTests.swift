@@ -125,17 +125,14 @@ private func remote(_ id: String, title: String? = nil, _ state: TaskRunState = 
         #expect(page.live.first?.needsInput == true)
     }
 
-    @Test func expandingASyncedCardListsEveryRowItSynced() {
-        let rows = (0..<RunsPresenter.rowCap + 5).map { RunDigest.Row(title: "Task \($0)", state: .running) }
+    @Test func aSyncedCardIsThePhonesOpenedOrNot() {
+        let rows = (0..<RunView.rowCap + 5).map { RunDigest.Row(title: "Task \($0)", state: .running) }
         let d = remote("big", title: "Big plan", rows: rows)
         let closed = presenter.page([local("mine")], remote: [d]).live.first { $0.id == d.id }
         let open = presenter.page([local("mine")], remote: [d], expanded: [d.id]).live.first { $0.id == d.id }
-        #expect(closed?.expandable == true && closed?.expanded == false)
-        #expect(open?.expanded == true)
-        #expect(open?.rows.filter { $0.kind == .task }.count == rows.count)
-        // The phone's card, with the Mac it came from noted for the list.
-        var synced = presenter.card(d, expanded: true)
-        synced.mac = d.mac
-        #expect(open == synced)
+        #expect(closed?.page?.openCount == rows.count && closed?.page?.moreOpen == 5)
+        // It lists only the open tasks its Mac synced, so there is nothing to open it to.
+        #expect(open == closed && open?.page?.showDone == false)
+        #expect(open == presenter.card(d))
     }
 }

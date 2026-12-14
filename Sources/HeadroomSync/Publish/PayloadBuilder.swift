@@ -22,8 +22,7 @@ public enum PayloadBuilder {
     /// Slots grouped into one payload per account and UTC day.
     public static func activityDays(_ slots: [(provider: Provider, accountKey: String, slot: ActivitySlot)]) -> [ActivityDayKey: ActivityDayPayload] {
         var days: [ActivityDayKey: [ActivitySlot]] = [:]
-        for s in slots where s.slot.tokens.total > 0 || s.slot.micros > 0 {
-            guard s.provider != .gemini else { continue }
+        for s in slots where s.provider != .gemini && (s.slot.tokens.total > 0 || s.slot.micros > 0) {
             days[ActivityDayKey(provider: s.provider, accountKey: s.accountKey, day: s.slot.day), default: []].append(s.slot)
         }
         return days.mapValues { list in

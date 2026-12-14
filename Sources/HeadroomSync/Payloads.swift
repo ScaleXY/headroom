@@ -13,9 +13,9 @@ public enum PayloadVersion {
 /// A glide series, kept exact so the phone draws what the Mac draws.
 public struct SeriesPayload: Codable, Sendable, Hashable {
     /// Seconds since 1970.
-    public var t: [Double]
+    @Lenient public var t: [Double]
     /// Used share, 0…1.
-    public var u: [Double]
+    @Lenient public var u: [Double]
 
     public init(_ samples: [UsageSample]) {
         t = samples.map(\.time.timeIntervalSince1970)
@@ -26,14 +26,6 @@ public struct SeriesPayload: Codable, Sendable, Hashable {
         zip(t, u).map { UsageSample(time: Date(timeIntervalSince1970: $0), used: $1) }
     }
 
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        let t = c.lenient(.t, [Double]())
-        let u = c.lenient(.u, [Double]())
-        let n = min(t.count, u.count)
-        self.t = Array(t.prefix(n))
-        self.u = Array(u.prefix(n))
-    }
 }
 
 /// One window's history on one Mac: the week, a model cap, or the 5-hour session in progress.
@@ -126,64 +118,34 @@ public struct DevicePayload: Codable, Sendable, Hashable {
 
 /// One account as one Mac sees it now: the latest reading and the current windows' history.
 public struct AccountLivePayload: Codable, Sendable, Hashable {
-    public var v = PayloadVersion.current
-    public var reading: LimitReading?
+    @Lenient public var v = PayloadVersion.current
+    @Omitted public var reading: LimitReading?
     /// Why the last read failed, when it did.
-    public var fault: Fault?
-    public var faultAt: Date?
+    @Omitted public var fault: Fault?
+    @Omitted public var faultAt: Date?
     /// The state the Mac's tracker shows (smoothed against flicker).
-    public var shownState: PacingState?
+    @Omitted public var shownState: PacingState?
     /// Every long window's smoothed state, by window id (absent from older Macs).
-    public var shownStates: [String: PacingState]?
-    public var headlineID: String?
-    public var earlyResetAt: Date?
-    public var sessionHitsThisWindow: Int
-    public var planThisWindow: String?
+    @Omitted public var shownStates: [String: PacingState]?
+    @Omitted public var headlineID: String?
+    @Omitted public var earlyResetAt: Date?
+    @Lenient public var sessionHitsThisWindow: Int
+    @Omitted public var planThisWindow: String?
     /// Long windows (the week and any model caps).
-    public var windows: [WindowPayload]
+    @Lenient public var windows: [WindowPayload]
     /// The 5-hour session in progress.
-    public var session: WindowPayload?
+    @Omitted public var session: WindowPayload?
     /// Signed in on this Mac now.
-    public var isCurrent: Bool
+    @Lenient public var isCurrent: Bool
     /// The account's email, when the provider exposes it.
-    public var email: String?
-}
-
-// Decoding sits in an extension so the memberwise initializer stays.
-extension AccountLivePayload {
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        v = c.lenient(.v, PayloadVersion.current)
-        reading = c.lenient(.reading, nil)
-        fault = c.lenient(.fault, nil)
-        faultAt = c.lenient(.faultAt, nil)
-        shownState = c.lenient(.shownState, nil)
-        shownStates = c.lenient(.shownStates, nil)
-        headlineID = c.lenient(.headlineID, nil)
-        earlyResetAt = c.lenient(.earlyResetAt, nil)
-        sessionHitsThisWindow = c.lenient(.sessionHitsThisWindow, 0)
-        planThisWindow = c.lenient(.planThisWindow, nil)
-        windows = c.lenientArray(.windows)
-        session = c.lenient(.session, nil)
-        isCurrent = c.lenient(.isCurrent, false)
-        email = c.lenient(.email, nil)
-    }
+    @Omitted public var email: String?
 }
 
 /// One account's finished weeks and 5-hour sessions as one Mac recorded them.
 public struct AccountArchivePayload: Codable, Sendable, Hashable {
-    public var v = PayloadVersion.current
-    public var weeks: [WeekRecord]
-    public var sessions: [SessionRecord]
-}
-
-extension AccountArchivePayload {
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        v = c.lenient(.v, PayloadVersion.current)
-        weeks = c.lenientArray(.weeks)
-        sessions = c.lenientArray(.sessions)
-    }
+    @Lenient public var v = PayloadVersion.current
+    @Lenient public var weeks: [WeekRecord]
+    @Lenient public var sessions: [SessionRecord]
 }
 
 /// Usage in one quarter-hour for one model, read from one Mac's logs. Never carries a project.
@@ -223,41 +185,10 @@ public struct ActivitySlot: Codable, Sendable, Hashable {
 
 /// One UTC day of one account's activity on one Mac.
 public struct ActivityDayPayload: Codable, Sendable, Hashable {
-    public var v = PayloadVersion.current
+    @Lenient public var v = PayloadVersion.current
     /// `floor(epochSeconds / 86400)`.
-    public var day: Int
-    public var slots: [ActivitySlot]
+    @Lenient public var day: Int
+    @Lenient public var slots: [ActivitySlot]
 
     public init(day: Int, slots: [ActivitySlot]) { self.day = day; self.slots = slots }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        v = c.lenient(.v, PayloadVersion.current)
-        day = c.lenient(.day, 0)
-        slots = c.lenientArray(.slots)
-    }
-}
-
-// MARK: - Lenient decoding
-
-extension KeyedDecodingContainer {
-    /// The value at `key`, or `fallback` when it's missing or doesn't parse.
-    func lenient<T: Decodable>(_ key: Key, _ fallback: T) -> T {
-        ((try? decodeIfPresent(T.self, forKey: key)) ?? nil) ?? fallback
-    }
-
-    /// The elements at `key` that parse, skipping any that don't.
-    func lenientArray<T: Decodable>(_ key: Key) -> [T] {
-        guard var items = try? nestedUnkeyedContainer(forKey: key) else { return [] }
-        var out: [T] = []
-        while !items.isAtEnd {
-            if let item = try? items.decode(T.self) { out.append(item) } else { _ = try? items.decode(Skip.self) }
-        }
-        return out
-    }
-}
-
-/// Consumes one element of any shape.
-private struct Skip: Decodable {
-    init(from decoder: Decoder) throws {}
 }

@@ -4,7 +4,6 @@ import Foundation
 /// has is taken. The phone asks it first, so it doesn't build and send what would be dropped.
 public enum FeedFreshness {
     public static func isNewer(_ generatedAt: Date, than last: Date?) -> Bool {
-        guard let last else { return true }
-        return generatedAt > last
+        last.map { generatedAt > $0 } ?? true
     }
 }
