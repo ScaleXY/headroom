@@ -25,6 +25,8 @@ let package = Package(
     dependencies: [
         // In-app updates for the menu bar app (never linked by the CLI).
         .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.1"),
+        // The reference Zstandard decoder, for the rollouts Codex compresses (never linked by the CLI).
+        .package(url: "https://github.com/facebook/zstd", exact: "1.5.7"),
     ],
     targets: [
         // Pure value types: models, pacing, pricing, snapshot schema, formatters, and (Present/) the
@@ -32,7 +34,7 @@ let package = Package(
         // Foundation only. The CLI links this and nothing that touches credentials or the network.
         .target(name: "HeadroomKit", resources: [.copy("Resources/pricing.json")], swiftSettings: strict + extensionSafe),
         // Log ingestion, provider clients, credentials, store. Never linked by the CLI.
-        .target(name: "HeadroomCore", dependencies: ["HeadroomKit"], swiftSettings: strict),
+        .target(name: "HeadroomCore", dependencies: ["HeadroomKit", .product(name: "libzstd", package: "zstd")], swiftSettings: strict),
         .target(name: "HeadroomCLI", dependencies: ["HeadroomKit"], swiftSettings: strict),
         // iCloud sync: the SwiftData schema, payloads, and the reader that merges every Mac into one view per account.
         .target(name: "HeadroomSync", dependencies: ["HeadroomKit"], swiftSettings: strict + extensionSafe),

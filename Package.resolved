@@ -1,5 +1,5 @@
 {
-  "originHash" : "ea9ac401eaa3becf9e5b370d6773efa8917bfe4c0a147ecae29fd26c8c258ffd",
+  "originHash" : "650f6db9aa4378983311b4a234526210c5a475f67bf97db76d4a5f7c0d1a912a",
   "pins" : [
     {
       "identity" : "sparkle",
@@ -8,6 +8,15 @@
       "state" : {
         "revision" : "ab7d71291238df6e0492143b120c9b696a35f603",
         "version" : "2.10.1"
+      }
+    },
+    {
+      "identity" : "zstd",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/facebook/zstd",
+      "state" : {
+        "revision" : "f8745da6ff1ad1e7bab384bd1f9d742439278e99",
+        "version" : "1.5.7"
       }
     }
   ],

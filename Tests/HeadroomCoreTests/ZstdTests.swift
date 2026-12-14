@@ -96,12 +96,4 @@ struct ZstdTests {
         // Checksums catch whatever the structural checks let through.
         #expect(threw == 300)
     }
-
-    @Test func xxh64KnownValues() {
-        // Reference values from the xxHash specification test vectors.
-        let empty = [UInt8]()
-        #expect(empty.withUnsafeBufferPointer { XXH64.hash($0.baseAddress ?? UnsafePointer(bitPattern: 1)!, 0) } == 0xEF46_DB37_51D8_E999)
-        let abc = Array("abc".utf8)
-        #expect(abc.withUnsafeBufferPointer { XXH64.hash($0.baseAddress!, 3) } == 0x44BC_2CF5_AD77_0999)
-    }
 }
