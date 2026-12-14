@@ -3,12 +3,8 @@ import HeadroomKit
 
 /// sRGB color from a hex literal, e.g. `rgb(0xD97757)`.
 func rgb(_ hex: UInt32, _ alpha: CGFloat = 1) -> NSColor {
-    NSColor(
-        srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
-        green: CGFloat((hex >> 8) & 0xFF) / 255,
-        blue: CGFloat(hex & 0xFF) / 255,
-        alpha: alpha
-    )
+    func part(_ shift: UInt32) -> CGFloat { CGFloat((hex >> shift) & 0xFF) / 255 }
+    return NSColor(srgbRed: part(16), green: part(8), blue: part(0), alpha: alpha)
 }
 
 func white(_ alpha: CGFloat) -> NSColor { NSColor(srgbRed: 1, green: 1, blue: 1, alpha: alpha) }
@@ -74,8 +70,14 @@ struct Theme: Sendable {
     var tileFill: NSColor { tint(0.045, 0.035) }
 
     var ok: NSColor { rgb(0x30D158) }
-    var stale: NSColor { rgb(0xFFB020) }
-    var error: NSColor { rose }
+
+    func freshness(_ status: Freshness.Status) -> NSColor {
+        switch status {
+        case .fresh: ok
+        case .stale: rgb(0xFFB020)
+        case .error: rose
+        }
+    }
 
     var amber: NSColor { hex(0xFFC248, 0xB87200) }
     var rose: NSColor { hex(0xFF6982, 0xD21F45) }
@@ -139,7 +141,6 @@ struct PacingColors: Sendable {
 /// In the UI a provider is drawn in its **tone** (`Theme.providerTone`): clay or jade recut onto
 /// Headroom's palette. These stay for pure identity, such as the share card's brand art.
 struct Brand: Sendable {
-    let provider: Provider
     let base: NSColor
     let light: NSColor
     let deep: NSColor
@@ -148,11 +149,9 @@ struct Brand: Sendable {
 
     static func of(_ provider: Provider) -> Brand {
         switch provider {
-        case .claude: Brand(provider: provider, base: rgb(0xD97757), light: rgb(0xF0A084), deep: rgb(0x9E4A2F), newInput: rgb(0xE58A6B))
-        case .codex: Brand(provider: provider, base: rgb(0x10A37F), light: rgb(0x3FD0A3), deep: rgb(0x07664F), newInput: rgb(0x2FB78F))
-        case .gemini: Brand(provider: provider, base: rgb(0x927DDD), light: rgb(0xBBAFF6), deep: rgb(0x55438E), newInput: rgb(0xA18EE8))
+        case .claude: Brand(base: rgb(0xD97757), light: rgb(0xF0A084), deep: rgb(0x9E4A2F), newInput: rgb(0xE58A6B))
+        case .codex: Brand(base: rgb(0x10A37F), light: rgb(0x3FD0A3), deep: rgb(0x07664F), newInput: rgb(0x2FB78F))
+        case .gemini: Brand(base: rgb(0x927DDD), light: rgb(0xBBAFF6), deep: rgb(0x55438E), newInput: rgb(0xA18EE8))
         }
     }
-
-    func tone(_ theme: Theme, _ strength: CGFloat = 1) -> NSColor { theme.providerTone(provider, strength) }
 }

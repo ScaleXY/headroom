@@ -137,8 +137,7 @@ extension Canvas {
         for (r, symbol) in buttons {
             ctx.box(r, 8, t.chipFill, stroke: t.chipBorder)
             let s: CGFloat = symbol == "ellipsis" ? 4.5 : 13.5
-            CanvasControlView.drawSymbol(symbol, in: CGRect(x: r.midX - 7.5, y: r.midY - s / 2, width: 15, height: s), color: t.ink.fade(0.72),
-                                         weight: .semibold, ctx: ctx)
+            self.symbol(symbol, t.ink.fade(0.72), in: CGRect(x: r.midX - 7.5, y: r.midY - s / 2, width: 15, height: s))
         }
     }
 

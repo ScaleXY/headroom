@@ -154,13 +154,12 @@ final class StatusItemController: NSObject {
     // MARK: Keep awake
 
     private func keepAwakeItem() -> NSMenuItem {
-        let now = Date(), on = caffeinate.isOn
+        let now = Date(), on = caffeinate.isOn, duration = model.settings.awakeDuration
         let modes = on ? caffeinate.modes : model.settings.awakeModes
         let reset = model.nextSessionReset(now: now)
         var items: [NSMenuItem?] = [
-            MenuAction(on ? "Turn Off" : "Turn On · \(effective(model.settings.awakeDuration).title)") {
-                if self.caffeinate.isOn { self.caffeinate.stop() } else { self.startAwake(self.model.settings.awakeDuration,
-                    modes: self.model.settings.awakeModes) }
+            MenuAction(on ? "Turn Off" : "Turn On · \(effective(duration).title)") {
+                if self.caffeinate.isOn { self.caffeinate.stop() } else { self.startAwake(self.model.settings.awakeDuration) }
             },
             on ? MenuAction(caffeinate.until.map { "On until " + TimeFormat.shortDayTime($0, now: now, calendar: .current, locale: .current) }
                 ?? "On until you turn it off", enabled: false) : nil,
@@ -173,22 +172,18 @@ final class StatusItemController: NSObject {
             }
         }
         items += [.separator(), .sectionHeader(title: "For")]
-        items += AwakeDuration.allCases.map { duration in
-            // "Until the session resets" is only offered while one is running.
-            guard duration != .sessionReset || reset != nil else { return nil }
-            let until = duration == .sessionReset ? reset.map { " (\(TimeFormat.clock($0, calendar: .current, locale: .current)))" } : nil
-            return MenuAction(duration.title + (until ?? ""), state: on && duration == model.settings.awakeDuration ? .on : .off) {
-                self.startAwake(duration, modes: self.model.settings.awakeModes)
-            }
+        // "Until the session resets" is only offered while one is running.
+        items += AwakeDuration.allCases.filter { $0 != .sessionReset || reset != nil }.map { choice in
+            let until = choice == .sessionReset ? reset.map { " (\(TimeFormat.clock($0, calendar: .current, locale: .current)))" } : nil
+            return MenuAction(choice.title + (until ?? ""), state: on && choice == duration ? .on : .off) { self.startAwake(choice) }
         }
         return MenuAction("Keep Awake", state: on ? .on : .off, sub: NSMenu(items, autoenables: false))
     }
 
-    private func startAwake(_ duration: AwakeDuration, modes: Set<AwakeMode>) {
+    private func startAwake(_ duration: AwakeDuration) {
         let duration = effective(duration)
         model.settings.awakeDuration = duration
-        model.settings.awakeModes = modes
-        caffeinate.start(modes: modes, until: duration.end(from: Date(), sessionReset: model.nextSessionReset()))
+        caffeinate.start(modes: model.settings.awakeModes, until: duration.end(from: Date(), sessionReset: model.nextSessionReset()))
     }
 
     /// With no 5-hour session running there's nothing to wait for, so say it runs until turned off.
@@ -219,16 +214,16 @@ final class StatusItemController: NSObject {
         case .failed(let reason): MenuAction(reason, enabled: false)
         case .off, .on: nil
         }
-        /// Picking any of the curve's settings restarts the fans on it, without asking for approval again.
-        func picked<T>(_ key: ReferenceWritableKeyPath<AppSettings, T>, _ value: T) {
-            model.settings[keyPath: key] = value
-            if fans.isOn { fans.start(interactive: false) }
-        }
-        func temperature(_ title: String, _ key: ReferenceWritableKeyPath<AppSettings, Int>, choices: [Int], allowed: @escaping (Int) -> Bool,
-            help: String) -> NSMenuItem {
+        /// A menu of one of the curve's settings. Picking restarts the fans on it, without asking for approval again.
+        func curve<T: Equatable>(_ name: String, _ key: ReferenceWritableKeyPath<AppSettings, T>, _ choices: [T], title: (T) -> String, help: String,
+                                 tip: (T) -> String? = { _ in nil }, allowed: @escaping (T) -> Bool = { _ in true }) -> NSMenuItem {
             let value = settings[keyPath: key]
-            return MenuAction("\(title): \(value) °C", tip: help, sub: NSMenu(choices.map { choice in
-                MenuAction("\(choice) °C", state: choice == value ? .on : .off, enabled: allowed(choice)) { if allowed(choice) { picked(key, choice) } }
+            return MenuAction("\(name): \(title(value))", tip: help, sub: NSMenu(choices.map { choice in
+                MenuAction(title(choice), state: choice == value ? .on : .off, enabled: allowed(choice), tip: tip(choice)) {
+                    guard allowed(choice) else { return }
+                    settings[keyPath: key] = choice
+                    if self.fans.isOn { self.fans.start(interactive: false) }
+                }
             }, autoenables: false))
         }
         return MenuAction("Fan Control", state: fans.state == .on ? .on : fans.isOn ? .mixed : .off, sub: NSMenu([
@@ -238,13 +233,11 @@ final class StatusItemController: NSObject {
             status,
             readout.isEmpty ? nil : MenuAction(readout.joined(separator: " · "), enabled: false),
             .separator(),
-            MenuAction("Sensor: \(settings.fanSensor.title)", tip: "The temperature the fan curve follows.", sub: NSMenu(FanSensor.allCases.map { sensor in
-                MenuAction(sensor.title, state: sensor == settings.fanSensor ? .on : .off, tip: sensor.help) { picked(\.fanSensor, sensor) }
-            }, autoenables: false)),
-            temperature("Min Temperature", \.fanMinTemp, choices: AppSettings.fanMinTempChoices, allowed: { $0 < self.model.settings.fanMaxTemp },
-                        help: "Fans run at their lowest speed here and speed up as it gets hotter. Below it, macOS runs them."),
-            temperature("Max Temperature", \.fanMaxTemp, choices: AppSettings.fanMaxTempChoices, allowed: { $0 > self.model.settings.fanMinTemp },
-                        help: "Fans run at full speed from here."),
+            curve("Sensor", \.fanSensor, FanSensor.allCases, title: \.title, help: "The temperature the fan curve follows.", tip: \.help),
+            curve("Min Temperature", \.fanMinTemp, AppSettings.fanMinTempChoices, title: { "\($0) °C" },
+                  help: "Fans run at their lowest speed here and speed up as it gets hotter. Below it, macOS runs them.", allowed: { $0 < settings.fanMaxTemp }),
+            curve("Max Temperature", \.fanMaxTemp, AppSettings.fanMaxTempChoices, title: { "\($0) °C" }, help: "Fans run at full speed from here.",
+                  allowed: { $0 > settings.fanMinTemp }),
         ], autoenables: false))
     }
 }

@@ -176,10 +176,9 @@ struct PopoverPage {
 
         func draw(_ ctx: CGContext) {
             PopoverChrome.drawWindow(CGRect(origin: .zero, size: size), theme: theme, ctx: ctx)
-            PopoverChrome.drawHeader(x: pad, y: pad, width: inner, tabs: tabs, selected: selected, theme: theme, ctx: ctx, out: nil)
+            Canvas(ctx, theme, x: pad, y: pad, w: inner).chromeHeader(tabs: tabs, selected: selected)
             let top = pad + PopoverChrome.headerHeight
-            PopoverChrome.drawFooter(FooterModel(text: "All systems normal", status: .fresh), x: pad, y: top + content(top, ctx), width: inner,
-                                     theme: theme, ctx: ctx, out: nil)
+            Canvas(ctx, theme, x: pad, y: top + content(top, ctx), w: inner).chromeFooter(FooterModel(text: "All systems normal", status: .fresh))
         }
 
         var image: NSBitmapImageRep? { renderImage(size: size, draw) }
@@ -212,7 +211,7 @@ struct PopoverPage {
             return card
         }
         return Popover(theme: t) { y, ctx in
-            stack(cards, y) { PaceCardRenderer.draw($0, origin: $1, width: inner, theme: t, ctx: ctx) }
+            stack(cards, y) { Canvas(ctx, t, x: $1.x, y: $1.y, w: inner).paceCard($0) }
         }
     }
 
@@ -228,7 +227,7 @@ struct PopoverPage {
         let r = CGRect(x: 12, y: 12, width: 360, height: 13 + 28 + 12 + height + 14), x = r.minX + 14, w = r.width - 28
         return sheet(CGSize(width: r.width + 24, height: r.height + 24)) { ctx in
             CardChrome.draw(r, provider: .claude, theme: t, ctx: ctx)
-            PaceCardRenderer.drawHeader(card, x: x, y: r.minY + 13, w: w, theme: t, ctx: ctx, out: nil)
+            Canvas(ctx, t, x: x, y: r.minY + 13, w: w).paceHeader(card)
             PaceCardRenderer.drawSessionModule(module, rect: CGRect(x: x, y: r.minY + 13 + 28 + 12, width: w, height: height), theme: t, ctx: ctx)
         }
     }
@@ -248,7 +247,7 @@ struct PopoverPage {
             // A run's page keeps its way back in a row above it, as the popover does.
             if let ctx {
                 let position = page.live.firstIndex { $0.id == card.id }.map { "\($0 + 1) of \(page.live.count) live" } ?? "settled"
-                PopoverRootView.drawRunCrumb(position: position, x: pad, y: y, width: inner, theme: t, ctx: ctx, out: nil)
+                Canvas(ctx, t, x: pad, y: y, w: inner).runCrumb(position: position)
             }
             return 36 + RunPageRenderer.draw(card, style: style, origin: CGPoint(x: pad, y: y + 36), width: inner, theme: t, ctx: ctx) + 2
         }.image
@@ -308,8 +307,7 @@ struct PopoverPage {
                     let dark = i != 1, w = status.width(items, runs: runs), x = r.maxX - 12 - w
                     ctx.fillLinear(rounded(r, 6), wallpaper.map { rgb($0) }, from: r.origin, to: CGPoint(x: r.maxX, y: r.maxY))
                     ctx.fill(rounded(r, 6), dark ? rgb(0x080810, 0.3) : white(0.45))
-                    status.draw(items, in: CGRect(x: x, y: r.midY - 11, width: w, height: 22), dark: dark, updateBadge: badge, ctx: ctx)
-                    if let runs { status.drawRuns(runs, x: x + status.metersWidth(items) + 10, mid: r.midY, dark: dark, ctx: ctx) }
+                    status.draw(items, runs: runs, in: CGRect(x: x, y: r.midY - 11, width: w, height: 22), dark: dark, updateBadge: badge, ctx: ctx)
                     r.origin.y += 34
                 }
             }
@@ -359,10 +357,7 @@ struct PopoverPage {
 
     /// The popover banner on its own, at popover width.
     func updateBanner(_ state: AppUpdater.State) -> NSBitmapImageRep? {
-        let r = CGRect(x: pad, y: pad, width: inner, height: UpdateBannerRenderer.height)
-        return sheet(CGSize(width: width, height: r.height + pad * 2)) { ctx in
-            UpdateBannerRenderer.draw(state, rect: r, theme: t, ctx: ctx, out: nil)
-        }
+        sheet(CGSize(width: width, height: UpdateBannerRenderer.height + pad * 2)) { Canvas($0, t, x: pad, y: pad, w: inner).updateBanner(state) }
     }
 
     // MARK: Activity
@@ -410,8 +405,8 @@ struct PopoverPage {
         let weeks = demoPastWeeks(providers, collecting: collecting)
         /// The tab's card stack from `y0`: summary, provider cards, Past weeks. Returns its height.
         func cardStack(_ y0: CGFloat, _ ctx: CGContext?) -> CGFloat {
-            var y = y0 + SummaryCardRenderer.draw(summary, origin: CGPoint(x: pad, y: y0), width: inner, theme: t, ctx: ctx) + 10
-            y += stack(cards, y) { ActivityCardRenderer.draw($0, mode: mode, breakdown: .model, origin: $1, width: inner, theme: t, ctx: ctx) } + 16
+            var y = y0 + Canvas(ctx, t, x: pad, y: y0, w: inner).summaryCard(summary) + 10
+            y += stack(cards, y) { Canvas(ctx, t, x: $1.x, y: $1.y, w: inner).activityCard($0, mode: mode, breakdown: .model) } + 16
             y += drawPastWeeks(weeks, legend: !collecting, y: y, ctx: ctx)
             return y - y0 + 2
         }
@@ -425,15 +420,12 @@ struct PopoverPage {
         }
         return Popover(theme: t, selected: 1) { y, ctx in
             guard let ctx else { return 36 + visible }
-            PopoverRootView.drawActivityControls(title: presenter.rangeTitle(range), range: range, x: pad, y: y, width: inner, theme: t, ctx: ctx,
-                                                 out: nil)
+            Canvas(ctx, t, x: pad, y: y, w: inner).activityControls(title: presenter.rangeTitle(range), range: range)
             let area = CGRect(x: 0, y: y + 36, width: width, height: visible)
             ctx.clipped(to: rectangle(area)) {
                 _ = cardStack(area.minY, ctx)
                 guard resting, content > visible + 4 else { return }
-                // The cue, as CardsView draws it over the bottom of the card area.
-                ctx.fillVertical(rectangle(CGRect(x: 0, y: area.maxY - 46, width: width, height: 46)), t.windowFill.alpha(0), t.windowFill)
-                CardsView.drawScrollPill(centerX: width / 2, bottom: area.maxY - 8, theme: t, ctx: ctx)
+                Canvas(ctx, t).scrollCue(area, pill: true)
             }
             return 36 + visible
         }.image

@@ -11,83 +11,91 @@ enum PopoverChrome {
     static let headerHeight: CGFloat = 42
     static let footerHeight: CGFloat = 31
 
-    static func drawWindow(_ rect: CGRect, theme: Theme, ctx: CGContext, opaque: Bool = true) {
+    static func drawWindow(_ rect: CGRect, theme: Theme, ctx: CGContext) {
         let shape = rounded(rect, radius)
-        if opaque { ctx.fill(shape, theme.windowFill) }
+        ctx.fill(shape, theme.windowFill)
         // Top sheen: radial-gradient(120% 45% at 50% 0%, sheen, transparent 60%)
         ctx.fillRadial(in: shape, center: CGPoint(x: rect.midX, y: rect.minY), radii: CGSize(width: rect.width * 1.2, height: rect.height * 0.45),
                        color: theme.windowSheen, fadeAt: 0.6)
-        ctx.innerStroke(shape, theme.windowBorder, width: 1)
-        if theme.isDark { ctx.fillEdge(shape, outside: rounded(rect.offsetBy(dx: 0, dy: 1), radius), white(0.08)) }
-    }
-
-    /// Header row: a slim toolbar. The mark and name at toolbar size, desktop tabs on the right
-    /// (labels with an underline under the open one), and a hairline across the window below.
-    static func drawHeader(x: CGFloat, y: CGFloat, width: CGFloat, title: String = "Headroom", tabs: [String]? = ["Limits", "Activity"], selected: Int, theme: Theme, ctx: CGContext, out: RenderOutput?) {
-        let mid = y + 15, rule = y + headerHeight - 9
-        HeadroomMark.draw(in: CGRect(x: x + 4, y: mid - 9, width: 18, height: 18), ctx: ctx)
-        Text(title, F.sf(13, 650), theme.ink, kern: -0.08).draw(x: x + 4 + 18 + 7, capCenter: mid, in: ctx)
-        // Hairline under the toolbar, running to the window's edges.
-        ctx.fill(CGRect(x: x - pad, y: rule, width: width + pad * 2, height: 0.5), theme.separator)
-        guard let tabs else { return }
-        let font = F.sf(12.5, 600), gap: CGFloat = 16
-        let widths = tabs.map { Text($0, font, theme.ink).width }
-        var tx = x + width - 4 - (widths.reduce(0, +) + gap * CGFloat(tabs.count - 1))
-        for (i, label) in tabs.enumerated() {
-            let w = widths[i], on = i == selected
-            Text(label, font, on ? theme.ink : theme.muted).draw(x: tx, capCenter: mid, in: ctx)
-            // The underline sits on the hairline, like a toolbar tab strip.
-            if on { ctx.fill(rounded(CGRect(x: tx, y: rule - 2, width: w, height: 2), 1), theme.ink) }
-            out?.add(CGRect(x: tx - 8, y: y + 2, width: w + 16, height: rule - y - 2), action: .tab(i), hover: 6)
-            tx += w + gap
-        }
-    }
-
-    static func drawFooter(_ f: FooterModel, x: CGFloat, y: CGFloat, width: CGFloat, theme: Theme, ctx: CGContext, out: RenderOutput?) {
-        let mid = y + 11 + 7
-        drawStatusDot(center: CGPoint(x: x + 6 + 3, y: mid), color: theme.freshness(f.status), ctx: ctx)
-        Text(f.text, F.sf(11.5, 500), theme.muted).draw(x: x + 6 + 12, capCenter: mid, in: ctx)
-        let iconColor = theme.isDark ? rgb(0xF4F4F6, 0.55) : rgb(0x1C1C1E, 0.5)
-        let gear = CGRect(x: x + width - 6 - 14, y: mid - 7, width: 14, height: 14)
-        let refresh = gear.offsetBy(dx: -14 - 14, dy: 0)
-        Glyph.refresh(in: refresh, color: iconColor, ctx: ctx)
-        Glyph.gear(in: gear, color: iconColor, ctx: ctx)
-        out?.add(refresh.insetBy(dx: -6, dy: -6), tooltip: "Refresh now", action: .refresh)
-        out?.add(gear.insetBy(dx: -6, dy: -6), tooltip: "Settings", action: .settings)
+        ctx.innerStroke(shape, theme.windowBorder)
+        if theme.isDark { ctx.fillEdge(shape, white(0.08)) }
     }
 }
 
-/// Segmented control (CSS `.sg`): recessed track with a raised selected segment.
-struct Segmented {
-    var items: [String]
-    var selected: Int
-    var font: NSFont
-    var padX: CGFloat
-
-    var segmentWidths: [CGFloat] { items.map { Text($0, font, .black).width + padX * 2 } }
-    var width: CGFloat { segmentWidths.reduce(0, +) + 4 }
-
-    func draw(in r: CGRect, theme: Theme, ctx: CGContext, out: RenderOutput?, action: (Int) -> HitRegion.Action) {
-        let track = rounded(r, 10)
-        ctx.fill(track, theme.segmentTrack)
-        if theme.isDark { ctx.innerStroke(track, theme.segmentTrackBorder, width: 0.5) }
-        var x = r.minX + 2
-        for (i, item) in items.enumerated() {
-            let w = segmentWidths[i]
-            let seg = CGRect(x: x, y: r.minY + 2, width: w, height: r.height - 4)
-            if i == selected {
-                let s = rounded(seg, 8)
-                ctx.fill(s, theme.isDark ? rgb(0x2E2F34) : .white, shadow: theme.isDark ? black(0.35) : black(0.12), blur: 3, dy: 1)
-                ctx.fillVertical(s, theme.segmentOnTop, theme.segmentOnBottom)
-                if theme.isDark {
-                    ctx.fillEdge(s, outside: rounded(seg.offsetBy(dx: 0, dy: 0.5), 8), white(0.2))
-                } else {
-                    ctx.stroke(rounded(seg.insetBy(dx: -0.25, dy: -0.25), 8), black(0.04), width: 0.5)
-                }
-            }
-            Text(item, font, theme.ink.fade(i == selected ? 1 : 0.5)).draw(x: seg.midX, capCenter: seg.midY, align: .center, in: ctx)
-            out?.add(seg, action: action(i))
-            x += w
+/// The rows the window draws around its cards, each at the cursor.
+extension Canvas {
+    /// Header row: a slim toolbar. The mark and name at toolbar size, desktop tabs on the right
+    /// (labels with an underline under the open one), and a hairline across the window below.
+    func chromeHeader(tabs: [String], selected: Int) {
+        guard let ctx else { return }
+        let mid = y + 15, rule = y + PopoverChrome.headerHeight - 9
+        HeadroomMark.draw(in: CGRect(x + 4, mid - 9, 18, 18), ctx: ctx)
+        text("Headroom", F.sf(13, 650), x: x + 4 + 18 + 7, mid: mid, kern: -0.08)
+        ctx.fill(CGRect(x - PopoverChrome.pad, rule, w + PopoverChrome.pad * 2, 0.5), t.separator)
+        let labels = tabs.enumerated().map { Text($1, F.sf(12.5, 600), $0 == selected ? t.ink : t.muted) }
+        var left = right - 4 + 16 - labels.reduce(0) { $0 + $1.width + 16 }
+        for (i, label) in labels.enumerated() {
+            draw(label, x: left, mid: mid)
+            // The underline sits on the hairline, like a toolbar tab strip.
+            if i == selected { ctx.fill(rounded(CGRect(left, rule - 2, label.width, 2), 1), t.ink) }
+            out?.add(CGRect(left - 8, y + 2, label.width + 16, rule - y - 2), action: .tab(i), hover: 6)
+            left += label.width + 16
         }
+    }
+
+    func chromeFooter(_ f: FooterModel) {
+        guard let ctx else { return }
+        let mid = y + 11 + 7, ink = t.ink.alpha(t.isDark ? 0.55 : 0.5)
+        let gear = CGRect(right - 6 - 14, mid - 7, 14, 14), refresh = gear.offsetBy(dx: -14 - 14, dy: 0)
+        dot(t.freshness(f.status), x: x + 6 + 3, mid: mid)
+        text(f.text, F.sf(11.5, 500), t.muted, x: x + 6 + 12, mid: mid)
+        Glyph.refresh(in: refresh, color: ink, ctx: ctx)
+        Glyph.gear(in: gear, color: ink, ctx: ctx)
+        out?.add(refresh.insetBy(dx: -6, dy: -6), tooltip: "Refresh now", action: .refresh)
+        out?.add(gear.insetBy(dx: -6, dy: -6), tooltip: "Settings", action: .settings)
+    }
+
+    /// Activity's fixed control row: what the range covers on the left ("Last 24 hours" over
+    /// "since Sat 11 AM"), the 24H · 7D · 30D control on the right.
+    func activityControls(title: (title: String, since: String), range: ActivityRange) {
+        let font = F.sf(11.5, 600), widths = ActivityRange.allCases.map { Text($0.label, font, .black).width + 20 }
+        let track = CGRect(right - 1 - widths.reduce(4, +), y, widths.reduce(4, +), 26), room = track.minX - 8 - (x + 3)
+        segmentTrack(track)
+        var left = track.minX + 2
+        for (option, width) in zip(ActivityRange.allCases, widths) {
+            let r = CGRect(left, y + 2, width, 22), on = option == range
+            if on { raisedSegment(r) }
+            if on, t.isDark { ctx?.fillEdge(rounded(r, 8), dy: 0.5, white(0.2)) }
+            if on, !t.isDark { ctx?.stroke(rounded(r.insetBy(dx: -0.25, dy: -0.25), 8), black(0.04), width: 0.5) }
+            text(option.label, font, t.ink.fade(on ? 1 : 0.5), x: r.midX, mid: r.midY, .center)
+            out?.add(r, action: .activityRange(option.rawValue))
+            left += width
+        }
+        let titleFont = F.sf(13, 650), sinceFont = F.sf(11, 500)
+        text(Text.shorten(title.title, font: titleFont, width: room), titleFont, x: x + 3, mid: y + 6, kern: -0.065)
+        text(Text.shorten(title.since, font: sinceFont, width: room), sinceFont, t.muted, x: x + 3, mid: y + 21)
+    }
+
+    /// A run's page: "‹ Runs" back to the list on the left, where the run sits on the right.
+    func runCrumb(position: String?) {
+        let label = Text("Runs", F.sf(12.5, 600), t.azure), mid = y + 13
+        ctx?.stroke(polyline([(x + 8, mid - 4.5), (x + 3.5, mid), (x + 8, mid + 4.5)]), t.azure, width: 1.8, cap: .round, join: .round)
+        draw(label, x: x + 12, mid: mid)
+        out?.add(CGRect(x - 4, y, label.width + 24, 26), tooltip: "Back to every run (Esc)", action: .closeRun, hover: 8)
+        if let position { draw(Text(position, F.tab(11.5, 550), t.muted, fit: w - label.width - 40), x: right - 3, mid: mid, align: .right) }
+    }
+
+    /// More sits below `area`: its foot fades into the window's color, under a small "↓ Scroll for more" capsule while `pill`.
+    func scrollCue(_ area: CGRect, pill: Bool) {
+        ctx?.fillVertical(rectangle(area.part(0, area.height - 46)), t.windowFill.alpha(0), t.windowFill)
+        guard pill else { return }
+        let label = Text("Scroll for more", F.sf(11, 600), t.ink), width = 8 + 9 + 5 + label.width + 10
+        let r = CGRect((area.midX - width / 2).rounded(), area.maxY - 8 - 21, width, 21), x = r.minX + 8 + 4.5, tip = r.midY + 3.5
+        ctx?.box(r, 10.5, t.isDark ? rgb(0x2A2B30) : white(0.96), stroke: t.tint(0.12, 0.08), shadow: black(t.isDark ? 0.4 : 0.12), blur: 14, dy: 4)
+        let arrow = CGMutablePath()
+        arrow.addPath(line(x, r.midY - 3.5, x, tip))
+        arrow.addPath(polyline([(x - 3, r.midY + 0.5), (x, tip), (x + 3, r.midY + 0.5)]))
+        ctx?.stroke(arrow, t.ink, width: 1.5, cap: .round, join: .round)
+        draw(label, x: r.minX + 8 + 9 + 5, mid: r.midY)
     }
 }
