@@ -98,13 +98,13 @@ import Testing
 
     @Test func sessionsHitChipOnPastWeeks() {
         let sessions = Demo.sessionHistory(.claude, now: Demo.now)
-        let hit = HistoryPresenter.sessionsHit(sessions, now: Demo.now)
+        let hit = Presenter(now: Demo.now).sessionsHit(sessions)
         #expect(hit == PastWeeksModel.SessionsHit(hit: 3, total: 13))
         #expect(hit?.text == "3 of 13 sessions hit")
         #expect(hit?.chip.color == .amber)
-        let none = HistoryPresenter.sessionsHit(Demo.sessionHistory(.codex, now: Demo.now), now: Demo.now)
+        let none = Presenter(now: Demo.now).sessionsHit(Demo.sessionHistory(.codex, now: Demo.now))
         #expect(none?.text == "0 of 10 sessions hit")
         #expect(none?.chip.color == .muted)
-        #expect(HistoryPresenter.sessionsHit([], now: Demo.now) == nil)
+        #expect(Presenter(now: Demo.now).sessionsHit([]) == nil)
     }
 }

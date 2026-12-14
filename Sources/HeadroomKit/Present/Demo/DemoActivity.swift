@@ -36,8 +36,7 @@ extension Demo {
 
     public static func pastWeeks(collecting: Bool = false) -> [PastWeeksModel] {
         if collecting {
-            return [PastWeeksModel(provider: .claude, weeks: [], planChange: nil, chips: [], collecting: true),
-                    PastWeeksModel(provider: .codex, weeks: [], planChange: nil, chips: [], collecting: true)]
+            return [PastWeeksModel(provider: .claude), PastWeeksModel(provider: .codex)]
         }
         func cols(_ specs: [(Double, Int, Int, Int?)], projected: Double) -> [WeekColumn] {
             specs.enumerated().map { i, s in
@@ -48,8 +47,8 @@ extension Demo {
         let claude = cols([(0.58, 0, 0, nil), (0.71, 1, 0, nil), (0.41, 0, 0, nil), (1, 2, 0, 31), (0.62, 0, 0, nil), (0.76, 1, 0, nil), (0.49, 0, 0, nil), (0.18, 0, 0, nil)], projected: 0.30)
         let codex = cols([(0.52, 0, 0, nil), (0.64, 0, 0, nil), (0.88, 1, 1, nil), (0.38, 0, 0, nil), (0.55, 0, 1, nil), (1, 2, 0, 19), (0.47, 0, 1, nil), (0.41, 0, 0, nil)], projected: 0.96)
         return [
-            PastWeeksModel(provider: .claude, weeks: claude, planChange: nil, chips: [(.rose, "ran out 1 of 8"), (.azure, "36% unused avg")], collecting: false),
-            PastWeeksModel(provider: .codex, weeks: codex, planChange: (after: 1, pill: "PRO"), chips: [(.rose, "ran out 1 of 6"), (.spark, "3 early resets")], collecting: false),
+            PastWeeksModel(provider: .claude, weeks: claude, chips: [(.rose, "ran out 1 of 8"), (.azure, "36% unused avg")]),
+            PastWeeksModel(provider: .codex, weeks: codex, planChange: (after: 1, pill: "PRO"), chips: [(.rose, "ran out 1 of 6"), (.spark, "3 early resets")]),
         ]
     }
 }

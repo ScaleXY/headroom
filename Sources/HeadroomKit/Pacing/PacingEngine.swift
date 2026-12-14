@@ -12,7 +12,7 @@ public struct UsageSample: Codable, Sendable, Hashable {
 }
 
 /// Which rule decided the state, so the verdict sentence can explain it.
-public enum PacingRule: String, Codable, Sendable, Hashable {
+enum PacingRule {
     /// The sustainable multiple S decided it.
     case sustainable
     /// The last-24h projection escalated it to Getting tight.
@@ -21,161 +21,111 @@ public enum PacingRule: String, Codable, Sendable, Hashable {
     case exhausted
 }
 
-/// The pacing picture for one window at one moment (PLAN §2.1).
-public struct PacingAnalysis: Codable, Sendable, Hashable {
-    public var windowStart: Date
-    public var resetsAt: Date
-    public var duration: TimeInterval
-    public var now: Date
-    /// t: elapsed fraction of the window, 0…1.
-    public var elapsed: Double
-    /// τ: remaining time fraction, 0…1.
-    public var timeFraction: Double
-    /// r: remaining allowance fraction, 0…1.
-    public var remaining: Double
-    /// S = r ÷ τ. `.infinity` in the last hour while anything remains.
-    public var multiple: Double
-    public var timeLeft: TimeInterval
-    /// State from S alone.
-    public var rawState: PacingState
-    /// State after the projection escalation (never lower than `rawState`).
-    public var state: PacingState
-    public var rule: PacingRule
+/// The pacing picture for one window at one moment (PLAN §2.1): what was read and how fast it's
+/// burning, with everything else worked out from those.
+@dynamicMemberLookup
+public struct PacingAnalysis: Sendable {
+    public var window: LimitWindow
+    var now: Date
+    var policy: PacingPolicy
+    /// The tracker-smoothed state, when there is one to show instead of this moment's.
+    var held: PacingState?
     /// Last-24h burn rate in used-fraction per hour. Nil with under an hour of history.
     public var burnPerHour: Double?
-    /// When the allowance runs out at the last-24h burn rate. Nil when the burn is zero or unknown.
-    public var projectedRunOut: Date?
     /// Burn over the last couple of hours (`PacingPolicy.recentLookback`). Nil without enough recent history.
-    public var recentBurnPerHour: Double?
+    var recentBurnPerHour: Double?
+
+    /// The window's own facts: `isScoped`, `isActive`, `isMonthly`, `shortLabel`…
+    public subscript<T>(dynamicMember fact: KeyPath<LimitWindow, T>) -> T { window[keyPath: fact] }
+
+    public var remaining: Double { window.remaining }
+    public var duration: TimeInterval { window.effectiveDuration }
+    public var resetsAt: Date { window.resetsAt ?? now + duration }
+    var windowStart: Date { resetsAt - duration }
+    var timeLeft: TimeInterval { max(0, resetsAt.timeIntervalSince(now)) }
+    /// t: elapsed fraction of the window, 0…1.
+    var elapsed: Double { min(max(now.timeIntervalSince(windowStart) / duration, 0), 1) }
+    /// τ: remaining time fraction, 0…1. Also where even pace would put the meter, as a share of its track.
+    var timeFraction: Double { 1 - elapsed }
+    /// S = remaining ÷ τ. `.infinity` in the last hour while anything remains.
+    public var multiple: Double { timeLeft < policy.lastHour ? (remaining > 0 ? .infinity : 0) : remaining / timeFraction }
+    /// Lit meter cells.
+    public var cells: Int { PacingEngine.cells(remaining: remaining) }
+    public var isOut: Bool { window.used >= 1 }
+
+    /// State from S alone.
+    var rawState: PacingState { isOut ? .veryTight : policy.classify(multiple: multiple, remaining: remaining) }
+    /// The projection runs out far enough before renewal to warn about.
+    private var projectionFires: Bool {
+        !isOut && projectedRunOut.map { $0 < resetsAt - policy.projectionMargin(timeLeft: timeLeft) } ?? false
+    }
+    /// State after the projection escalation (never lower than `rawState`).
+    private var freshState: PacingState { projectionFires ? max(rawState, .tight) : rawState }
+    public var state: PacingState { held ?? freshState }
+    /// The projection's sentence wins whenever it fired and S alone did not already say "very tight".
+    var rule: PacingRule { isOut ? .exhausted : projectionFires && rawState <= .tight ? .projection : .sustainable }
+    /// Plenty available with renewal under 48 h: "use it before it resets".
+    public var hourglass: Bool { freshState == .plenty && timeLeft < policy.hourglassHorizon }
+
+    /// When the allowance runs out at the last-24h burn rate. Nil when the burn is zero or unknown.
+    public var projectedRunOut: Date? {
+        burnPerHour.flatMap { remaining <= 0 ? now : $0 > 0 ? now + remaining / $0 * 3600 : nil }
+    }
     /// When the allowance runs out at the recent burn, if that's before renewal and the recent burn
     /// is well above the 24-hour one: a heavy stretch the average hasn't caught up with yet.
-    public var recentRunOut: Date?
-    /// Fraction left at renewal at the last-24h burn rate (0 when it runs out first).
-    public var projectedUnusedAtReset: Double?
-    /// When the allowance runs out at exactly even pace (1/W per hour).
-    public var evenRunOut: Date
-    /// Lit meter cells: round(r·5), at least 1 while anything remains.
-    public var cells: Int
-    /// Plenty available with renewal under 48 h: "use it before it resets".
-    public var hourglass: Bool
-    /// Where even pace would put the meter: τ, as a fraction of the track.
-    public var evenPaceMarker: Double
-
-    public var isMonthly: Bool { duration >= PacingPolicy.standard.monthlyWindow }
-
+    var recentRunOut: Date? {
+        guard let recent = recentBurnPerHour, recent > 0, remaining > 0, recent > (burnPerHour ?? 0) * policy.recentFactor else { return nil }
+        let out = now + remaining / recent * 3600
+        return out < resetsAt ? out : nil
+    }
     /// When it runs out at the rate the chart projects, if that's before it renews: a heavy stretch
     /// right now ends where it ends, not where the 24-hour average does.
-    public var runsOutAt: Date? { recentRunOut ?? projectedRunOut.flatMap { $0 < resetsAt ? $0 : nil } }
+    var runsOutAt: Date? { isOut ? nil : recentRunOut ?? projectedRunOut.flatMap { $0 < resetsAt ? $0 : nil } }
+    /// Fraction left at renewal at the last-24h burn rate (0 when it runs out first).
+    public var projectedUnusedAtReset: Double? { burnPerHour.map { max(0, remaining - $0 * timeLeft / 3600) } }
+    /// When the allowance runs out at exactly even pace (1/W per hour).
+    var evenRunOut: Date { now + max(0, remaining) * duration }
 
-    /// Burn the user must hold to land exactly at zero on renewal, per hour.
-    public var requiredBurnPerHour: Double {
-        timeLeft > 0 ? remaining / (timeLeft / 3600) : .infinity
-    }
+    /// Plenty 0 … Very tight 3, used up 4.
+    public var rank: Int { isOut ? 4 : state.rawValue }
+    /// A limit the provider gives no renewal for (nothing used on it yet) has nothing to say about time.
+    var hasRenewal: Bool { window.resetsAt != nil }
 }
 
 public enum PacingEngine {
-    /// Lit cells for a remaining fraction (PLAN §2.4).
+    /// Lit cells for a remaining fraction (PLAN §2.4): round(r·5), at least 1 while anything remains.
     public static func cells(remaining r: Double) -> Int {
-        guard r > 0 else { return 0 }
-        return min(5, max(1, Int((r * 5).rounded())))
+        r > 0 ? min(5, max(1, Int((r * 5).rounded()))) : 0
     }
 
-    public static func analyze(
-        window: LimitWindow,
-        samples: [UsageSample],
-        now: Date,
-        policy: PacingPolicy = .standard
-    ) -> PacingAnalysis {
-        let duration = window.effectiveDuration
-        let resetsAt = window.resetsAt ?? now.addingTimeInterval(duration)
-        let windowStart = resetsAt.addingTimeInterval(-duration)
-        let elapsed = min(max(now.timeIntervalSince(windowStart) / duration, 0), 1)
-        let tau = 1 - elapsed
-        let used = window.used
-        let r = 1 - used
-        let timeLeft = max(0, resetsAt.timeIntervalSince(now))
-
-        let s = timeLeft < policy.lastHour ? (r > 0 ? .infinity : 0) : r / tau
-
-        let burn = burnRate(samples: samples, currentUsed: used, windowStart: windowStart, now: now, policy: policy)
-        let projectedRunOut = burn.flatMap { r <= 0 ? now : $0 > 0 ? now.addingTimeInterval(r / $0 * 3600) : nil }
-        let recentBurn = burnRate(samples: samples, currentUsed: used, windowStart: windowStart, now: now, policy: policy,
-                                  lookback: policy.recentLookback, minHistory: policy.recentMinHistory)
-        let recentRunOut = recentBurn.flatMap { recent -> Date? in
-            guard recent > 0, r > 0, recent > (burn ?? 0) * policy.recentFactor else { return nil }
-            let out = now.addingTimeInterval(r / recent * 3600)
-            return out < resetsAt ? out : nil
-        }
-
-        let exhausted = used >= 1
-        let raw = exhausted ? .veryTight : policy.classify(multiple: s, remaining: r)
-        let fired = !exhausted && projectedRunOut.map { $0 < resetsAt.addingTimeInterval(-policy.projectionMargin(timeLeft: timeLeft)) } ?? false
-        let state = fired ? max(raw, .tight) : raw
-        // The projection's sentence wins whenever it fired and S alone did not already say "very tight".
-        let rule: PacingRule = exhausted ? .exhausted : fired && raw <= .tight ? .projection : .sustainable
-
-        return PacingAnalysis(
-            windowStart: windowStart,
-            resetsAt: resetsAt,
-            duration: duration,
-            now: now,
-            elapsed: elapsed,
-            timeFraction: tau,
-            remaining: r,
-            multiple: s,
-            timeLeft: timeLeft,
-            rawState: raw,
-            state: state,
-            rule: rule,
-            burnPerHour: burn,
-            projectedRunOut: projectedRunOut,
-            recentBurnPerHour: recentBurn,
-            recentRunOut: recentRunOut,
-            projectedUnusedAtReset: burn.map { max(0, r - $0 * timeLeft / 3600) },
-            evenRunOut: now.addingTimeInterval(max(0, r) * duration),
-            cells: cells(remaining: r),
-            hourglass: state == .plenty && timeLeft < policy.hourglassHorizon,
-            evenPaceMarker: tau
-        )
+    public static func analyze(window: LimitWindow, samples: [UsageSample], now: Date, policy: PacingPolicy = .standard) -> PacingAnalysis {
+        var a = PacingAnalysis(window: window, now: now, policy: policy)
+        a.burnPerHour = burnRate(samples: samples, currentUsed: window.used, windowStart: a.windowStart, now: now,
+                                 lookback: policy.projectionLookback, minHistory: policy.projectionMinHistory)
+        a.recentBurnPerHour = burnRate(samples: samples, currentUsed: window.used, windowStart: a.windowStart, now: now,
+                                       lookback: policy.recentLookback, minHistory: policy.recentMinHistory)
+        return a
     }
 
-    /// Used-fraction per hour over the last 24 h (or since the window began, if later), or over
-    /// `lookback` when given. History before Headroom was installed is never invented: with under
-    /// `minHistory` (an hour by default) of it, nil.
-    public static func burnRate(
-        samples: [UsageSample],
-        currentUsed: Double,
-        windowStart: Date,
-        now: Date,
-        policy: PacingPolicy = .standard,
-        lookback: TimeInterval? = nil,
-        minHistory: TimeInterval? = nil
-    ) -> Double? {
-        let lookbackStart = now.addingTimeInterval(-(lookback ?? policy.projectionLookback))
-        let base: (time: Date, used: Double)
-        if windowStart >= lookbackStart {
-            base = (windowStart, 0)
-        } else {
-            let inWindow = samples
-                .filter { $0.time >= windowStart && $0.time <= now }
-                .sorted { $0.time < $1.time }
+    /// Used-fraction per hour over the last `lookback` (or since the window began, if later). History before
+    /// Headroom was installed is never invented: with under `minHistory` of it, nil.
+    static func burnRate(samples: [UsageSample], currentUsed: Double, windowStart: Date, now: Date, lookback: TimeInterval = 24 * 3600,
+                         minHistory: TimeInterval = 3600) -> Double? {
+        let from = now - lookback
+        var base = UsageSample(time: windowStart, used: 0)
+        if windowStart < from {
+            let inWindow = samples.filter { $0.time >= windowStart && $0.time <= now }.sorted { $0.time < $1.time }
             guard let first = inWindow.first else { return nil }
-            if first.time >= lookbackStart {
-                base = (first.time, first.used)
-            } else {
+            base = inWindow.last { $0.time <= from } ?? first
+            if base.time < from {
                 // Interpolate the used fraction at the lookback start.
-                let before = inWindow.last { $0.time <= lookbackStart } ?? first
-                let after = inWindow.first { $0.time > lookbackStart }
-                if let after, after.time > before.time {
-                    let f = lookbackStart.timeIntervalSince(before.time) / after.time.timeIntervalSince(before.time)
-                    base = (lookbackStart, before.used + (after.used - before.used) * f)
-                } else {
-                    base = (lookbackStart, before.used)
+                if let after = inWindow.first(where: { $0.time > from }) {
+                    base.used += (after.used - base.used) * (from.timeIntervalSince(base.time) / after.time.timeIntervalSince(base.time))
                 }
+                base.time = from
             }
         }
         let span = now.timeIntervalSince(base.time)
-        guard span >= (minHistory ?? policy.projectionMinHistory) else { return nil }
-        return max(0, currentUsed - base.used) / (span / 3600)
+        return span >= minHistory ? max(0, currentUsed - base.used) / (span / 3600) : nil
     }
 }

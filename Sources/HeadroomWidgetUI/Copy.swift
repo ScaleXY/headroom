@@ -2,7 +2,7 @@ import Foundation
 import HeadroomKit
 
 /// Widget copy, in the popover's voice and with its formatters.
-public struct Copy {
+public struct Copy: LocalTime {
     public var now: Date
     public var calendar = Calendar.current
     public var locale = Locale.current
@@ -14,11 +14,10 @@ public struct Copy {
 
     /// "10:41 AM" today, "Thu 6 PM" later.
     public func when(_ date: Date) -> String {
-        isToday(date) ? clock(date) : TimeFormat.shortDayTime(date, now: now, calendar: calendar, locale: locale)
+        isToday(date) ? shortClock(date) : shortDayTime(date)
     }
 
-    func clock(_ date: Date) -> String { TimeFormat.shortClock(date, calendar: calendar, locale: locale) }
-    func isToday(_ date: Date) -> Bool { TimeFormat.dayOffset(date, now: now, calendar: calendar) == 0 }
+    func isToday(_ date: Date) -> Bool { dayOffset(date) == 0 }
 
     /// What a dial's needle means, in a few words, and the zone it's in. A forecast the reading
     /// carries (the session's, the Pace graph's) is said in its own words, so the widgets agree.
@@ -47,7 +46,7 @@ public struct Copy {
     public func session(_ s: WidgetSession) -> String {
         switch s.outlook {
         case .idle: "Starts with your next prompt"
-        case .blocked: s.resetsAt.map { "Back at \(clock($0))" } ?? "Used up"
+        case .blocked: s.resetsAt.map { "Back at \(shortClock($0))" } ?? "Used up"
         case .runsOut: s.runsOutAt.map { "Runs out \(when($0))" } ?? "Runs out before the reset"
         case .lasts: "Lasts to the reset"
         case .comfortable: s.leftAtReset.map(atReset) ?? "Plenty for this session"

@@ -163,7 +163,7 @@ final class AppSettings {
 
     /// Everything the presenters need from Settings.
     var presentation: PresentationOptions {
-        PresentationOptions(sessionDetail: sessionDetail, meterFocus: meterFocus, alwaysShowSessionTimer: alwaysShowSessionTimer,
+        PresentationOptions(meterFocus: meterFocus, alwaysShowSessionTimer: alwaysShowSessionTimer,
                             showPercent: showPercentInMenuBar, parts: Set(CardPart.allCases.filter(shows)))
     }
 

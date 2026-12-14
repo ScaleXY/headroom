@@ -27,6 +27,21 @@ public struct PaceInput {
         if let id = reading.headline?.id, let smoothedState, states[id] == nil { states[id] = smoothedState }
         return LimitStack(reading: reading, samples: samples, states: states, now: now, policy: policy)
     }
+
+    /// The reading's 5-hour session, when the account has one.
+    public func session(now: Date, policy: PacingPolicy = .standard) -> SessionForecast? {
+        SessionForecast(window: reading?.session, samples: samples[LimitWindow.sessionID()] ?? [], now: now, policy: policy)
+    }
+
+    /// What the account's history adds: every window's samples, an early reset this week, and the finished sessions
+    /// from the week (the Limits lane) and at least the last day (the session graph's trail).
+    public mutating func add(_ history: AccountHistory, now: Date) {
+        let start = reading?.headline?.windowStart
+        samples = history.windows.mapValues(\.samples)
+        if let session = history.session { samples[LimitWindow.sessionID()] = session.samples }
+        pastSessions = history.finishedSessions(since: min(now - (Presenter.sessionTrailHours + 5) * 3600, start ?? .distantFuture), now: now)
+        if let early = history.earlyResetAt, let start, early >= start { earlyResetAt = early }
+    }
 }
 
 extension PaceInput {
@@ -36,207 +51,215 @@ extension PaceInput {
     }
 }
 
+extension Date {
+    /// Where the charts put a moment: hours since their left edge.
+    func hours(since start: Date) -> Double { timeIntervalSince(start) / 3600 }
+}
+
 /// Turns Kit analyses into card models: the single place UI copy is assembled.
-@MainActor
-public struct Presenter {
+public struct Presenter: LocalTime {
     public var now: Date
-    public var calendar: Calendar = Display.calendar
-    public var locale: Locale = Display.locale
-    public var policy: PacingPolicy = .standard
-    public var options = PresentationOptions()
+    public var calendar: Calendar
+    public var locale: Locale
+    public var policy: PacingPolicy
+    public var options: PresentationOptions
+
+    public init(now: Date, calendar: Calendar = Display.calendar, locale: Locale = Display.locale, policy: PacingPolicy = .standard,
+                options: PresentationOptions = PresentationOptions()) {
+        (self.now, self.calendar, self.locale, self.policy, self.options) = (now, calendar, locale, policy, options)
+    }
 
     public func paceCard(_ input: PaceInput) -> PaceCardModel {
-        let p = input.provider
+        let p = input.provider, fault = input.fault
         guard let reading = input.reading else {
+            let message = fault?.message(for: p, lastGood: nil)
             return PaceCardModel(
-                provider: p,
-                freshness: Freshness(text: input.fault == nil ? "…" : "—", status: input.fault == nil ? .stale : .error,
-                                     tooltip: input.fault?.message(for: p, lastGood: nil)),
-                fault: input.fault.map { FaultBannerModel(message: $0.message(for: p, lastGood: nil), detail: retryDetail($0)) }
-                    ?? FaultBannerModel(message: "Waiting for the first \(p.displayName) reading…", detail: nil)
-            )
+                provider: p, freshness: Freshness(text: fault == nil ? "…" : "—", status: fault == nil ? .stale : .error, tooltip: message),
+                fault: FaultBannerModel(message: message ?? "Waiting for the first \(p.displayName) reading…", detail: fault.flatMap { retryDetail($0) }))
         }
 
-        let age = now.timeIntervalSince(reading.fetchedAt)
-        let lastGoodClock = clock(reading.fetchedAt)
-        let freshness = Freshness(
-            text: TimeFormat.freshness(since: reading.fetchedAt, now: now),
-            status: input.fault != nil ? .error : (age <= 300 ? .fresh : .stale),
-            tooltip: input.fault.map { $0.message(for: p, lastGood: lastGoodClock) } ?? "Updated \(lastGoodClock) · \(sourceLabel(reading.source))"
-        )
-
-        let session = SessionStatus(window: reading.session, now: now, policy: policy)
-        var model = PaceCardModel(provider: p, plan: reading.plan?.pill, freshness: freshness)
-
-        let sessionSamples = input.samples[LimitWindow.sessionID()] ?? []
-        let forecast = reading.session.map { SessionForecast(window: $0, samples: sessionSamples, now: now) }
-        // The banner shows from the warning level up. The detailed session panel no longer takes its
-        // place on the Limits card; it is still built (below) for the widgets' session chart.
-        if let s = session, s.showsBanner, let resetsAt = s.resetsAt {
-            let at = clock(resetsAt)
-            model.session = SessionBannerModel(
-                level: s.level, used: s.used, title: s.title,
-                subtitle: s.level == .blocked ? "back at \(at)" : "\(percent(s.remaining)) left · resets \(at)",
-                countdown: Self.hoursMinutes(s.countdown ?? 0), caption: "to reset"
-            )
-        }
-
-        let blocked = session?.level == .blocked
-        if let stack = input.stack(now: now, policy: policy) {
-            let lead = stack.lead, a = lead.analysis, state = lead.state
-            let samples = input.samples[lead.window.id] ?? []
-            let period = a.isMonthly ? "month" : "week"
-            let captions = heroCaptions(stack)
-            let percentLeft = Int((a.remaining * 100).rounded())
-            let renewCaption = TimeFormat.renewalCaption(a.resetsAt, now: now, calendar: calendar, locale: locale)
-            let scope = lead.isScoped ? (lead.window.label ?? "model") + " " : ""
-            model.hero = HeroModel(
-                percentLeft: percentLeft, label: captions[0].joined(separator: " "), captions: captions,
-                scope: lead.isScoped ? lead.window.shortLabel : nil, renewCaption: renewCaption, renewIn: TimeFormat.renewIn(a.timeLeft),
-                renewAt: TimeFormat.renewAt(a.resetsAt, now: now, calendar: calendar, locale: locale),
-                tooltip: "\(percentLeft)% of this \(period)'s \(scope)allowance left · \(renewCaption)")
-            let paused = blocked && !stack.broadIsOut
-            let opacity: Double = input.fault != nil ? 0.5 : (paused ? 0.45 : 1)
-            model.meter = MeterModel(state: lead.isOut ? .veryTight : state, cells: a.cells, caret: lead.isOut ? nil : a.evenPaceMarker, opacity: opacity)
-            var g = glide(a, samples: samples, state: state, paused: paused)
-            g.neutral = true
-            g.ghosts = stack.ghosts.map { ghost($0, start: a.windowStart, samples: input.samples[$0.window.id] ?? []) }
-            g.ticks = stack.renewalTicks.map { e in
-                GlideModel.Tick(t: e.analysis.resetsAt.timeIntervalSince(a.windowStart) / 3600,
-                                label: "\(shortName(e)) renews \(shortClock(e.analysis.resetsAt))".uppercased())
-            }
-            model.glide = g
-
-            model.verdict = VerdictWriter.verdict(for: stack, forecast: forecast, now: now, calendar: calendar, locale: locale)
-            model.callout = callout(stack, earlyResetAt: lead.window.id == reading.headline?.id ? input.earlyResetAt : nil)
-            model.siblings = siblings(stack, forecast: forecast)
-            if stack.broad == nil { model.gapNote = "No weekly limit on other models." }
-
-            // One chart for the lead and what's under it: the lane and its keys.
-            let lane = forecast.map { sessionLane(g, forecast: $0, status: session, input: input) } ?? dailyLane(g, period: period)
-            if options.parts.contains(.sessionGraph) { model.lane = lane }
-            model.keys = limitsKeys(stack, lane: model.lane)
-        }
-
+        let age = now.timeIntervalSince(reading.fetchedAt), read = clock(reading.fetchedAt), message = fault?.message(for: p, lastGood: read)
+        var model = PaceCardModel(provider: p, plan: reading.plan?.pill, freshness: Freshness(
+            text: TimeFormat.freshness(since: reading.fetchedAt, now: now), status: fault != nil ? .error : age <= 300 ? .fresh : .stale,
+            tooltip: message ?? "Updated \(read) · \(reading.source.title)"))
+        model.fault = message.map { FaultBannerModel(message: $0, detail: retryDetail(fault, age: age)) }
         model.showsMeter = options.parts.contains(.weekMeter)
         model.showsGlide = options.parts.contains(.weekGraph)
-
-        if options.sessionDetail == .detailed, let s = session, let forecast {
-            model.sessionModule = sessionModule(s, forecast: forecast, weekLeft: reading.headline?.remaining, samples: sessionSamples,
-                                                past: input.pastSessions)
-        }
         model.spending = spendSplit(input.runSpend)
 
-        // Detail rows. The 5-hour session is one of the tiles, unless there's no long limit to put it by.
-        if model.hero == nil, let s = session, !s.showsBanner, let w = reading.session {
-            model.rows.append(DetailRowModel(
-                icon: .ring(used: s.used, level: s.level), label: "5-hour session",
-                value: "\(percent(s.remaining)) left",
-                suffix: w.resetsAt.map { clock($0) }
-            ))
+        let session = input.session(now: now, policy: policy)
+        model.sessionModule = session.map {
+            sessionModule($0, weekLeft: reading.headline?.remaining, samples: input.samples[LimitWindow.sessionID()] ?? [], past: input.pastSessions)
+        }
+        if let stack = input.stack(now: now, policy: policy) {
+            limits(stack, input, into: &model)
+        } else if let s = session, s.level < .amber {
+            // The 5-hour session is one of the tiles, unless there's no long limit to put it by.
+            model.rows.append(DetailRowModel(icon: .ring(used: s.used, level: s.level), label: "5-hour session", value: "\(s.remaining.percent) left",
+                                             suffix: s.resetsAt.map(clock)))
         }
         if let row = creditsRow(reading) { model.rows.append(row) }
         if let micros = input.weekCostMicros {
             let multiple = PlanComparison.multiple(weeklyCostMicros: micros, plan: reading.plan, monthlyOverrideUSD: input.planMonthlyOverride,
                                                    window: reading.headline?.effectiveDuration ?? 7 * 86400)
-            model.rows.append(DetailRowModel(
-                icon: .coin(p), label: "This \(reading.headline?.isMonthly == true ? "month" : "week") at API rates",
-                value: NumberFormat.dollars(micros: micros, style: .compact),
-                suffix: multiple.map { NumberFormat.multiple($0, suffix: "plan") }
-            ))
-        }
-
-        if let f = input.fault {
-            model.fault = FaultBannerModel(message: f.message(for: p, lastGood: lastGoodClock), detail: retryDetail(f, age: age))
+            model.rows.append(DetailRowModel(icon: .coin(p), label: "This \(reading.headline?.period ?? "week") at API rates",
+                                             value: NumberFormat.dollars(micros: micros, style: .compact),
+                                             suffix: multiple.map { NumberFormat.multiple($0, suffix: "plan") }))
         }
         return model
     }
 
-    // MARK: Pieces
+    /// Everything on the card that comes from the long limits: the reservoir, the chart, the verdict and the tiles.
+    private func limits(_ stack: LimitStack, _ input: PaceInput, into model: inout PaceCardModel) {
+        let lead = stack.lead, left = lead.remaining.wholePercent, captions = heroCaptions(stack), renews = renewalCaption(lead.resetsAt)
+        model.hero = HeroModel(
+            percentLeft: left, captions: captions, scope: lead.isScoped ? lead.shortLabel : nil, renewCaption: renews,
+            renewIn: TimeFormat.renewIn(lead.timeLeft), renewAt: shortDayTime(lead.resetsAt),
+            tooltip: "\(left)% of this \(lead.period)'s \(lead.isScoped ? (lead.label ?? "model") + " " : "")allowance left · \(renews)")
+        let paused = stack.isSessionBlocked && !stack.broadIsOut
+        model.meter = MeterModel(state: lead.isOut ? .veryTight : lead.state, cells: lead.cells, caret: lead.isOut ? nil : lead.timeFraction,
+                                 opacity: input.fault != nil ? 0.5 : paused ? 0.45 : 1)
 
-    public func sessionModule(_ s: SessionStatus, forecast f: SessionForecast, weekLeft: Double?, samples: [UsageSample] = [],
-                       past: [SessionRecord] = []) -> SessionModuleModel {
-        var m = SessionModuleModel(level: s.level, outlook: f.outlook, tone: f.pacingState, used: f.used, elapsed: f.elapsed,
-                                   projectedUsed: nil, title: s.title, subtitle: "", countdown: "", caption: "to reset", forecast: "",
-                                   startLabel: f.startedAt.map(clock), endLabel: f.resetsAt.map(clock))
-        switch f.outlook {
+        let start = lead.windowStart
+        var g = glide(lead, samples: input.samples[lead.id] ?? [], paused: paused)
+        g.neutral = true
+        g.ghosts = stack.ghosts.map {
+            GlideModel.Ghost(points: points($0, input.samples[$0.id] ?? [], since: start), label: "\(shortName($0)) \($0.remaining.percent)")
+        }
+        g.ticks = stack.renewalTicks.map {
+            GlideModel.Tick(t: $0.resetsAt.hours(since: start), label: "\(shortName($0)) renews \(shortClock($0.resetsAt))".uppercased())
+        }
+        model.glide = g
+        // One chart for the lead and what's under it: the lane and its keys.
+        if options.parts.contains(.sessionGraph) {
+            model.lane = stack.session.map { sessionLane(g, session: $0, input: input) } ?? dailyLane(g, period: lead.period)
+        }
+        model.keys = keys(stack, lane: model.lane)
+
+        model.verdict = verdict(for: stack)
+        model.callout = callout(stack, earlyResetAt: lead.id == input.reading?.headline?.id ? input.earlyResetAt : nil)
+        model.siblings = siblings(stack)
+        if stack.broad == nil { model.gapNote = "No weekly limit on other models." }
+    }
+
+    // MARK: The 5-hour session
+
+    public func sessionModule(_ session: SessionForecast, weekLeft: Double?, samples: [UsageSample] = [], past: [SessionRecord] = []) -> SessionModuleModel {
+        let s = session.isActive ? session : SessionForecast(now: now)
+        var m = SessionModuleModel(session: s, subtitle: "\(s.remaining.percent) left", countdown: Self.hoursMinutes(s.timeLeft), caption: "to reset",
+                                   forecast: "", startLabel: s.startedAt.map(clock), endLabel: s.resetsAt.map(clock))
+        if let reset = m.endLabel { m.subtitle = s.outlook == .blocked ? "back at \(reset)" : m.subtitle + " · resets \(reset)" }
+        switch s.outlook {
         case .idle:
-            m.level = .normal
-            m.title = "5-hour session"
-            m.subtitle = "Full · nothing used yet"
-            m.countdown = "5h"
-            m.caption = "available"
+            (m.subtitle, m.countdown, m.caption) = ("Full · nothing used yet", "5h", "available")
             m.forecast = "The 5-hour clock starts with your next message."
-            m.startLabel = nil
-            m.endLabel = nil
-            // A fresh session reads as a full meter; the graph still shows the day's earlier sessions.
-            if options.parts.contains(.sessionMeter) { m.meter = MeterModel(state: .plenty, cells: 5, caret: nil, opacity: 1) }
-            if options.parts.contains(.sessionGraph) { m.glide = sessionGlide(f, samples: [], past: past, state: .plenty) }
-            return m
         case .blocked:
-            m.subtitle = f.resetsAt.map { "back at \(clock($0))" } ?? "paused until the reset"
-            m.forecast = weekLeft.map { "Paused until the reset. \(percent($0)) of the week is still left after it." }
-                ?? "Paused until the reset."
+            m.forecast = "Paused until the reset." + (weekLeft.map { " \($0.percent) of the week is still left after it." } ?? "")
         case .comfortable:
-            if let left = f.leftAtReset {
-                m.forecast = left >= 0.995 ? "Barely touched. Nearly all of it renews unused." : "At this rate about \(percent(left)) is left when it resets."
-            } else {
-                m.forecast = "Just started. A forecast follows after ten minutes."
-            }
+            m.forecast = s.leftAtReset.map {
+                $0 >= 0.995 ? "Barely touched. Nearly all of it renews unused." : "At this rate about \($0.percent) is left when it resets."
+            } ?? "Just started. A forecast follows after ten minutes."
         case .lasts:
-            let left = f.leftAtReset ?? 0
-            m.forecast = left >= 0.01 ? "At this rate it lasts to the reset, with \(percent(left)) to spare." : "At this rate it lasts right up to the reset."
+            let left = s.leftAtReset ?? 0
+            m.forecast = "At this rate it lasts " + (left >= 0.01 ? "to the reset, with \(left.percent) to spare." : "right up to the reset.")
         case .runsOut:
-            if let out = f.runsOutAt, let reset = f.resetsAt {
+            if let out = s.runsOutAt, let reset = s.resetsAt {
                 m.forecast = "At this rate it runs out around \(shortClock(out)), \(Self.hoursMinutes(reset.timeIntervalSince(out))) before the reset."
             }
         }
-        if f.outlook != .blocked {
-            m.subtitle = "\(percent(f.remaining)) left" + (f.resetsAt.map { " · resets \(clock($0))" } ?? "")
-        }
-        m.countdown = Self.hoursMinutes(f.timeLeft)
-        if let burn = f.burnPerHour, f.outlook != .blocked { m.projectedUsed = min(1, f.used + burn * f.timeLeft / 3600) }
         // Past the warning the session wears the warning's color; before it, its own pace.
-        let state: PacingState = switch s.level {
-        case .normal: f.pacingState
-        case .amber: .tight
-        case .rose, .blocked: .veryTight
-        }
+        let state: PacingState = s.level == .normal ? s.pacingState : s.level == .amber ? .tight : .veryTight
+        // A fresh session reads as a full meter; the graph still shows the day's earlier sessions.
         if options.parts.contains(.sessionMeter) {
-            m.meter = MeterModel(state: state, cells: PacingEngine.cells(remaining: f.remaining),
-                                 caret: f.outlook == .blocked ? nil : 1 - f.elapsed, opacity: 1)
+            m.meter = MeterModel(state: state, cells: PacingEngine.cells(remaining: s.remaining),
+                                 caret: s.isActive && s.outlook != .blocked ? 1 - s.elapsed : nil)
         }
-        if options.parts.contains(.sessionGraph) { m.glide = sessionGlide(f, samples: samples, past: past, state: state) }
+        if options.parts.contains(.sessionGraph) { m.glide = s.isActive ? sessionGlide(s, samples, state) : trailGlide(past) }
         return m
     }
 
+    /// Hours of 5-hour headroom the session graph shows between sessions, ending now.
+    public static let sessionTrailHours: Double = 24
+
+    /// The 5-hour session graph while a session runs. It spans that session, start to reset, so now sits where it
+    /// is in the window and the forecast runs on to the reset.
+    private func sessionGlide(_ s: SessionForecast, _ samples: [UsageSample], _ state: PacingState) -> GlideModel? {
+        guard let start = s.startedAt, let reset = s.resetsAt else { return nil }
+        let hours = reset.hours(since: start), nowT = now.hours(since: start)
+        let climb = samples.filter { $0.time > start && $0.time <= now }.map { GlideModel.Point(t: $0.time.hours(since: start), used: $0.used) }
+        // No even-pace diagonal: the meter above marks even pace.
+        var g = GlideModel(hours: hours, windowStart: start, nowT: nowT, points: [.init(t: 0, used: 0)] + climb + [.init(t: nowT, used: s.used)],
+                           projectionEnd: .init(t: nowT, remaining: s.remaining), state: state, evenPaceFrom: nil)
+        if s.outlook == .runsOut, let out = s.runsOutAt {
+            g.projectionEnd = .init(t: out.hours(since: start), remaining: 0)
+            g.runsOut = true
+        } else if s.outlook != .blocked, let left = s.leftAtReset {
+            g.projectionEnd = .init(t: hours, remaining: left)
+            if left >= 0.005 { g.endLabel = "\(left.percent) left at reset" }
+        }
+        return g
+    }
+
+    /// The session graph between sessions: the last day, where each session dips as it's used and refills at its
+    /// reset. Nil when there's nothing to show.
+    private func trailGlide(_ past: [SessionRecord]) -> GlideModel? {
+        let origin = now - Self.sessionTrailHours * 3600, hours = now.hours(since: origin)
+        var points: [GlideModel.Point] = [], lastReset = Date.distantPast
+        func add(_ date: Date, _ used: Double, refill: Bool = false) { points.append(.init(t: date.hours(since: origin), used: used, refill: refill)) }
+        for r in past.sorted(by: { $0.start < $1.start }) where r.resetsAt > origin && r.resetsAt <= now {
+            // A session starts empty with its first message, fills up, and refills at its reset. A start
+            // is the reset less five hours, and resets drift by a moment between readings: one that falls
+            // just before the last reset would be drawn inside the session before it.
+            let start = max(r.start, lastReset)
+            add(start, 0)
+            // Saved before samples were kept: only the peak is known, so the climb is drawn as a gap.
+            if r.samples.isEmpty { add(r.hitLimitAt ?? r.resetsAt, r.peakUsed) }
+            for s in r.samples where s.time > start && s.time <= r.resetsAt { add(s.time, s.used) }
+            let last = points[points.count - 1]
+            if last.t < r.resetsAt.hours(since: origin) { add(r.resetsAt, last.used) }
+            add(r.resetsAt, 0, refill: true)
+            lastReset = r.resetsAt
+        }
+        guard points.contains(where: { $0.used > 0 && $0.t > 0 }) else { return nil }
+        add(now, 0)
+        // Clip to the chart: the last point before its left edge stands in at the edge.
+        if let before = points.lastIndex(where: { $0.t < 0 }) {
+            points.removeFirst(before)
+            points[0].t = 0
+        }
+        if points[0].t > 0.1, points[0].used == 0 { points.insert(.init(t: 0, used: 0), at: 0) }
+        return GlideModel(hours: hours, windowStart: origin, nowT: hours, points: points, projectionEnd: .init(t: hours, remaining: 1),
+                          state: .plenty, evenPaceFrom: nil)
+    }
+
+    /// "<1m", "48m", "2h", "2h 12m".
+    public static func hoursMinutes(_ seconds: TimeInterval) -> String {
+        let minutes = Int((max(0, seconds) / 60).rounded())
+        if minutes < 60 { return minutes < 1 ? "<1m" : "\(minutes)m" }
+        return "\(minutes / 60)h" + (minutes % 60 == 0 ? "" : " \(minutes % 60)m")
+    }
+
+    // MARK: What's spending it
+
     /// Live runs shown by name in "What's spending it"; the rest count as other sessions.
-    public nonisolated static let spendRunsShown = 3
+    static let spendRunsShown = 3
 
     /// The 5-hour window's current spend split by live run, then everything else. Nil when no
     /// live run is spending the provider.
-    public func spendSplit(_ runs: [RunSpend]) -> SpendSplitModel? {
-        let live = runs.filter { $0.share >= 0.005 }.sorted { ($0.share, $1.title) > ($1.share, $0.title) }
+    func spendSplit(_ runs: [RunSpend]) -> SpendSplitModel? {
+        let live = runs.filter { $0.share >= 0.005 }.sorted { ($0.share, $1.title) > ($1.share, $0.title) }.prefix(Self.spendRunsShown)
         guard !live.isEmpty else { return nil }
-        let shown = Array(live.prefix(Self.spendRunsShown))
         // Rates come from slightly different windows: never more than the whole.
-        let total = shown.reduce(0) { $0 + $1.share }
-        let scale = total > 1 ? 1 / total : 1
-        var shares = shown.map { $0.share * scale }
-        let other = max(0, 1 - shares.reduce(0, +))
-        if other >= 0.005 { shares.append(other) }
-        let percents = Self.wholePercents(shares)
-        var slices = zip(shown, percents).enumerated().map { i, pair in
-            SpendSplitModel.Slice(label: pair.0.title, share: shares[i], percent: "\(pair.1)%", isOther: false)
-        }
-        if other >= 0.005 {
-            slices.append(SpendSplitModel.Slice(label: "other sessions", share: other, percent: "\(percents.last ?? 0)%", isOther: true))
-        }
-        return SpendSplitModel(title: "What's spending it", slices: slices)
+        let scale = 1 / max(1, live.reduce(0) { $0 + $1.share })
+        var slices = live.map { SpendSplitModel.Slice(label: $0.title, share: $0.share * scale) }
+        let other = max(0, 1 - slices.reduce(0) { $0 + $1.share })
+        if other >= 0.005 { slices.append(.init(label: "other sessions", share: other, isOther: true)) }
+        for (i, percent) in Self.wholePercents(slices.map(\.share)).enumerated() { slices[i].percent = "\(percent)%" }
+        return SpendSplitModel(slices: slices)
     }
 
     /// Whole percents that add up to 100 (largest remainder).
-    nonisolated static func wholePercents(_ shares: [Double]) -> [Int] {
+    static func wholePercents(_ shares: [Double]) -> [Int] {
         let sum = shares.reduce(0, +)
         guard sum > 0 else { return shares.map { _ in 0 } }
         let exact = shares.map { $0 / sum * 100 }
@@ -246,315 +269,165 @@ public struct Presenter {
         return out
     }
 
-    /// Hours of 5-hour headroom the session graph shows between sessions, ending now.
-    public nonisolated static let sessionTrailHours: Double = 24
-
-    /// The 5-hour session graph. While a session runs it spans that session, start to reset, so now
-    /// sits where it is in the window and the forecast runs on to the reset. Between sessions it is
-    /// the last day: each session dips as it's used and refills at its reset. Nil when there's nothing to show.
-    private func sessionGlide(_ f: SessionForecast, samples: [UsageSample], past: [SessionRecord], state: PacingState) -> GlideModel? {
-        let live: (start: Date, reset: Date)? = f.isActive ? f.startedAt.flatMap { s in f.resetsAt.map { (s, $0) } } : nil
-        let end = live?.reset ?? now
-        let origin = live?.start ?? end.addingTimeInterval(-Self.sessionTrailHours * 3600)
-        let hours = end.timeIntervalSince(origin) / 3600
-        func t(_ d: Date) -> Double { d.timeIntervalSince(origin) / 3600 }
-
-        var points: [GlideModel.Point] = []
-        var lastReset: Date?
-        // A session starts empty with its first message, fills up, and refills at its reset. A start
-        // is the reset less five hours, and resets drift by a moment between readings: one that falls
-        // just before the last reset would be drawn inside the session before it.
-        func add(start: Date, samples: [UsageSample], until: Date) {
-            let start = max(start, lastReset ?? start)
-            points.append(GlideModel.Point(t: t(start), used: 0))
-            points += samples.filter { $0.time > start && $0.time <= until }.map { GlideModel.Point(t: t($0.time), used: $0.used) }
-        }
-        for record in past.sorted(by: { $0.start < $1.start }) where live == nil && record.resetsAt > origin && record.resetsAt <= now {
-            let before = points.count
-            if record.samples.isEmpty {
-                // Saved before samples were kept: only the peak is known, so the climb is drawn as a gap.
-                points.append(GlideModel.Point(t: t(max(record.start, lastReset ?? record.start)), used: 0))
-                points.append(GlideModel.Point(t: t(record.hitLimitAt ?? record.resetsAt), used: record.peakUsed))
-            } else {
-                add(start: record.start, samples: record.samples, until: record.resetsAt)
-            }
-            guard points.count > before, let last = points.last else { continue }
-            if last.t < t(record.resetsAt) { points.append(GlideModel.Point(t: t(record.resetsAt), used: last.used)) }
-            points.append(GlideModel.Point(t: t(record.resetsAt), used: 0, refill: true))
-            lastReset = record.resetsAt
-        }
-        let pastDip = points.contains { $0.used > 0 && $0.t > 0 }
-
-        var nowT = t(now)
-        var projection = (t: nowT, remaining: 1.0)
-        var runsOut = false
-        var label: String? = nil
-        if let live {
-            add(start: live.start, samples: samples, until: now)
-            points.append(GlideModel.Point(t: nowT, used: f.used))
-            projection = (nowT, f.remaining)
-            if f.outlook == .blocked {
-                projection = (nowT, 0)
-            } else if let out = f.runsOutAt {
-                projection = (t(out), 0)
-                runsOut = true
-            } else if let left = f.leftAtReset {
-                projection = (hours, left)
-                if left >= 0.005 { label = "\(percent(left)) left at reset" }
-            }
-        } else {
-            // Between sessions the headroom is full; with no earlier dips there's nothing to graph.
-            guard pastDip else { return nil }
-            nowT = hours
-            points.append(GlideModel.Point(t: nowT, used: 0))
-        }
-        // Clip to the chart: the last point before its left edge stands in at the edge.
-        if let lastBefore = points.lastIndex(where: { $0.t < 0 }) {
-            points[lastBefore].t = 0
-            points.removeFirst(lastBefore)
-        }
-        if points.first.map({ $0.t > 0.1 && $0.used == 0 }) ?? false { points.insert(GlideModel.Point(t: 0, used: 0), at: 0) }
-
-        var g = GlideModel(hours: hours, windowStart: origin, nowT: nowT, points: points, projectionEnd: projection,
-                           runsOut: runsOut, endLabel: label, state: state)
-        // No even-pace diagonal: the meter above marks even pace.
-        g.evenPaceFrom = nil
-        return g
-    }
-
-    /// "<1m", "48m", "2h", "2h 12m".
-    public static func hoursMinutes(_ seconds: TimeInterval) -> String {
-        let minutes = Int((max(0, seconds) / 60).rounded())
-        if minutes < 1 { return "<1m" }
-        if minutes < 60 { return "\(minutes)m" }
-        return minutes % 60 == 0 ? "\(minutes / 60)h" : "\(minutes / 60)h \(minutes % 60)m"
-    }
+    // MARK: The glide
 
     /// A limit's history as chart points, in hours since `start`, up to now.
-    private func points(_ samples: [UsageSample], from begin: Date, start: Date, used: Double) -> [GlideModel.Point] {
-        func t(_ d: Date) -> Double { d.timeIntervalSince(start) / 3600 }
-        var points = samples.filter { $0.time >= begin && $0.time <= now }.map { GlideModel.Point(t: t($0.time), used: $0.used) }
-        if points.first.map({ $0.t - t(begin) > 0.5 }) ?? true { points.insert(GlideModel.Point(t: t(begin), used: 0), at: 0) }
-        points.append(GlideModel.Point(t: t(now), used: used))
-        return points
+    private func points(_ a: PacingAnalysis, _ samples: [UsageSample], since start: Date) -> [GlideModel.Point] {
+        let begin = a.windowStart, beginT = begin.hours(since: start)
+        var points = samples.filter { $0.time >= begin && $0.time <= now }.map { GlideModel.Point(t: $0.time.hours(since: start), used: $0.used) }
+        if points.first.map({ $0.t - beginT > 0.5 }) ?? true { points.insert(.init(t: beginT, used: 0), at: 0) }
+        return points + [.init(t: now.hours(since: start), used: 1 - a.remaining)]
     }
 
-    /// Another limit's line on the lead's chart.
-    private func ghost(_ e: LimitStack.Entry, start: Date, samples: [UsageSample]) -> GlideModel.Ghost {
-        GlideModel.Ghost(points: points(samples, from: e.analysis.windowStart, start: start, used: 1 - e.left),
-                         label: "\(shortName(e)) \(percent(e.left))")
-    }
-
-    private func glide(_ a: PacingAnalysis, samples: [UsageSample], state: PacingState, paused: Bool) -> GlideModel {
-        let hours = a.duration / 3600
-        let nowT = a.elapsed * hours
-        let points = points(samples, from: a.windowStart, start: a.windowStart, used: 1 - a.remaining)
-        var end = (t: nowT, remaining: a.remaining)
-        var runsOut = false
-        var label: String? = nil
-        if a.rule == .exhausted {
-            end = (nowT, 0)
-        } else if paused {
-            // Nothing is being spent until the session resets: no line ahead of now.
-        } else if let runOut = a.runsOutAt {
-            end = (runOut.timeIntervalSince(a.windowStart) / 3600, 0)
-            runsOut = true
-            label = "runs out " + TimeFormat.shortDayTime(runOut, now: now, calendar: calendar, locale: locale)
-        } else if let unused = a.projectedUnusedAtReset {
-            end = (hours, unused)
-            if unused >= 0.005 { label = "\(percent(unused)) renews unused" }
+    private func glide(_ a: PacingAnalysis, samples: [UsageSample], paused: Bool) -> GlideModel {
+        let hours = a.duration / 3600, nowT = a.elapsed * hours
+        var g = GlideModel(hours: hours, windowStart: a.windowStart, nowT: nowT, points: points(a, samples, since: a.windowStart),
+                           projectionEnd: .init(t: nowT, remaining: a.isOut ? 0 : a.remaining), state: a.state)
+        // Nothing is being spent once it's out, or until a paused session resets: no line ahead of now.
+        guard !a.isOut, !paused else { return g }
+        if let out = a.runsOutAt {
+            g.projectionEnd = .init(t: out.hours(since: a.windowStart), remaining: 0)
+            g.runsOut = true
+            g.endLabel = "runs out " + shortDayTime(out)
         } else {
-            // No burn history yet: project at even pace.
-            end = (hours, max(0, a.remaining - a.timeFraction))
+            // With no burn history yet, project at even pace.
+            g.projectionEnd = .init(t: hours, remaining: a.projectedUnusedAtReset ?? max(0, a.remaining - a.timeFraction))
+            if let unused = a.projectedUnusedAtReset, unused >= 0.005 { g.endLabel = "\(unused.percent) renews unused" }
         }
-        return GlideModel(hours: hours, windowStart: a.windowStart, nowT: nowT, points: points, projectionEnd: end,
-                          runsOut: runsOut, endLabel: label, state: state)
+        return g
     }
 
     // MARK: Limits chart: the lane and its keys
 
-    /// "Tue 9 AM – 2 PM".
-    private func sessionSpan(_ start: Date, _ reset: Date) -> String {
-        TimeFormat.weekdayShort(start, calendar: calendar, locale: locale) + " " + shortClock(start) + " – " + shortClock(reset)
-    }
-
     /// The 5-hour lane: every stored session that overlaps the window, clipped to it, plus the one running now.
-    public func sessionLane(_ g: GlideModel, forecast f: SessionForecast, status: SessionStatus?, input: PaceInput) -> LimitsLaneModel {
-        let start = g.windowStart, hours = g.hours
-        func t(_ d: Date) -> Double { d.timeIntervalSince(start) / 3600 }
-        let liveStart = f.isActive ? f.startedAt : nil
+    private func sessionLane(_ g: GlideModel, session f: SessionForecast, input: PaceInput) -> LimitsLaneModel {
+        func t(_ d: Date) -> Double { d.hours(since: g.windowStart) }
+        /// "Tue 9 AM – 2 PM".
+        func span(_ start: Date, _ reset: Date) -> String { "\(weekdayShort(start)) \(shortClock(start)) – \(shortClock(reset))" }
+        func paused(_ hit: Date, _ reset: Date) -> String { " · hit the limit, paused \(shortClock(hit)) until \(shortClock(reset))" }
 
-        var sessions: [LaneSession] = []
-        for r in input.pastSessions.sorted(by: { $0.start < $1.start }) {
-            let s = max(0, t(r.start)), e = min(hours, t(r.resetsAt))
-            guard e > s, r.start < now else { continue }
+        var lane = LimitsLaneModel(kind: .sessions, hours: g.hours, warnAt: policy.sessionAmber)
+        for r in input.pastSessions.sorted(by: { $0.start < $1.start }) where r.start < now {
+            let start = max(0, t(r.start)), end = min(g.hours, t(r.resetsAt)), peak = min(max(r.peakUsed, 0), 1)
             // The running session comes from the reading; a stored copy of it (its reset drifts) would draw it twice.
-            if let live = liveStart, r.resetsAt > live.addingTimeInterval(600) { continue }
-            let peak = min(max(r.peakUsed, 0), 1)
-            var tip = sessionSpan(r.start, r.resetsAt)
-            if r.hitLimit {
-                tip += r.hitLimitAt.map { " · hit the limit, paused \(shortClock($0)) until \(shortClock(r.resetsAt))" } ?? " · hit the limit"
-            } else {
-                tip += " · peaked at \(percent(peak))"
-            }
-            sessions.append(LaneSession(start: s, end: e, peak: peak, hitLimit: r.hitLimit, tooltip: tip))
+            guard end > start, f.startedAt.map({ r.resetsAt <= $0 + 600 }) ?? true else { continue }
+            let what = !r.hitLimit ? " · peaked at \(peak.percent)" : r.hitLimitAt.map { paused($0, r.resetsAt) } ?? " · hit the limit"
+            lane.sessions.append(LaneSession(start: start, end: end, peak: peak, hitLimit: r.hitLimit, tooltip: span(r.start, r.resetsAt) + what))
         }
-
-        var current: LaneCurrentSession? = nil
-        if let s0 = liveStart, let reset = f.resetsAt, t(reset) > 0, t(s0) < hours {
-            let level = status?.level ?? SessionLevel(used: f.used, policy: policy)
+        if let start = f.startedAt, let reset = f.resetsAt, t(reset) > 0, t(start) < g.hours {
             let blocked = f.outlook == .blocked
-            let projected = blocked ? nil : f.burnPerHour.map { min(1, f.used + $0 * f.timeLeft / 3600) }
-            var tip = sessionSpan(s0, reset)
+            let what: String
             if blocked {
-                let hit = (input.samples[LimitWindow.sessionID()] ?? []).first { $0.used >= 1 && $0.time >= s0 }?.time
-                tip += hit.map { " · hit the limit, paused \(shortClock($0)) until \(shortClock(reset))" } ?? " · hit the limit, paused until \(shortClock(reset))"
+                let hit = (input.samples[LimitWindow.sessionID()] ?? []).first { $0.used >= 1 && $0.time >= start }?.time
+                what = hit.map { paused($0, reset) } ?? " · hit the limit, paused until \(shortClock(reset))"
             } else {
-                tip += " · \(percent(f.used)) used so far"
-                if let out = f.runsOutAt {
-                    tip += " · runs out around \(clock(out))"
-                } else if let p = projected {
-                    tip += " · about \(percent(p)) used by the reset"
-                }
+                what = " · \(f.used.percent) used so far"
+                    + (f.runsOutAt.map { " · runs out around \(clock($0))" } ?? f.projectedUsed.map { " · about \($0.percent) used by the reset" } ?? "")
             }
-            current = LaneCurrentSession(start: max(0, t(s0)), end: min(hours, t(reset)), used: min(max(f.used, 0), 1),
-                                         projectedUsed: projected, runsOutAt: blocked ? nil : f.runsOutAt.map(t).flatMap { $0 <= hours ? $0 : nil },
-                                         level: level, tooltip: tip)
+            lane.current = LaneCurrentSession(start: max(0, t(start)), end: min(g.hours, t(reset)), used: f.used, projectedUsed: f.projectedUsed,
+                                              runsOutAt: blocked ? nil : f.runsOutAt.map(t).flatMap { $0 <= g.hours ? $0 : nil },
+                                              level: f.level, tooltip: span(start, reset) + what)
         }
-        return LimitsLaneModel(kind: .sessions, hours: hours, sessions: sessions, current: current, warnAt: policy.sessionAmber)
+        return lane
     }
 
     /// Used share at hour `t` along the glide's history (held flat before the first point and after the last).
-    nonisolated static func usedAt(_ t: Double, in points: [GlideModel.Point]) -> Double {
+    private static func usedAt(_ t: Double, in points: [GlideModel.Point]) -> Double {
         let pts = points.sorted { $0.t < $1.t }
-        guard let first = pts.first, let last = pts.last else { return 0 }
-        if t <= first.t { return first.used }
-        if t >= last.t { return last.used }
-        let i = pts.lastIndex { $0.t <= t } ?? 0
-        let a = pts[i], b = pts[min(i + 1, pts.count - 1)]
-        return b.t > a.t ? a.used + (b.used - a.used) * (t - a.t) / (b.t - a.t) : b.used
+        guard let i = pts.lastIndex(where: { $0.t <= t }) else { return pts.first?.used ?? 0 }
+        guard i + 1 < pts.count else { return pts[i].used }
+        let a = pts[i], b = pts[i + 1]
+        return a.used + (b.used - a.used) * (t - a.t) / (b.t - a.t)
     }
 
     /// The daily-use lane, for plans without a 5-hour window: one bar per local day, the share of the
     /// window that day used (the drop in what's left across it), against an even day's share.
-    public func dailyLane(_ g: GlideModel, period: String = "week") -> LimitsLaneModel {
+    func dailyLane(_ g: GlideModel, period: String = "week") -> LimitsLaneModel {
         let hours = max(g.hours, 1)
-        var bounds: [Double] = [0]
-        var day = calendar.startOfDay(for: g.windowStart)
-        while let next = calendar.date(byAdding: .day, value: 1, to: day) {
+        var bounds: [Double] = [0], day = calendar.startOfDay(for: g.windowStart)
+        while let next = calendar.date(byAdding: .day, value: 1, to: day), next.hours(since: g.windowStart) < hours - 0.01 {
             day = next
-            let h = day.timeIntervalSince(g.windowStart) / 3600
-            if h >= hours - 0.01 { break }
-            if h > 0.01 { bounds.append(h) }
+            if day.hours(since: g.windowStart) > 0.01 { bounds.append(day.hours(since: g.windowStart)) }
         }
-        bounds.append(hours)
-        let days = zip(bounds, bounds.dropFirst()).map { x0, x1 -> LaneDay in
-            let even = (x1 - x0) / hours
-            let isToday = g.nowT >= x0 && g.nowT < x1
-            let name = TimeFormat.weekdayLong(g.windowStart.addingTimeInterval((x0 + x1) / 2 * 3600), calendar: calendar, locale: locale)
-            guard x0 < g.nowT else { return LaneDay(start: x0, end: x1, used: nil, even: even, isToday: false, isHeavy: false) }
-            let used = max(0, Self.usedAt(min(x1, g.nowT), in: g.points) - Self.usedAt(x0, in: g.points))
-            return LaneDay(start: x0, end: x1, used: used, even: even, isToday: isToday, isHeavy: used > even * 1.5,
-                           label: used >= 0.005 ? percent(used) : nil,
-                           tooltip: "\(name)\(isToday ? " so far" : "") · \(percent(used)) of the \(period) (an even day is \(percent(even)))")
+        let days = zip(bounds, bounds.dropFirst() + [hours]).map { start, end -> LaneDay in
+            var lane = LaneDay(start: start, end: end, even: (end - start) / hours)
+            guard start < g.nowT else { return lane }
+            let used = max(0, Self.usedAt(min(end, g.nowT), in: g.points) - Self.usedAt(start, in: g.points))
+            lane.used = used
+            lane.isToday = g.nowT < end
+            let name = weekdayLong(g.windowStart + (start + end) / 2 * 3600) + (lane.isToday ? " so far" : "")
+            lane.tooltip = "\(name) · \(used.percent) of the \(period) (an even day is \(lane.even.percent))"
+            return lane
         }
         return LimitsLaneModel(kind: .daily, hours: hours, days: days, warnAt: policy.sessionAmber)
     }
 
     /// The keys row: the lead's line, the other limits' thin ones, then what the lane shows.
-    public func limitsKeys(_ stack: LimitStack, lane: LimitsLaneModel?) -> [LimitsKey] {
-        var keys = [LimitsKey(mark: .line, text: longName(stack.lead))]
-        keys += stack.ghosts.map { LimitsKey(mark: .ghost, text: longName($0)) }
-        switch lane?.kind {
-        case .sessions?:
-            keys.append(LimitsKey(mark: .bar, text: "5-hour sessions"))
-            let hits = lane?.limitHits ?? 0
-            if hits > 0 { keys.append(LimitsKey(mark: .cross, text: hits == 1 ? "1 limit hit" : "\(hits) limits hit")) }
-        case .daily?:
-            keys.append(LimitsKey(mark: .bar, text: "Each day's share"))
-        case nil:
-            break
-        }
+    private func keys(_ stack: LimitStack, lane: LimitsLaneModel?) -> [LimitsKey] {
+        var keys = [LimitsKey(mark: .line, text: longName(stack.lead))] + stack.ghosts.map { LimitsKey(mark: .ghost, text: longName($0)) }
+        guard let lane else { return keys }
+        keys.append(LimitsKey(mark: .bar, text: lane.kind == .sessions ? "5-hour sessions" : "Each day's share"))
+        let hits = lane.limitHits
+        if hits > 0 { keys.append(LimitsKey(mark: .cross, text: hits == 1 ? "1 limit hit" : "\(hits) limits hit")) }
         return keys
     }
 
     // MARK: The lead's caption and the other limits
 
     /// "This week", "This month", "Fable", "Claude + GPT".
-    func longName(_ e: LimitStack.Entry) -> String {
-        e.isScoped ? e.window.shortLabel : e.window.isMonthly ? "This month" : "This week"
-    }
+    private func longName(_ a: PacingAnalysis) -> String { a.isScoped ? a.shortLabel : "This \(a.period)" }
 
     /// "Week", "Month", "Fable", "Claude + GPT".
-    func shortName(_ e: LimitStack.Entry) -> String {
-        e.isScoped ? e.window.shortLabel : e.window.isMonthly ? "Month" : "Week"
-    }
+    private func shortName(_ a: PacingAnalysis) -> String { a.isScoped ? a.shortLabel : a.period.capitalized }
 
     /// What the all-models week covers, said only beside limits that cover less.
     private func coverage(_ stack: LimitStack) -> String { stack.broadCoversAll ? "all models" : "Gemini models" }
 
     /// The line under the big number and its shorter forms, best first.
-    func heroCaptions(_ stack: LimitStack) -> [[String]] {
-        let lead = stack.lead
-        let period = lead.window.isMonthly ? "this month" : "this week"
+    private func heroCaptions(_ stack: LimitStack) -> [[String]] {
+        let lead = stack.lead, period = "this \(lead.period)", full = lead.label ?? "Model", short = lead.shortLabel
         guard lead.isScoped else {
             return (stack.scoped.isEmpty ? [] : [["left \(period) · \(coverage(stack))"]]) + [["left \(period)"], ["left", period]]
         }
-        let full = lead.window.label ?? "Model", short = lead.window.shortLabel
-        var out = [["\(full) left \(period)"], ["\(full) left", period]]
-        if short != full { out += [["\(short) left \(period)"], ["\(short) left", period]] }
-        return out + [["\(short) left"], [short]]
+        return (short == full ? [short] : [full, short]).flatMap { [["\($0) left \(period)"], ["\($0) left", period]] } + [["\(short) left"], [short]]
     }
 
     /// The tiles under the reservoir: the 5-hour session, then the stack's siblings in their order.
-    public func siblings(_ stack: LimitStack, forecast f: SessionForecast?) -> [SiblingModel] {
+    private func siblings(_ stack: LimitStack) -> [SiblingModel] {
         var out: [SiblingModel] = []
-        if let s = stack.session, let f {
-            var m = SiblingModel(id: LimitWindow.sessionID(), kind: .session, name: "5-hour", shortName: "5h",
-                                 percentLeft: Int((s.remaining * 100).rounded()), lines: [], moot: stack.broadIsOut)
-            switch s.level {
-            case .blocked:
-                m.lines = [s.resetsAt.map { "back \(clock($0))" } ?? "paused"]
-                m.warning = .veryTight
-            case .amber, .rose:
-                m.lines = [s.resetsAt.map { "resets in \(Self.hoursMinutes($0.timeIntervalSince(now)))" } ?? ""]
+        let lead = stack.lead, waits = stack.broadIsOut
+        if let s = stack.session {
+            var m = SiblingModel(id: LimitWindow.sessionID(), kind: .session, name: "5-hour", shortName: "5h", percentLeft: s.remaining.wholePercent, moot: waits)
+            let left = Self.hoursMinutes(s.timeLeft), reset = s.resetsAt.map(clock)
+            if s.level >= .amber {
                 m.warning = s.level == .amber ? .tight : .veryTight
-            case .normal:
-                if f.isActive, let resets = s.resetsAt {
-                    m.lines = ["resets \(clock(resets))"]
-                    m.note = "\(Self.hoursMinutes(resets.timeIntervalSince(now))) to reset"
-                } else {
-                    m.lines = ["starts with your next message", "not started"]
-                }
+                m.lines = [s.level == .blocked ? reset.map { "back \($0)" } ?? "paused" : reset == nil ? "" : "resets in \(left)"]
+            } else if s.isActive, let reset {
+                (m.lines, m.note) = (["resets \(reset)"], "\(left) to reset")
+            } else {
+                m.lines = ["starts with your next message", "not started"]
             }
             out.append(m)
         }
-        for e in stack.siblings {
-            let at = e.hasRenewal ? TimeFormat.shortDayTime(e.analysis.resetsAt, now: now, calendar: calendar, locale: locale) : nil
-            // Only worth saying when it isn't the date already on the reservoir's tag.
-            let differs = e.hasRenewal && abs(e.analysis.resetsAt.timeIntervalSince(stack.lead.analysis.resetsAt)) > 300
-            let renews = differs ? at : nil
-            var m = SiblingModel(id: e.window.id, kind: e.isScoped ? .scoped : .broad, name: longName(e), shortName: shortName(e),
-                                 percentLeft: Int((e.left * 100).rounded()), lines: [], quiet: e.role == .quiet, moot: e.role == .moot)
-            let uses = e.isScoped && e.window.isActive
-            m.inUse = uses && !e.isOut
-            if e.role != .quiet, e.isOut || e.state >= .tight { m.warning = e.isOut ? .veryTight : e.state }
-            if e.role == .moot {
-                let period = stack.broad?.window.isMonthly == true ? "month" : "week"
-                m.lines = ["waits for the \(period)", "waits"]
-            } else if e.isScoped, e.isOut {
-                let out = uses ? "Out" : "Out · not in use"
-                m.lines = (renews.map { uses ? ["Out · back \($0)", "back \($0)"] : ["Out · not in use · back \($0)", "Out · back \($0)"] } ?? []) + [out, "Out"]
-            } else if e.isScoped {
-                let use = uses ? "in use" : "not in use"
-                m.lines = renews.map { uses ? ["renews \($0)", use] : ["not in use · renews \($0)", "renews \($0)", use] } ?? [use]
+        for a in stack.siblings {
+            let uses = a.isScoped && a.isActive, quiet = stack.isQuiet(a)
+            var m = SiblingModel(id: a.id, kind: a.isScoped ? .scoped : .broad, name: longName(a), shortName: shortName(a),
+                                 percentLeft: a.remaining.wholePercent, inUse: uses && !a.isOut, quiet: quiet, moot: waits)
+            if !quiet, a.isOut || a.state >= .tight { m.warning = a.isOut ? .veryTight : a.state }
+            // The renewal is only worth saying when it isn't the date already on the reservoir's tag.
+            let at = a.hasRenewal && abs(a.resetsAt.timeIntervalSince(lead.resetsAt)) > 300 ? shortDayTime(a.resetsAt) : nil
+            if waits {
+                m.lines = ["waits for the \(lead.period)", "waits"]
+            } else if a.isScoped, a.isOut {
+                let what = uses ? "Out" : "Out · not in use"
+                m.lines = (at.map { ["\(what) · back \($0)", uses ? "back \($0)" : "Out · back \($0)"] } ?? []) + [what, "Out"]
             } else {
-                let what = e.isOut ? "Out" : coverage(stack)
-                m.lines = (renews.map { ["\(what) · renews \($0)", "renews \($0)"] } ?? []) + [what]
+                let what = uses ? "in use" : a.isScoped ? "not in use" : a.isOut ? "Out" : coverage(stack)
+                m.lines = (at.map { (uses ? [] : ["\(what) · renews \($0)"]) + ["renews \($0)"] } ?? []) + [what]
             }
-            if stack.scopesDrawFromWeek, e.role != .moot {
-                if e.isScoped, !stack.lead.isScoped, !e.isOut { m.note = "draws from your week too" }
-                if !e.isScoped, stack.lead.isScoped { m.note = "\(stack.lead.window.shortLabel) draws from this too" }
+            if stack.scopesDrawFromWeek, !waits {
+                if a.isScoped, !lead.isScoped, !a.isOut { m.note = "draws from your week too" }
+                if !a.isScoped, lead.isScoped { m.note = "\(lead.shortLabel) draws from this too" }
             }
             out.append(m)
         }
@@ -566,71 +439,49 @@ public struct Presenter {
     /// At most one, and only for a consequence: the model in use has run out, or the week renewed early.
     private func callout(_ stack: LimitStack, earlyResetAt: Date?) -> CalloutModel? {
         let lead = stack.lead
-        if lead.isScoped, lead.isOut, lead.window.isActive, !stack.isSessionBlocked {
+        if lead.isScoped, lead.isOut, lead.isActive, !stack.isSessionBlocked {
             guard let broad = stack.broad, !broad.isOut else { return CalloutModel(kind: .limitOut, text: "Other models still work") }
-            let rest = stack.broadCoversAll ? "Other models still work · \(percent(broad.left)) of your \(broad.window.isMonthly ? "month" : "week") left"
-                : "Gemini models still work · \(percent(broad.left)) of the week left"
-            return CalloutModel(kind: .limitOut, text: rest)
+            let left = broad.remaining.percent
+            return CalloutModel(kind: .limitOut, text: stack.broadCoversAll ? "Other models still work · \(left) of your \(broad.period) left"
+                : "Gemini models still work · \(left) of the week left")
         }
-        if let early = earlyResetAt, !lead.isOut {
-            let day = TimeFormat.weekdayShort(early, calendar: calendar, locale: locale)
-            let next = TimeFormat.dayAndClock(lead.analysis.resetsAt, now: now, calendar: calendar, locale: locale)
-            return CalloutModel(kind: .earlyReset, text: "Reset early on \(day) · new week to \(next)")
-        }
-        return nil
+        guard let earlyResetAt, !lead.isOut else { return nil }
+        return CalloutModel(kind: .earlyReset, text: "Reset early on \(weekdayShort(earlyResetAt)) · new week to \(dayAndClock(lead.resetsAt))")
     }
 
     private func creditsRow(_ r: LimitReading) -> DetailRowModel? {
         let total = r.totalResetCredits
         guard total > 0 else { return nil }
-        let sorted = r.resetCredits.sorted { ($0.expiresAt ?? .distantFuture) < ($1.expiresAt ?? .distantFuture) }
-        let horizon = policy.creditExpiryHighlight
-        let soon = sorted.filter { $0.expiresAt.map { $0.timeIntervalSince(now) <= horizon && $0 > now } ?? false }
-        let tooltip = sorted.map { c in
-            let name = c.title ?? "Reset credit"
-            let count = c.count > 1 ? " ×\(c.count)" : ""
-            let exp = c.expiresAt.map { "expires " + TimeFormat.dayAndClock($0, now: now, calendar: calendar, locale: locale) } ?? "no expiry"
-            return "\(name)\(count) · \(exp)"
+        let tooltip = r.resetCredits.sorted { ($0.expiresAt ?? .distantFuture) < ($1.expiresAt ?? .distantFuture) }.map { c in
+            "\(c.title ?? "Reset credit")\(c.count > 1 ? " ×\(c.count)" : "") · " + (c.expiresAt.map { "expires " + dayAndClock($0) } ?? "no expiry")
         }.joined(separator: "\n")
-        if let first = soon.first, let exp = first.expiresAt {
-            // Only the credits lapsing at that soonest moment; later ones are in the tooltip.
-            let n = soon.filter { $0.expiresAt == exp }.reduce(0) { $0 + $1.count }
-            return DetailRowModel(icon: .hourglass(highlight: true), label: "Reset credits",
-                                  value: "\(n) \(n == 1 ? "lapses" : "lapse") in \(TimeFormat.compact(exp.timeIntervalSince(now)))",
-                                  suffix: "\(total) total", highlight: true, tooltip: tooltip.isEmpty ? nil : tooltip)
+        var row = DetailRowModel(icon: .hourglass, label: "Reset credits", value: "\(total) available", tooltip: tooltip.nonEmpty)
+        // Only the credits lapsing at the soonest moment; later ones are in the tooltip.
+        if let next = r.nextCreditExpiry(now), next.timeIntervalSince(now) <= policy.creditExpiryHighlight {
+            let n = r.credits { $0 == next }
+            row.value = "\(n) \(n == 1 ? "lapses" : "lapse") in \(TimeFormat.compact(next.timeIntervalSince(now)))"
+            row.suffix = "\(total) total"
+            row.highlight = true
         }
-        return DetailRowModel(icon: .hourglass(highlight: false), label: "Reset credits", value: "\(total) available",
-                              suffix: nil, tooltip: tooltip.isEmpty ? nil : tooltip)
+        return row
     }
 
-    private func retryDetail(_ f: Fault, age: TimeInterval? = nil) -> String? {
-        let ageText = age.map { " · reading is \(TimeFormat.compact($0)) old" } ?? ""
+    private func retryDetail(_ f: Fault?, age: TimeInterval? = nil) -> String? {
         switch f {
-        case .enterprise, .apiKeyLogin: return nil
-        default: return "Retrying automatically" + ageText
+        case .enterprise, .apiKeyLogin, nil: nil
+        default: "Retrying automatically" + (age.map { " · reading is \(TimeFormat.compact($0)) old" } ?? "")
         }
     }
+}
 
-    private func sourceLabel(_ s: ReadingSource) -> String {
-        switch s {
+extension ReadingSource {
+    fileprivate var title: String {
+        switch self {
         case .api: "usage API"
         case .appServer: "Codex app-server"
         case .passiveLog: "Codex session log"
         case .cliText: "claude /usage"
         case .cliUsage: "agy usage"
         }
-    }
-
-    func clock(_ d: Date) -> String { TimeFormat.clock(d, calendar: calendar, locale: locale) }
-    func shortClock(_ d: Date) -> String { TimeFormat.shortClock(d, calendar: calendar, locale: locale) }
-
-    public func percent(_ f: Double) -> String { "\(Int((max(0, f) * 100).rounded()))%" }
-
-    public init(now: Date, calendar: Calendar = Display.calendar, locale: Locale = Display.locale, policy: PacingPolicy = .standard, options: PresentationOptions = PresentationOptions()) {
-        self.now = now
-        self.calendar = calendar
-        self.locale = locale
-        self.policy = policy
-        self.options = options
     }
 }

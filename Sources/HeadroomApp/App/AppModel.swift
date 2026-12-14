@@ -540,14 +540,9 @@ final class AppModel {
         guard let reading = input.reading else { return input }
         let now = Date(), start = reading.headline?.windowStart
         if let acct = history.account(p, reading.accountKey) {
-            input.samples = acct.windows.mapValues(\.samples)
-            if let session = acct.session { input.samples[LimitWindow.sessionID()] = session.samples }
-            // The session trail's last day, and every session in the week for the Limits lane.
-            let since = min(now.addingTimeInterval(-(Presenter.sessionTrailHours + 5) * 3600), start ?? .distantFuture)
-            input.pastSessions = acct.finishedSessions(since: since, now: now)
+            input.add(acct, now: now)
             input.smoothedState = acct.tracker?.shown
             input.smoothedStates = acct.shownStates
-            if let early = acct.earlyResetAt, let start, early >= start { input.earlyResetAt = early }
         }
         if p != .gemini, let start {
             let key = publisher.syncKey(p, reading.accountKey)
@@ -602,9 +597,9 @@ final class AppModel {
     /// limits runs are read against moved (a 5-hour window or a block).
     @discardableResult
     private func writeSnapshot() -> Bool {
-        widgets.update(WidgetFeedBuilder(now: Date()).build(model: self))
+        widgets.update(presenter(now: Date()).feed(paceInputs(), buckets: buckets, outages: majorOutages))
         publisher.update()
-        let snapshot = SnapshotBuilder(now: Date()).build(model: self)
+        let snapshot = presenter(now: Date()).snapshot(self)
         let runProviders = snapshot.providers.filter { $0.id != .gemini }
         // The parts of a provider's snapshot a run's outlook depends on.
         let moved = !limitInputs.providers.elementsEqual(runProviders) { $0.id == $1.id && $0.session == $1.session && $0.blocked == $1.blocked }

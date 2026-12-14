@@ -1,250 +1,192 @@
 import Foundation
 
 /// The one verdict per provider: badge, S× chip, a primary sentence and a muted one (PLAN §2.2, §3.4).
-public struct Verdict: Codable, Sendable, Hashable {
+public struct Verdict: Equatable, Sendable {
     public var state: PacingState
     /// Badge text: "Plenty available", "Getting tight", or "Limit reached".
     public var title: String
     /// S in words (`NumberFormat.headroom`): "40% spare", "12% short", "6.9× what's needed"; "—" when infinite.
-    public var multipleText: String
+    public var multipleText = ""
     public var primary: String
     public var secondary: String
+
+    /// "half", "a third of", "two-thirds of", "60% of".
+    static func fractionPhrase(_ s: Double) -> String {
+        let named = [(0.5, "half"), (1.0 / 3, "a third of"), (2.0 / 3, "two-thirds of")].first { abs(s - $0.0) <= 0.05 }
+        return named?.1 ?? "\(atLeastFive(s))% of"
+    }
+
+    /// A share as a percent to the nearest five, never under it.
+    fileprivate static func atLeastFive(_ share: Double) -> Int { max(5, Int((share * 100 / 5).rounded()) * 5) }
 }
 
-public enum VerdictWriter {
-    /// Builds the verdict. Pass `state` to describe a tracker-smoothed state; it defaults to the analysis.
-    public static func verdict(for a: PacingAnalysis, window: LimitWindow, now: Date, calendar: Calendar, locale: Locale,
-                               state: PacingState? = nil) -> Verdict {
-        let state = state ?? a.state
-        let period = a.isMonthly ? "month" : "week"
-        func say(_ primary: String, _ secondary: String, state: PacingState = state, title: String? = nil) -> Verdict {
-            Verdict(state: state, title: title ?? state.title, multipleText: multipleText(a.multiple), primary: primary, secondary: secondary)
-        }
-        if a.rule == .exhausted {
-            return say((a.isMonthly ? "Monthly" : "Weekly") + " limit reached.",
-                       "Back " + TimeFormat.dayAndClock(a.resetsAt, now: now, calendar: calendar, locale: locale) + ".", state: .veryTight, title: "Limit reached")
-        }
-        let renewDay = reachPhrase(a.resetsAt, now: now, calendar: calendar, locale: locale)
-        let weekday = { TimeFormat.weekdayOrDay($0, now: now, calendar: calendar, locale: locale) }
-        let dayTime = { TimeFormat.shortDayTime($0, now: now, calendar: calendar, locale: locale) }
-        // A heavy stretch right now runs out well before the 24-hour average says: lead with it,
-        // as the glide does, and give the longer view underneath.
-        if let runOut = a.recentRunOut {
-            let lasts = a.projectedRunOut.flatMap { $0 < a.resetsAt ? weekday($0) : nil } ?? renewDay
-            return say("At this rate you run out \(dayTime(runOut)), \(TimeFormat.spokenSpan(a.resetsAt.timeIntervalSince(runOut))) early.",
-                       "At today's rate it lasts to \(lasts).")
-        }
-        let early = a.resetsAt.timeIntervalSince(a.evenRunOut)
-        switch state {
-        case .plenty:
-            return say("Spend it before it renews " + TimeFormat.relative(a.resetsAt, now: now, calendar: calendar, locale: locale) + ".",
-                       a.projectedUnusedAtReset.map { "At today's rate, \(percent($0)) renews unused." }
-                           ?? "\(percent(a.remaining)) left with \(TimeFormat.spokenSpan(a.timeLeft)) to go.")
-        case .onPace:
-            return say("Roughly on track for the \(period).", "At this rate it lasts to renewal.")
-        // A held state can outlive its numbers: only a run-out that comes before renewal is "early".
-        case .tight where a.rule == .projection || a.rawState < .tight:
-            guard let runOut = a.projectedRunOut, runOut < a.resetsAt, let burn = a.burnPerHour, burn > 0 else { fallthrough }
-            let ease = easeOff(required: a.requiredBurnPerHour, current: burn)
-            return say("Runs out \(weekday(runOut)) at today's rate.",
-                       "\(TimeFormat.spokenSpan(a.resetsAt.timeIntervalSince(runOut))) early · ease off ~\(ease)% to reach \(renewDay).")
-        case .tight, .veryTight:
+extension LocalTime {
+    /// The verdict for one long limit on its own, in the state it's shown in.
+    public func verdict(for a: PacingAnalysis) -> Verdict {
+        var v = Verdict(state: a.state, title: a.state.title, multipleText: NumberFormat.headroom(a.multiple), primary: "", secondary: "")
+        let renewDay = reachPhrase(a.resetsAt), early = a.resetsAt.timeIntervalSince(a.evenRunOut)
+        if a.isOut {
+            (v.state, v.title) = (.veryTight, "Limit reached")
+            (v.primary, v.secondary) = (a.isMonthly ? "Monthly limit reached." : "Weekly limit reached.", "Back \(dayAndClock(a.resetsAt)).")
+        } else if let runOut = a.recentRunOut {
+            // A heavy stretch right now runs out well before the 24-hour average says: lead with it,
+            // as the glide does, and give the longer view underneath.
+            let lasts = a.projectedRunOut.flatMap { $0 < a.resetsAt ? weekdayOrDay($0) : nil } ?? renewDay
+            v.primary = "At this rate you run out \(shortDayTime(runOut)), \(TimeFormat.spokenSpan(a.resetsAt.timeIntervalSince(runOut))) early."
+            v.secondary = "At today's rate it lasts to \(lasts)."
+        } else if a.state == .plenty {
+            v.primary = "Spend it before it renews \(relative(a.resetsAt))."
+            v.secondary = a.projectedUnusedAtReset.map { "At today's rate, \($0.percent) renews unused." }
+                ?? "\(a.remaining.percent) left with \(TimeFormat.spokenSpan(a.timeLeft)) to go."
+        } else if a.state == .onPace {
+            (v.primary, v.secondary) = ("Roughly on track for the \(a.period).", "At this rate it lasts to renewal.")
+        } else if a.state == .tight, a.rule == .projection || a.rawState < .tight, let burn = a.burnPerHour,
+                  let runOut = a.projectedRunOut, runOut < a.resetsAt {
+            // A held state can outlive its numbers: only a run-out that comes before renewal is "early".
+            let ease = Verdict.atLeastFive(1 - a.remaining / (a.timeLeft / 3600) / burn)
+            v.primary = "Runs out \(weekdayOrDay(runOut)) at today's rate."
+            v.secondary = "\(TimeFormat.spokenSpan(a.resetsAt.timeIntervalSince(runOut))) early · ease off ~\(ease)% to reach \(renewDay)."
+        } else if early <= 0 || !a.multiple.isFinite {
             // The state last shown for a reading that has since gone stale: S has recovered past 1,
             // or is ∞ (last hour, renewal passed), and would trap as a percent.
-            guard early > 0, a.multiple.isFinite else { return say("Just off track for the \(period).", "Ease off a little to reach \(renewDay).") }
-            let span = "\(dayTime(a.evenRunOut)), \(TimeFormat.spokenSpan(early)) early."
-            if state == .tight {
-                return say("An even rate runs out " + span, "Ease off about \(max(5, roundToFive((1 - a.multiple) * 100)))% to reach \(renewDay).")
-            }
-            return say("At an even rate you run out " + span, "Slow to about \(fractionPhrase(a.multiple)) your usual rate.")
+            (v.primary, v.secondary) = ("Just off track for the \(a.period).", "Ease off a little to reach \(renewDay).")
+        } else {
+            let span = "\(shortDayTime(a.evenRunOut)), \(TimeFormat.spokenSpan(early)) early."
+            (v.primary, v.secondary) = a.state == .tight
+                ? ("An even rate runs out " + span, "Ease off about \(Verdict.atLeastFive(1 - a.multiple))% to reach \(renewDay).")
+                : ("At an even rate you run out " + span, "Slow to about \(Verdict.fractionPhrase(a.multiple)) your usual rate.")
         }
+        return v
     }
 
     // MARK: The card's verdict
 
     /// The verdict for a whole reading: what the lead means, and what the other limits change about it.
-    /// `forecast` is the 5-hour session's, when there is one.
-    public static func verdict(for stack: LimitStack, forecast: SessionForecast? = nil, now: Date, calendar: Calendar, locale: Locale) -> Verdict {
-        let lead = stack.lead, a = lead.analysis
-        let period = a.isMonthly ? "month" : "week"
-        let when: (Date) -> String = { TimeFormat.shortDayTime($0, now: now, calendar: calendar, locale: locale) }
+    public func verdict(for stack: LimitStack) -> Verdict {
+        let lead = stack.lead, left = stack.scoped.filter { !$0.isOut }
 
         // The week is out: nothing else helps until it renews.
         if !lead.isScoped, lead.isOut {
-            guard stack.broadCoversAll else {
-                let other = stack.scoped.first { !$0.isOut }
-                return Verdict(state: .veryTight, title: "Out for the \(period)", multipleText: "",
-                               primary: "Gemini models are out until \(when(a.resetsAt)).",
-                               secondary: other.map { "\(subject($0, in: stack)) still has \(percent($0.left)) left." } ?? "")
+            let until = shortDayTime(lead.resetsAt)
+            var v = Verdict(state: .veryTight, title: "Out for the \(lead.period)", primary: "Everything is paused until \(until).", secondary: "")
+            if !stack.broadCoversAll {
+                v.primary = "Gemini models are out until \(until)."
+                if let other = left.first { v.secondary = "\(subject(other, in: stack)) still has \(other.remaining.percent) left." }
+            } else if let waiting = left.max(by: { ($0.isActive ? 1 : 0, -$0.remaining) < ($1.isActive ? 1 : 0, -$1.remaining) }) {
+                v.secondary = "\(waiting.shortLabel) had \(waiting.remaining.percent) left; it waits for the \(lead.period)."
             }
-            let waiting = stack.scoped.filter { !$0.isOut }.max { ($0.window.isActive ? 1 : 0, -$0.left) < ($1.window.isActive ? 1 : 0, -$1.left) }
-            return Verdict(state: .veryTight, title: "Out for the \(period)", multipleText: "",
-                           primary: "Everything is paused until \(when(a.resetsAt)).",
-                           secondary: waiting.map { "\(name($0)) had \(percent($0.left)) left; it waits for the \(period)." } ?? "")
+            return v
         }
 
         if let s = stack.session, s.level == .blocked {
-            return Verdict(state: .veryTight, title: "Paused", multipleText: "",
-                           primary: s.resetsAt.map { "Back at \(TimeFormat.clock($0, calendar: calendar, locale: locale))." } ?? "Paused until the session resets.",
+            return Verdict(state: .veryTight, title: "Paused", primary: s.resetsAt.map { "Back at \(clock($0))." } ?? "Paused until the session resets.",
                            secondary: untouched(stack))
         }
+        if lead.isScoped { return scopedVerdict(stack) }
 
-        if lead.isScoped { return scopedVerdict(stack, now: now, calendar: calendar, locale: locale) }
-
-        var v = verdict(for: a, window: lead.window, now: now, calendar: calendar, locale: locale, state: lead.state)
-        let roomy = stack.scoped.filter { !$0.isOut && $0.state <= .onPace && $0.left > lead.left }.min { $0.left < $1.left }
-        if lead.state == .veryTight, a.recentRunOut == nil, stack.scopesDrawFromWeek, let roomy {
-            v.primary = "\(percent(lead.left)) of the \(period) left with \(roughSpan(a.timeLeft)) to go."
-            v.secondary = "\(name(roomy)) has \(percent(roomy.left)) left, but it draws from the \(period) too."
+        var v = verdict(for: lead)
+        let roomy = left.filter { $0.state <= .onPace && $0.remaining > lead.remaining }.min { $0.remaining < $1.remaining }
+        if lead.state == .veryTight, lead.recentRunOut == nil, stack.scopesDrawFromWeek, let roomy {
+            v.primary = "\(lead.remaining.percent) of the \(lead.period) left with \(roughSpan(lead.timeLeft)) to go."
+            v.secondary = "\(roomy.shortLabel) has \(roomy.remaining.percent) left, but it draws from the \(lead.period) too."
         }
-        if let s = stack.session, s.level == .rose || (s.level == .amber && forecast?.runsOutAt != nil) {
-            v.secondary = "The 5-hour session is the one to watch right now."
-            if let out = forecast?.runsOutAt {
-                v.secondary = "The 5-hour session is the one to watch: at this rate it runs out around \(TimeFormat.clock(out, calendar: calendar, locale: locale))."
-            }
-        } else if lead.state <= .onPace, a.recentRunOut == nil {
-            if let out = stack.scoped.first(where: { $0.isOut && $0.role == .quiet && $0.hasRenewal }) {
-                v.secondary = "\(name(out)) is out until \(when(out.analysis.resetsAt)), and you're on other models."
-            } else if let soon = stack.renewalTicks.first(where: { $0.isScoped && $0.left <= nearlyUsed }) {
-                let back = TimeFormat.relative(soon.analysis.resetsAt, now: now, calendar: calendar, locale: locale)
-                v.secondary = soon.isOut ? "\(name(soon)) is out, but it renews \(back)."
-                    : "\(name(soon)) is nearly used, but it renews \(back)\(soon.runsOutAt == nil ? ", before it runs out at this rate" : "")."
+        if let s = stack.session, s.level == .rose || (s.level == .amber && s.runsOutAt != nil) {
+            v.secondary = "The 5-hour session is the one to watch"
+                + (s.runsOutAt.map { ": at this rate it runs out around \(clock($0))." } ?? " right now.")
+        } else if lead.state <= .onPace, lead.recentRunOut == nil {
+            if let out = stack.scoped.first(where: { $0.isOut && stack.isQuiet($0) && $0.hasRenewal }) {
+                v.secondary = "\(out.shortLabel) is out until \(shortDayTime(out.resetsAt)), and you're on other models."
+            } else if let soon = stack.renewalTicks.first(where: { $0.isScoped && $0.remaining <= 0.15 }) {
+                let back = "but it renews \(relative(soon.resetsAt))"
+                v.secondary = soon.isOut ? "\(soon.shortLabel) is out, \(back)."
+                    : "\(soon.shortLabel) is nearly used, \(back)\(soon.runsOutAt == nil ? ", before it runs out at this rate" : "")."
             }
         }
         return v
     }
 
-    /// At or under this share left, a limit reads as "nearly used".
-    static let nearlyUsed = 0.15
-
-    private static func scopedVerdict(_ stack: LimitStack, now: Date, calendar: Calendar, locale: Locale) -> Verdict {
-        let lead = stack.lead, a = lead.analysis
-        let who = subject(lead, in: stack), short = lead.window.shortLabel
-        let chip = multipleText(a.multiple)
-        let onlySession = stack.session == nil ? "Other models have no weekly limit." : "Other models are only held by the 5-hour limit."
-
+    private func scopedVerdict(_ stack: LimitStack) -> Verdict {
+        let lead = stack.lead, who = subject(lead, in: stack), name = lead.shortLabel
+        var v = Verdict(state: lead.state, title: "\(lead.state == .plenty ? "Plenty" : lead.state.title) · \(name)",
+                        multipleText: NumberFormat.headroom(lead.multiple), primary: "",
+                        secondary: stack.session == nil ? "Other models have no weekly limit." : "Other models are only held by the 5-hour limit.")
         if lead.isOut {
-            let until = TimeFormat.shortDayTime(a.resetsAt, now: now, calendar: calendar, locale: locale)
-            return Verdict(state: .veryTight, title: "\(short) is out", multipleText: "", primary: "\(who) is used up until \(until).",
-                           secondary: stack.broad == nil ? onlySession : "")
+            return Verdict(state: .veryTight, title: "\(name) is out", primary: "\(who) is used up until \(shortDayTime(lead.resetsAt)).",
+                           secondary: stack.broad == nil ? v.secondary : "")
         }
 
-        let rest: String
         if let broad = stack.broad {
-            let left = percent(broad.left)
-            if stack.broadCoversAll {
-                let period = broad.window.isMonthly ? "month" : "week"
-                rest = broad.state >= .tight ? "Your \(period) is \(broad.state.title.lowercased()) too: \(left) left for other models."
-                    : "Your \(period) is fine: \(left) left for other models."
+            let left = broad.remaining.percent, tight = broad.state >= .tight
+            v.secondary = if stack.broadCoversAll {
+                "Your \(broad.period) is \(tight ? "\(broad.state.title.lowercased()) too" : "fine"): \(left) left for other models."
+            } else if broad.isOut {
+                "Gemini models are out too."
             } else {
-                rest = broad.isOut ? "Gemini models are out too." : broad.state >= .tight ? "Gemini models have \(left) of the week left." : "Gemini models are fine: \(left) of the week left."
+                tight ? "Gemini models have \(left) of the week left." : "Gemini models are fine: \(left) of the week left."
             }
-        } else {
-            rest = onlySession
         }
 
-        let primary: String
-        if let out = lead.runsOutAt, lead.state == .veryTight || a.recentRunOut != nil {
-            let rate = a.recentRunOut != nil ? "at this rate" : "at today's rate"
+        if let out = lead.runsOutAt, lead.state == .veryTight || lead.recentRunOut != nil {
             // "first" only when the week wouldn't run out sooner.
             let first = stack.broad.map { ($0.runsOutAt ?? .distantFuture) > out } ?? false
-            primary = "\(who) runs out\(first ? " first," : "") around \(aroundTime(out, now: now, calendar: calendar, locale: locale)) \(rate)."
+            v.primary = "\(who) runs out\(first ? " first," : "") around \(aroundTime(out)) at \(lead.recentRunOut != nil ? "this" : "today's") rate."
         } else {
-            switch lead.state {
-            case .plenty: primary = "Plenty of \(name(lead)) left for the week."
-            case .onPace: primary = "Roughly on track for \(name(lead)) this week."
-            case .tight: primary = "\(who) is getting tight at today's rate."
-            case .veryTight: primary = "\(percent(lead.left)) of \(name(lead)) left with \(roughSpan(a.timeLeft)) to go."
+            v.primary = switch lead.state {
+            case .plenty: "Plenty of \(name) left for the week."
+            case .onPace: "Roughly on track for \(name) this week."
+            case .tight: "\(who) is getting tight at today's rate."
+            case .veryTight: "\(lead.remaining.percent) of \(name) left with \(roughSpan(lead.timeLeft)) to go."
             }
         }
-        let word = lead.state == .plenty ? "Plenty" : lead.state.title
-        return Verdict(state: lead.state, title: "\(word) · \(short)", multipleText: chip, primary: primary, secondary: rest)
+        return v
     }
 
-    /// "Fable", "Claude + GPT".
-    static func name(_ e: LimitStack.Entry) -> String { e.window.shortLabel }
-
     /// The limit as a sentence's subject: "Fable", "The Claude and GPT pool".
-    static func subject(_ e: LimitStack.Entry, in stack: LimitStack) -> String {
-        guard !stack.broadCoversAll, let label = e.window.label else { return name(e) }
+    private func subject(_ a: PacingAnalysis, in stack: LimitStack) -> String {
+        guard !stack.broadCoversAll, let label = a.label else { return a.shortLabel }
         return "The \(label) pool"
     }
 
     /// "Week and Fable are untouched.", for a session that's paused.
-    private static func untouched(_ stack: LimitStack) -> String {
-        let names = (stack.broad.map { [$0] } ?? []).filter { !$0.isOut }.map { $0.window.isMonthly ? "Month" : "Week" }
-            + stack.scoped.filter { !$0.isOut }.map(name)
-        switch names.count {
-        case 0: return ""
-        case 1: return (stack.broad?.isOut == false ? "Your \(names[0].lowercased())" : names[0]) + " is untouched."
-        case 2, 3: return names.dropLast().joined(separator: ", ") + " and \(names[names.count - 1]) are untouched."
-        default: return "Your other limits are untouched."
+    private func untouched(_ stack: LimitStack) -> String {
+        let week = stack.broad.flatMap { $0.isOut ? nil : $0.period }
+        let names = [week?.capitalized].compactMap { $0 } + stack.scoped.filter { !$0.isOut }.map(\.shortLabel)
+        return switch names.count {
+        case 0: ""
+        case 1: (week.map { "Your \($0)" } ?? names[0]) + " is untouched."
+        case 2, 3: names.dropLast().joined(separator: ", ") + " and \(names[names.count - 1]) are untouched."
+        default: "Your other limits are untouched."
         }
     }
 
     /// The hour something happens, said loosely: "8 PM today", "10 AM tomorrow", "Wed 10 AM".
-    static func aroundTime(_ date: Date, now: Date, calendar: Calendar, locale: Locale) -> String {
+    private func aroundTime(_ date: Date) -> String {
         // To the nearest hour, unless it's too close for that to mean anything.
         var d = date
         if date.timeIntervalSince(now) > 2 * 3600, let hour = calendar.dateInterval(of: .hour, for: date) {
             d = date.timeIntervalSince(hour.start) < 1800 ? hour.start : hour.end
         }
-        let time = TimeFormat.shortClock(d, calendar: calendar, locale: locale)
-        switch TimeFormat.dayOffset(d, now: now, calendar: calendar) {
-        case 0: return time + " today"
-        case 1: return time + " tomorrow"
-        default: return TimeFormat.shortDayTime(d, now: now, calendar: calendar, locale: locale)
-        }
+        let day = dayOffset(d)
+        return (0...1).contains(day) ? "\(shortClock(d)) \(day == 0 ? "today" : "tomorrow")" : shortDayTime(d)
     }
 
     /// "nearly two days", "just over a day", "about three and a half days", "5 hours".
-    static func roughSpan(_ seconds: TimeInterval) -> String {
-        let days = seconds / 86400
+    private func roughSpan(_ seconds: TimeInterval) -> String {
+        let days = seconds / 86400, n = Int(days.rounded()), off = days - Double(n)
+        let words = ["", "a", "two", "three", "four", "five", "six", "seven"]
         guard days >= 0.85 else { return TimeFormat.spokenSpan(seconds) }
-        let words = ["", "a day", "two days", "three days", "four days", "five days", "six days", "seven days"]
-        let n = Int(days.rounded())
         guard n < words.count else { return "\(n) days" }
-        let off = days - Double(n)
-        if abs(off) <= 0.04 { return words[n] }
-        if off < 0, off >= -0.25 { return "nearly " + words[n] }
-        if off > 0, off <= 0.25 { return "just over " + words[n] }
-        let whole = Int(days)
-        return whole == 1 ? "about a day and a half" : "about \(words[whole].dropLast(" days".count)) and a half days"
-    }
-
-    /// S in words: "40% spare", "12% short", "6.9× what's needed"; "—" when infinite.
-    public static func multipleText(_ s: Double) -> String {
-        NumberFormat.headroom(s)
-    }
-
-    /// "half", "a third of", "two-thirds of", "60% of".
-    static func fractionPhrase(_ s: Double) -> String {
-        let s = max(0, s)
-        if abs(s - 0.5) <= 0.05 { return "half" }
-        if abs(s - 1.0 / 3.0) <= 0.05 { return "a third of" }
-        if abs(s - 2.0 / 3.0) <= 0.05 { return "two-thirds of" }
-        return "\(max(5, roundToFive(s * 100)))% of"
-    }
-
-    static func easeOff(required: Double, current: Double) -> Int {
-        guard current > 0, required.isFinite else { return 0 }
-        return max(5, roundToFive((1 - required / current) * 100))
-    }
-
-    static func roundToFive(_ x: Double) -> Int {
-        Int((x / 5).rounded()) * 5
-    }
-
-    static func percent(_ f: Double) -> String {
-        "\(Int((max(0, min(1, f)) * 100).rounded()))%"
+        if abs(off) > 0.25 { return days < 2 ? "about a day and a half" : "about \(words[Int(days)]) and a half days" }
+        return (abs(off) <= 0.04 ? "" : off < 0 ? "nearly " : "just over ") + words[n] + (n == 1 ? " day" : " days")
     }
 
     /// The renewal day for "to reach Saturday"; "renewal" when it renews today.
-    static func reachPhrase(_ date: Date, now: Date, calendar: Calendar, locale: Locale) -> String {
-        let offset = TimeFormat.dayOffset(date, now: now, calendar: calendar)
-        if offset == 0 { return "renewal" }
-        if offset == 1 { return "tomorrow" }
-        if offset <= 6 { return TimeFormat.weekdayLong(date, calendar: calendar, locale: locale) }
-        return TimeFormat.monthDay(date, calendar: calendar, locale: locale)
+    private func reachPhrase(_ date: Date) -> String {
+        switch dayOffset(date) {
+        case 0: "renewal"
+        case 1: "tomorrow"
+        case ...6: weekdayLong(date)
+        default: monthDay(date)
+        }
     }
 }

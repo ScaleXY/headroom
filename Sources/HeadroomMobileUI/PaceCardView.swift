@@ -90,7 +90,7 @@ struct PaceCardView: View {
     }
 
     /// The compact session row's warning banner (when Settings on the Mac picked the single row).
-    private func sessionBanner(_ banner: SessionBannerModel) -> some View {
+    private func sessionBanner(_ banner: SessionModuleModel) -> some View {
         let t = p.tone(banner.level >= .rose ? .veryTight : .tight)
         return HStack(spacing: 10) {
             p.ring(1 - banner.used, t, width: 3).square(26)
@@ -110,7 +110,7 @@ struct PaceCardView: View {
             Group {
                 switch row.icon {
                 case .ring(let used, let level): p.ring(1 - used, p.tone(level >= .amber ? .tight : .plenty), width: 2.5)
-                case .hourglass(let highlight): Hourglass(highlight ? p.azure : p.muted, 13)
+                case .hourglass: Hourglass(row.highlight ? p.azure : p.muted, 13)
                 case .coin(let provider): provider.mark.fill(p.providerTone(provider))
                 }
             }

@@ -1,8 +1,15 @@
 import Foundation
 
-/// Where the 5-hour session is heading: how fast it's burning, whether it lasts to its reset,
-/// and when it would run out. The session counterpart of `PacingAnalysis`.
-public struct SessionForecast: Sendable, Hashable {
+extension SessionLevel {
+    /// Warning level for a 5-hour session's used fraction (PLAN §2.3).
+    public init(used: Double, policy: PacingPolicy = .standard) {
+        self = used >= policy.sessionBlocked ? .blocked : used >= policy.sessionRose ? .rose : used >= policy.sessionAmber ? .amber : .normal
+    }
+}
+
+/// The 5-hour session, the counterpart of `PacingAnalysis`: how much is used, how fast it's burning,
+/// whether it lasts to its reset, and when it would run out.
+public struct SessionForecast: Sendable {
     public enum Outlook: String, Codable, Sendable, Hashable {
         /// No session running: nothing used yet, or the last one already reset.
         case idle
@@ -16,22 +23,32 @@ public struct SessionForecast: Sendable, Hashable {
         case blocked
     }
 
-    public var used: Double
+    public var level: SessionLevel = .normal
+    public var used: Double = 0
     public var resetsAt: Date?
-    public var startedAt: Date?
-    /// Elapsed fraction of the 5 hours, 0…1.
-    public var elapsed: Double
-    public var timeLeft: TimeInterval
+    var duration: TimeInterval = 5 * 3600
+    var now: Date
     /// Used fraction per hour: the last 30 minutes when there are samples for it, else the session average.
-    public var burnPerHour: Double?
-    /// When the session runs out at `burnPerHour`, if that comes before the reset.
-    public var runsOutAt: Date?
-    /// Fraction left when it resets at `burnPerHour`.
-    public var leftAtReset: Double?
-    public var outlook: Outlook
+    var burnPerHour: Double?
 
     public var remaining: Double { max(0, 1 - used) }
-    public var isActive: Bool { outlook != .idle }
+    var isActive: Bool { used > 0 && resetsAt.map { $0 > now } == true }
+    var startedAt: Date? { isActive ? resetsAt.map { $0 - duration } : nil }
+    /// Elapsed fraction of the 5 hours, 0…1.
+    public var elapsed: Double { startedAt.map { min(max(now.timeIntervalSince($0), 0), duration) / duration } ?? 0 }
+    var timeLeft: TimeInterval { resetsAt.map { max(0, $0.timeIntervalSince(now)) } ?? 0 }
+    /// When the session runs out at `burnPerHour`, if that comes before the reset.
+    public var runsOutAt: Date? {
+        burnPerHour.flatMap { $0 > 0 && remaining / $0 * 3600 < timeLeft ? now + remaining / $0 * 3600 : nil }
+    }
+    /// Fraction left when it resets at `burnPerHour`.
+    var leftAtReset: Double? { burnPerHour.map { max(0, remaining - $0 * timeLeft / 3600) } }
+    /// Fraction used when it resets at `burnPerHour`, until it's blocked.
+    public var projectedUsed: Double? { outlook == .blocked ? nil : burnPerHour.map { min(1, used + $0 * timeLeft / 3600) } }
+    public var outlook: Outlook {
+        !isActive ? .idle : used >= 1 ? .blocked : runsOutAt != nil ? .runsOut
+            : (leftAtReset ?? remaining) >= Self.comfortableLeft ? .comfortable : .lasts
+    }
 
     /// The pacing color the session reads as, for the menu bar when it tracks the session.
     public var pacingState: PacingState {
@@ -44,45 +61,32 @@ public struct SessionForecast: Sendable, Hashable {
         }
     }
 
+    public var title: String {
+        ["5-hour session", "5-hour session getting tight", "5-hour session nearly used", "5-hour limit reached"][level.rawValue]
+    }
+
     /// Share left at the reset above which the outlook reads as comfortable.
     public static let comfortableLeft = 0.25
 
     /// The recent burn: change over the last 30 minutes when samples cover it, otherwise the
     /// average since the session began. Needs 10 minutes of session to say anything.
-    public static func burnRate(samples: [UsageSample], used: Double, start: Date, now: Date) -> Double? {
-        let elapsed = now.timeIntervalSince(start)
+    private static func burnRate(samples: [UsageSample], used: Double, start: Date, now: Date) -> Double? {
+        let elapsed = now.timeIntervalSince(start), average = used / (elapsed / 3600), recent = now - 1800
         guard elapsed >= 600 else { return nil }
-        let recent = now.addingTimeInterval(-1800)
-        let inSession = samples.filter { $0.time >= start && $0.time <= now }.sorted { $0.time < $1.time }
-        if let base = inSession.last(where: { $0.time <= recent }), recent > start {
-            let span = now.timeIntervalSince(base.time)
-            // A recent burn of zero is real (a pause), but don't let one quiet half hour hide a heavy session.
-            let recentBurn = max(0, used - base.used) / (span / 3600)
-            let average = used / (elapsed / 3600)
-            return max(recentBurn, average * 0.5)
-        }
-        return used / (elapsed / 3600)
+        let before = samples.filter { $0.time >= start && $0.time <= recent }.max { $0.time < $1.time }
+        guard let before, recent > start else { return average }
+        // A recent burn of zero is real (a pause), but don't let one quiet half hour hide a heavy session.
+        return max(max(0, used - before.used) / (now.timeIntervalSince(before.time) / 3600), average * 0.5)
     }
 }
 
 extension SessionForecast {
-    public init(window: LimitWindow?, samples: [UsageSample], now: Date) {
-        guard let window, window.kind == .session, let resetsAt = window.resetsAt, resetsAt > now, window.used > 0 else {
-            self.init(used: 0, elapsed: 0, timeLeft: 0, outlook: .idle)
-            return
-        }
-        let duration = window.effectiveDuration
-        let start = resetsAt.addingTimeInterval(-duration)
-        let timeLeft = resetsAt.timeIntervalSince(now)
-        let used = window.used
-        let remaining = max(0, 1 - used)
-
-        let burn = Self.burnRate(samples: samples, used: used, start: start, now: now)
-        let leftAtReset = burn.map { max(0, remaining - $0 * timeLeft / 3600) }
-        let runsOutAt = burn.flatMap { $0 > 0 && remaining / $0 * 3600 < timeLeft ? now.addingTimeInterval(remaining / $0 * 3600) : nil }
-        let outlook: Outlook = used >= 1 ? .blocked : runsOutAt != nil ? .runsOut
-            : (leftAtReset ?? remaining) >= Self.comfortableLeft ? .comfortable : .lasts
-        self.init(used: used, resetsAt: resetsAt, startedAt: start, elapsed: min(max(now.timeIntervalSince(start), 0), duration) / duration,
-                  timeLeft: timeLeft, burnPerHour: burn, runsOutAt: runsOutAt, leftAtReset: leftAtReset, outlook: outlook)
+    /// Nil when there's no session window. A session whose reset time has passed reads as fresh (0%).
+    public init?(window: LimitWindow?, samples: [UsageSample] = [], now: Date, policy: PacingPolicy = .standard) {
+        guard let window, window.kind == .session else { return nil }
+        self.init(resetsAt: window.resetsAt, duration: window.effectiveDuration, now: now)
+        if resetsAt.map({ $0 > now }) ?? true { used = window.used }
+        level = SessionLevel(used: used, policy: policy)
+        if let startedAt { burnPerHour = Self.burnRate(samples: samples, used: used, start: startedAt, now: now) }
     }
 }

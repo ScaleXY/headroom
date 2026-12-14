@@ -156,12 +156,12 @@ final class StatusItemController: NSObject {
     private func keepAwakeItem() -> NSMenuItem {
         let now = Date(), on = caffeinate.isOn, duration = model.settings.awakeDuration
         let modes = on ? caffeinate.modes : model.settings.awakeModes
-        let reset = model.nextSessionReset(now: now)
+        let reset = model.nextSessionReset(now: now), here = Presenter(now: now, calendar: .current, locale: .current)
         var items: [NSMenuItem?] = [
             MenuAction(on ? "Turn Off" : "Turn On · \(effective(duration).title)") {
                 if self.caffeinate.isOn { self.caffeinate.stop() } else { self.startAwake(self.model.settings.awakeDuration) }
             },
-            on ? MenuAction(caffeinate.until.map { "On until " + TimeFormat.shortDayTime($0, now: now, calendar: .current, locale: .current) }
+            on ? MenuAction(caffeinate.until.map { "On until " + here.shortDayTime($0) }
                 ?? "On until you turn it off", enabled: false) : nil,
             .separator(), .sectionHeader(title: "Prevent"),
         ]
@@ -174,7 +174,7 @@ final class StatusItemController: NSObject {
         items += [.separator(), .sectionHeader(title: "For")]
         // "Until the session resets" is only offered while one is running.
         items += AwakeDuration.allCases.filter { $0 != .sessionReset || reset != nil }.map { choice in
-            let until = choice == .sessionReset ? reset.map { " (\(TimeFormat.clock($0, calendar: .current, locale: .current)))" } : nil
+            let until = choice == .sessionReset ? reset.map { " (\(here.clock($0)))" } : nil
             return MenuAction(choice.title + (until ?? ""), state: on && choice == duration ? .on : .off) { self.startAwake(choice) }
         }
         return MenuAction("Keep Awake", state: on ? .on : .off, sub: NSMenu(items, autoenables: false))

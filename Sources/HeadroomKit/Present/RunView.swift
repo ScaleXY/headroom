@@ -177,7 +177,7 @@ struct RunView {
 
     func card(showDone: Bool = false, sayStart: Bool = false, opened: Set<String> = []) -> RunCardModel {
         let page = page(showDone: showDone, opened: opened), (glyph, tone) = look
-        let started = sayStart ? " · " + TimeFormat.shortDayTime(r.startedAt, now: p.now, calendar: p.calendar, locale: p.locale) : ""
+        let started = sayStart ? " · " + p.shortDayTime(r.startedAt) : ""
         return RunCardModel(id: r.id, title: title + started, subtitle: subtitle, stateText: stateText, glyph: glyph, tone: tone, live: !r.isSettled,
                             declared: planned, needsInput: phase == .asks, provider: TaskLimits.provider(named: r.harness),
                             bar: planned ? r.progress : nil,

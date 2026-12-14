@@ -45,15 +45,13 @@ public enum MeterFocus: String, CaseIterable, Sendable {
 
 /// Settings that shape what the cards and the menu bar show.
 public struct PresentationOptions: Equatable, Sendable {
-    public var sessionDetail: SessionDetail = .detailed
     public var meterFocus: MeterFocus = .week
     public var alwaysShowSessionTimer = false
     public var showPercent = false
     /// Meters and graphs to draw on each Pace card.
     public var parts: Set<CardPart> = Set(CardPart.allCases)
 
-    public init(sessionDetail: SessionDetail = .detailed, meterFocus: MeterFocus = .week, alwaysShowSessionTimer: Bool = false, showPercent: Bool = false, parts: Set<CardPart> = Set(CardPart.allCases)) {
-        self.sessionDetail = sessionDetail
+    public init(meterFocus: MeterFocus = .week, alwaysShowSessionTimer: Bool = false, showPercent: Bool = false, parts: Set<CardPart> = Set(CardPart.allCases)) {
         self.meterFocus = meterFocus
         self.alwaysShowSessionTimer = alwaysShowSessionTimer
         self.showPercent = showPercent

@@ -64,15 +64,9 @@ public struct MergedAccount: Identifiable, Sendable {
         var input = PaceInput(provider: provider, reading: reading)
         input.fault = fault
         guard let reading else { return input }
-        let start = reading.headline?.windowStart
-        input.samples = history.windows.mapValues(\.samples)
-        if let session = history.session { input.samples[LimitWindow.sessionID()] = session.samples }
-        // The session trail's last day, and every session in the week for the Limits lane.
-        let since = min(now.addingTimeInterval(-(Presenter.sessionTrailHours + 5) * 3600), start ?? .distantFuture)
-        input.pastSessions = history.finishedSessions(since: since, now: now)
+        input.add(history, now: now)
         if !projected { (input.smoothedState, input.smoothedStates) = (smoothedState, smoothedStates) }
-        if let early = history.earlyResetAt, let start, early >= start { input.earlyResetAt = early }
-        if provider != .gemini, let start { input.weekCostMicros = micros(from: start, to: now) }
+        if provider != .gemini, let start = reading.headline?.windowStart { input.weekCostMicros = micros(from: start, to: now) }
         input.planMonthlyOverride = planMonthlyOverride
         return input
     }

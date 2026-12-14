@@ -1,5 +1,4 @@
 import Foundation
-import HeadroomKit
 
 /// Sample feeds: the widget gallery's preview and every state the review renders cover.
 public enum WidgetSamples {
@@ -48,9 +47,9 @@ public enum WidgetSamples {
 
     /// A believable week: busy days, quiet nights.
     private static func week(now: Date, left: Double, burn: Double, average: Double) -> WidgetWeek {
-        let cal = Calendar.current
+        let here = Presenter(now: now, calendar: .current, locale: .current)
         // The week renews at the next 6 AM, five days from now: two and a bit days in.
-        let resetsAt = (cal.nextDate(after: now, matching: DateComponents(hour: 6, minute: 0), matchingPolicy: .nextTime) ?? now).addingTimeInterval(4 * 86400)
+        let resetsAt = (here.calendar.nextDate(after: now, matching: DateComponents(hour: 6, minute: 0), matchingPolicy: .nextTime) ?? now).addingTimeInterval(4 * 86400)
         let start = resetsAt.addingTimeInterval(-7 * 86400), hoursLeft = resetsAt.timeIntervalSince(now) / 3600
         let nowT = now.timeIntervalSince(start) / 3600, lasting = left / hoursLeft, perHour = burn * lasting, multiple = left / (hoursLeft / 168)
         let state: PacingState = multiple >= 1.35 ? .plenty : multiple >= 0.95 ? .onPace : multiple >= 0.75 ? .tight : .veryTight
@@ -64,8 +63,8 @@ public enum WidgetSamples {
         let points = raw.map { WidgetPoint(t: $0.0, u: $0.1 / max(sum, 0.001) * (1 - left)) }
         let runsOut = burn >= 1, lasts = left / max(perHour, 0.0001)
         let verdict = runsOut
-            ? "At this rate you run out \(TimeFormat.shortDayTime(now.addingTimeInterval(lasts * 3600), now: now, calendar: cal, locale: .current)), ahead of the renewal."
-            : "On track to renew with room to spare. Spend it before it renews \(TimeFormat.weekdayShort(resetsAt, calendar: cal, locale: .current))."
+            ? "At this rate you run out \(here.shortDayTime(now + lasts * 3600)), ahead of the renewal."
+            : "On track to renew with room to spare. Spend it before it renews \(here.weekdayShort(resetsAt))."
         return WidgetWeek(
             caption: "left this week", left: left, state: state, multiple: (multiple * 10).rounded() / 10,
             cells: max(1, Int((left * 5).rounded())), caret: hoursLeft / 168, resetsAt: resetsAt, hourglass: state == .plenty && hoursLeft < 48,

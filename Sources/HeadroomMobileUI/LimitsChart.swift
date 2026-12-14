@@ -11,7 +11,7 @@ struct LimitsChartView: View {
     @Environment(\.palette) private var p
 
     var body: some View {
-        let chart = WidgetFeedBuilder(now: Date()).chart(glide, limit: 400)
+        let chart = WidgetChart(glide, limit: 400)
         ZStack(alignment: .topLeading) {
             GlideChartView(chart: chart, tone: p.tone(glide.state), lane: lane != nil, extras: glide.neutral ? glide : nil)
             if let lane {
