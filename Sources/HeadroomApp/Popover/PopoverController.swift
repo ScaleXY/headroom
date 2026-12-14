@@ -413,7 +413,6 @@ final class PopoverRootView: RegionView {
     /// Lays out the card stack on `c`, from its top. Returns its height. `resting` measures the Limits tab, whichever is open.
     private func stack(_ c: Canvas, resting: Bool = false) -> CGFloat {
         let tab = resting ? 0 : tab, settings = model.settings
-        var at: CGPoint { CGPoint(x: c.x, y: c.y) }
         if !resting, let week = historyWeek, let records = weekRecords[week.provider], week.index <= records.count {
             c.column([week], \.provider) { c.historyCard($0.provider, $0.index < records.count ? records[$0.index] : nil) }
             c.y += 4
@@ -426,29 +425,10 @@ final class PopoverRootView: RegionView {
             c.column(paceCards, \.provider) { c.paceCard($0) }
             c.y += 2
         } else if tab == Self.runsTab {
-            c.y += 2 + (detailCard.map { RunPageRenderer.draw($0, style: settings.runPageStyle, origin: at, width: c.w, theme: c.t, ctx: c.ctx, out: c.out) }
-                ?? RunListRenderer.drawPage(runsPage, showFinished: showFinished, origin: at, width: c.w, theme: c.t, ctx: c.ctx, out: c.out))
-        } else {
-            if let summary {
-                c.summaryCard(summary)
-                c.y += 10
-            }
-            c.column(activityCards, \.provider) { c.activityCard($0, mode: settings.activityMode, breakdown: settings.breakdown) }
-            c.y += 16
-            if let ctx = c.ctx { PastWeeksRenderer.drawSectionHeader(x: c.x, y: c.y, width: c.w, theme: c.t, ctx: ctx) }
-            c.y += PastWeeksRenderer.sectionHeaderHeight
-            c.column(weeks, \.provider) { c.y += PastWeeksRenderer.draw($0, origin: at, width: c.w, theme: c.t, ctx: c.ctx, out: c.out) }
-            if weeks.contains(where: { !$0.collecting }) {
-                if let ctx = c.ctx { PastWeeksRenderer.drawLegend(x: c.x, y: c.y, width: c.w, theme: c.t, ctx: ctx) }
-                c.y += PastWeeksRenderer.legendHeight
-            }
-            if let recentRuns {
-                c.y += 12
-                if let ctx = c.ctx { RecentRunsRenderer.drawSectionHeader(recentRuns, x: c.x, y: c.y, width: c.w, theme: c.t, ctx: ctx) }
-                c.y += RecentRunsRenderer.sectionHeaderHeight
-                c.y += RecentRunsRenderer.draw(recentRuns, origin: at, width: c.w, theme: c.t, ctx: c.ctx, out: c.out) + 4
-            }
+            if let detailCard { c.runPage(detailCard, style: settings.runPageStyle) } else { c.runList(runsPage, showFinished: showFinished) }
             c.y += 2
+        } else {
+            c.activityTab(summary, activityCards, mode: settings.activityMode, breakdown: settings.breakdown, weeks: weeks, recent: recentRuns)
         }
         return c.y
     }

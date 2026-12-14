@@ -165,41 +165,42 @@ struct PopoverPage {
         let theme: Theme
         let tabs: [String], selected: Int
         let size: CGSize
-        let content: (_ y: CGFloat, _ ctx: CGContext?) -> CGFloat
+        let content: (Canvas) -> Void
 
-        /// `content` draws from `y` down when there's a context, and returns the height it takes either way.
-        init(theme: Theme, tabs: [String] = ["Limits", "Activity"], selected: Int = 0,
-             content: @escaping (_ y: CGFloat, _ ctx: CGContext?) -> CGFloat) {
+        /// `content` draws from the cursor of the canvas it's given: once to measure, and again in each `draw`.
+        init(theme: Theme, tabs: [String] = ["Limits", "Activity"], selected: Int = 0, content: @escaping (Canvas) -> Void) {
             (self.theme, self.tabs, self.selected, self.content) = (theme, tabs, selected, content)
-            size = CGSize(width: width, height: pad + PopoverChrome.headerHeight + content(0, nil) + PopoverChrome.footerHeight + pad)
+            let c = Canvas(nil, theme, x: pad, w: inner)
+            content(c)
+            size = CGSize(width: width, height: pad + PopoverChrome.headerHeight + c.y + PopoverChrome.footerHeight + pad)
         }
 
         func draw(_ ctx: CGContext) {
             PopoverChrome.drawWindow(CGRect(origin: .zero, size: size), theme: theme, ctx: ctx)
-            Canvas(ctx, theme, x: pad, y: pad, w: inner).chromeHeader(tabs: tabs, selected: selected)
-            let top = pad + PopoverChrome.headerHeight
-            Canvas(ctx, theme, x: pad, y: top + content(top, ctx), w: inner).chromeFooter(FooterModel(text: "All systems normal", status: .fresh))
+            let c = Canvas(ctx, theme, x: pad, y: pad, w: inner)
+            c.chromeHeader(tabs: tabs, selected: selected)
+            c.y += PopoverChrome.headerHeight
+            content(c)
+            c.chromeFooter(FooterModel(text: "All systems normal", status: .fresh))
         }
 
         var image: NSBitmapImageRep? { renderImage(size: size, draw) }
     }
 
-    /// An image of one piece on the window's colour.
-    private func sheet(_ size: CGSize, _ draw: @escaping (CGContext) -> Void) -> NSBitmapImageRep? {
-        renderImage(size: size) { ctx in
-            ctx.fill(CGRect(origin: .zero, size: size), t.windowFill)
-            draw(ctx)
-        }
+    /// How far down `draw` gets in the popover's column.
+    private func height(_ draw: (Canvas) -> Void) -> CGFloat {
+        let c = Canvas(nil, t, w: inner)
+        draw(c)
+        return c.y
     }
 
-    /// `cards` from `y` down, 10 pt apart. Returns the height they take.
-    private func stack<Card>(_ cards: [Card], _ y: CGFloat, _ draw: (Card, CGPoint) -> CGFloat) -> CGFloat {
-        var end = y
-        for (i, card) in cards.enumerated() {
-            if i > 0 { end += 10 }
-            end += draw(card, CGPoint(x: pad, y: end))
+    /// An image of what `draw` puts in a column on the window's colour, 12 pt in from every edge.
+    private func sheet(_ draw: @escaping (Canvas) -> Void) -> NSBitmapImageRep? {
+        let size = CGSize(width: width, height: pad * 2 + height(draw))
+        return renderImage(size: size) { ctx in
+            ctx.fill(CGRect(origin: .zero, size: size), t.windowFill)
+            draw(Canvas(ctx, t, x: pad, y: pad, w: inner))
         }
-        return end - y
     }
 
     // MARK: Limits
@@ -210,9 +211,7 @@ struct PopoverPage {
             configure(&card)
             return card
         }
-        return Popover(theme: t) { y, ctx in
-            stack(cards, y) { Canvas(ctx, t, x: $1.x, y: $1.y, w: inner).paceCard($0) }
-        }
+        return Popover(theme: t) { c in c.column(cards, \.provider) { c.paceCard($0) } }
     }
 
     func pace(_ inputs: [PaceInput], configure: (inout PaceCardModel) -> Void = { _ in }) -> NSBitmapImageRep? {
@@ -223,12 +222,14 @@ struct PopoverPage {
     func sessionCard(used: Double) -> NSBitmapImageRep? {
         let card = Presenter(now: now).paceCard(Demo.state(.claude, used: 0.46, elapsedH: 90, session: used, now: now))
         guard let module = card.sessionModule else { return nil }
-        let height = PaceCardRenderer.sessionModuleHeight(module, width: 360 - 28)
-        let r = CGRect(x: 12, y: 12, width: 360, height: 13 + 28 + 12 + height + 14), x = r.minX + 14, w = r.width - 28
-        return sheet(CGSize(width: r.width + 24, height: r.height + 24)) { ctx in
-            CardChrome.draw(r, provider: .claude, theme: t, ctx: ctx)
-            Canvas(ctx, t, x: x, y: r.minY + 13, w: w).paceHeader(card)
-            PaceCardRenderer.drawSessionModule(module, rect: CGRect(x: x, y: r.minY + 13 + 28 + 12, width: w, height: height), theme: t, ctx: ctx)
+        return sheet { c in
+            c.card(.claude) {
+                c.y += 13
+                c.paceHeader(card)
+                let panel = c.take(PaceCardRenderer.sessionModuleHeight(module, width: c.w), gap: 12)
+                if let ctx = c.ctx { PaceCardRenderer.drawSessionModule(module, rect: panel, theme: t, ctx: ctx) }
+                c.y += 14
+            }
         }
     }
 
@@ -240,28 +241,26 @@ struct PopoverPage {
         let page = RunsPresenter(now: now, pricing: pricing).page(s.runs, remote: s.remote, expanded: s.expanded, opened: s.opened,
                                                                   allRecent: s.allRecent)
         let card = run.flatMap { id in (page.live + page.recent + page.days.flatMap(\.short)).first { $0.id == id } }
-        return Popover(theme: t, tabs: ["Limits", "Activity", "Runs"], selected: 2) { y, ctx in
-            guard let card else {
-                return RunListRenderer.drawPage(page, showFinished: showFinished, origin: CGPoint(x: pad, y: y), width: inner, theme: t, ctx: ctx) + 2
+        return Popover(theme: t, tabs: ["Limits", "Activity", "Runs"], selected: 2) { c in
+            if let card {
+                // A run's page keeps its way back in a row above it, as the popover does.
+                c.runCrumb(position: page.live.firstIndex { $0.id == card.id }.map { "\($0 + 1) of \(page.live.count) live" } ?? "settled")
+                c.y += 36
+                c.runPage(card, style: style)
+            } else {
+                c.runList(page, showFinished: showFinished)
             }
-            // A run's page keeps its way back in a row above it, as the popover does.
-            if let ctx {
-                let position = page.live.firstIndex { $0.id == card.id }.map { "\($0 + 1) of \(page.live.count) live" } ?? "settled"
-                Canvas(ctx, t, x: pad, y: y, w: inner).runCrumb(position: position)
-            }
-            return 36 + RunPageRenderer.draw(card, style: style, origin: CGPoint(x: pad, y: y + 36), width: inner, theme: t, ctx: ctx) + 2
+            c.y += 2
         }.image
     }
 
     /// Activity's "Recent runs" section on its own, from the demo receipts.
     func recentRuns() -> NSBitmapImageRep? {
         guard let m = RecentRunsPresenter(now: now, pricing: pricing).model(Demo.recentRunRecords(now: now)) else { return nil }
-        let origin = CGPoint(x: pad, y: pad + RecentRunsRenderer.sectionHeaderHeight)
-        let size = CGSize(width: width, height: origin.y + RecentRunsRenderer.draw(m, origin: .zero, width: inner, theme: t, ctx: nil) + pad)
+        let size = CGSize(width: width, height: pad * 2 + height { $0.recentRuns(m) })
         return renderImage(size: size) { ctx in
             PopoverChrome.drawWindow(CGRect(origin: .zero, size: size), theme: t, ctx: ctx)
-            RecentRunsRenderer.drawSectionHeader(m, x: pad, y: pad, width: inner, theme: t, ctx: ctx)
-            RecentRunsRenderer.draw(m, origin: origin, width: inner, theme: t, ctx: ctx)
+            Canvas(ctx, t, x: pad, y: pad, w: inner).recentRuns(m)
         }
     }
 
@@ -357,7 +356,10 @@ struct PopoverPage {
 
     /// The popover banner on its own, at popover width.
     func updateBanner(_ state: AppUpdater.State) -> NSBitmapImageRep? {
-        sheet(CGSize(width: width, height: UpdateBannerRenderer.height + pad * 2)) { Canvas($0, t, x: pad, y: pad, w: inner).updateBanner(state) }
+        sheet { c in
+            c.updateBanner(state)
+            c.y += UpdateBannerRenderer.height - UpdateBannerRenderer.space
+        }
     }
 
     // MARK: Activity
@@ -380,20 +382,9 @@ struct PopoverPage {
         }
     }
 
-    private func drawPastWeeks(_ weeks: [PastWeeksModel], legend: Bool, y: CGFloat, ctx: CGContext?) -> CGFloat {
-        if let ctx { PastWeeksRenderer.drawSectionHeader(x: pad, y: y, width: inner, theme: t, ctx: ctx) }
-        let top = y + PastWeeksRenderer.sectionHeaderHeight
-        let end = top + stack(weeks, top) { PastWeeksRenderer.draw($0, origin: $1, width: inner, theme: t, ctx: ctx) }
-        if legend, let ctx { PastWeeksRenderer.drawLegend(x: pad, y: end, width: inner, theme: t, ctx: ctx) }
-        return end - y + (legend ? PastWeeksRenderer.legendHeight : 0)
-    }
-
     /// Past weeks on its own: the meter-cell columns and the sessions chips.
     func pastWeeks() -> NSBitmapImageRep? {
-        let weeks = demoPastWeeks([.claude, .codex])
-        return sheet(CGSize(width: width, height: pad + drawPastWeeks(weeks, legend: true, y: 0, ctx: nil) + pad)) { ctx in
-            _ = drawPastWeeks(weeks, legend: true, y: pad, ctx: ctx)
-        }
+        sheet { $0.pastWeeks(demoPastWeeks([.claude, .codex])) }
     }
 
     /// The Activity tab drawn offscreen from the demo data with the popover's own renderers. `resting` is the
@@ -403,14 +394,8 @@ struct PopoverPage {
         let cards = providers.map { presenter.card($0, aggregates: aggregates, range: range, selection: selection) }
         let summary = presenter.summary(cards, range: range, mode: mode)
         let weeks = demoPastWeeks(providers, collecting: collecting)
-        /// The tab's card stack from `y0`: summary, provider cards, Past weeks. Returns its height.
-        func cardStack(_ y0: CGFloat, _ ctx: CGContext?) -> CGFloat {
-            var y = y0 + Canvas(ctx, t, x: pad, y: y0, w: inner).summaryCard(summary) + 10
-            y += stack(cards, y) { Canvas(ctx, t, x: $1.x, y: $1.y, w: inner).activityCard($0, mode: mode, breakdown: .model) } + 16
-            y += drawPastWeeks(weeks, legend: !collecting, y: y, ctx: ctx)
-            return y - y0 + 2
-        }
-        let content = cardStack(0, nil)
+        func tab(_ c: Canvas) { c.activityTab(summary, cards, mode: mode, breakdown: .model, weeks: weeks) }
+        let content = height(tab)
         var visible = content
         if resting {
             // The Limits tab for the mockup accounts sets the resting height, on a 13-inch laptop's usable height less the margin.
@@ -418,16 +403,15 @@ struct PopoverPage {
             let chrome = pad + PopoverChrome.headerHeight + 36 + PopoverChrome.footerHeight + pad
             visible = CGFloat(WindowSizing.resting(limitsNatural: Double(limits), screenMax: 900 - 24 - 16)) - chrome
         }
-        return Popover(theme: t, selected: 1) { y, ctx in
-            guard let ctx else { return 36 + visible }
-            Canvas(ctx, t, x: pad, y: y, w: inner).activityControls(title: presenter.rangeTitle(range), range: range)
-            let area = CGRect(x: 0, y: y + 36, width: width, height: visible)
+        return Popover(theme: t, selected: 1) { c in
+            c.activityControls(title: presenter.rangeTitle(range), range: range)
+            let area = CGRect(0, c.y + 36, width, visible)
+            c.y = area.maxY
+            guard let ctx = c.ctx else { return }
             ctx.clipped(to: rectangle(area)) {
-                _ = cardStack(area.minY, ctx)
-                guard resting, content > visible + 4 else { return }
-                Canvas(ctx, t).scrollCue(area, pill: true)
+                tab(Canvas(ctx, t, x: pad, y: area.minY, w: inner))
+                if resting, content > visible + 4 { c.scrollCue(area, pill: true) }
             }
-            return 36 + visible
         }.image
     }
 }
