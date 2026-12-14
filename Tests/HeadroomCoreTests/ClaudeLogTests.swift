@@ -4,8 +4,7 @@ import Testing
 @testable import HeadroomCore
 
 func parseClaude(_ line: String, fallback: String = "@test:0") -> UsageEvent? {
-    let bytes = Array(line.utf8)
-    return bytes.withUnsafeBufferPointer { ClaudeLogParser.parse($0.baseAddress!, $0.count, fallbackKey: fallback) }
+    withBytes(line) { ClaudeLogParser.parse($0, $1, fallbackKey: fallback) }
 }
 
 func parseClaudeFixture(_ name: String) throws -> [UsageEvent] {

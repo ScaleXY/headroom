@@ -8,7 +8,6 @@ final class TempHome: @unchecked Sendable {
     let url: URL
     var roots: LogRoots { .standard(home: url) }
     var claude: URL { url.appendingPathComponent(".claude/projects") }
-    var codex: URL { url.appendingPathComponent(".codex/sessions") }
 
     init() throws {
         url = FileManager.default.temporaryDirectory.appendingPathComponent("headroom-test-\(UUID().uuidString)")
@@ -18,11 +17,14 @@ final class TempHome: @unchecked Sendable {
 
     deinit { try? FileManager.default.removeItem(at: url) }
 
-    func write(_ relative: String, _ text: String) throws {
+    /// The file's URL, its folder made.
+    private func making(_ relative: String) throws -> URL {
         let u = url.appendingPathComponent(relative)
         try FileManager.default.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data(text.utf8).write(to: u)
+        return u
     }
+
+    func write(_ relative: String, _ text: String) throws { try Data(text.utf8).write(to: making(relative)) }
 
     func append(_ relative: String, _ text: String) throws {
         let h = try FileHandle(forWritingTo: url.appendingPathComponent(relative))
@@ -32,9 +34,7 @@ final class TempHome: @unchecked Sendable {
     }
 
     func copyFixture(_ name: String, to relative: String) throws {
-        let dst = url.appendingPathComponent(relative)
-        try FileManager.default.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try FileManager.default.copyItem(at: FixturePath.url("logs/" + name), to: dst)
+        try FileManager.default.copyItem(at: FixturePath.url("logs/" + name), to: making(relative))
     }
 
     func path(_ relative: String) -> String { url.appendingPathComponent(relative).path }
@@ -57,6 +57,25 @@ func total(_ i: LogIngestor, _ p: Provider? = nil) async -> UsageTotals {
 
 @Suite("Log tailer")
 struct TailerTests {
+    let rel = ".claude/projects/p/s.jsonl"
+    static let codexTotal = TokenCounts(newInput: 333_216, cacheRead: 3_483_520, output: 28_633)
+
+    /// One line of a Claude log: a message with this id and output.
+    func line(_ id: String, _ output: Int, ts: String = "2026-10-17T10:00:00.000Z") -> String {
+        claudeLine(id: id, ts: ts, output: output) + "\n"
+    }
+
+    /// A home whose `s.jsonl` holds the text, an ingestor that has scanned it, and the log's path.
+    func scanned(_ text: String) async throws -> (home: TempHome, ingestor: LogIngestor, path: String) {
+        let home = try TempHome()
+        try home.write(rel, text)
+        let i = ingestor(home)
+        _ = await i.scanAll()
+        return (home, i, home.path(rel))
+    }
+
+    func output(_ i: LogIngestor) async -> Int64 { await total(i).tokens.output }
+
     @Test func fixtureHomeMatchesReferenceParser() async throws {
         let home = try TempHome()
         try home.copyFixture("claude-main.jsonl", to: ".claude/projects/p-a/main.jsonl")
@@ -72,40 +91,32 @@ struct TailerTests {
         #expect(c.tokens == TokenCounts(newInput: 160_994, cacheWrite5m: 26_776, cacheWrite1h: 48_963, cacheRead: 111_649, output: 19_308))
         #expect(c.events == 7)
         let x = await total(i, .codex)
-        #expect(x.tokens == TokenCounts(newInput: 333_216, cacheRead: 3_483_520, output: 28_633))
-        #expect(x.events == 40)
+        #expect(x.tokens == Self.codexTotal && x.events == 40)
         // glm models are counted but unpriced.
         #expect(c.unpricedTokens == 75_132 + 9_664 + 210 + 85_852 + 290)
         #expect(await i.passiveLimits()?.planType == "self_serve_business_prolite")
     }
 
     @Test func tailsOnlyAppendedCompleteLines() async throws {
-        let home = try TempHome()
-        let rel = ".claude/projects/p/s.jsonl"
-        try home.write(rel, claudeLine(id: "a", output: 10) + "\n")
-        let i = ingestor(home)
-        _ = await i.scanAll()
-        #expect(await total(i).tokens.output == 10)
+        let (home, i, path) = try await scanned(line("a", 10))
+        #expect(await output(i) == 10)
 
         // A partial trailing line is not consumed…
-        let second = claudeLine(id: "b", output: 20)
+        let second = line("b", 20)
         try home.append(rel, String(second.prefix(40)))
-        _ = await i.ingest(paths: [home.path(rel)])
+        _ = await i.ingest(paths: [path])
         #expect(await total(i).events == 1)
         // …until it is completed.
-        try home.append(rel, String(second.dropFirst(40)) + "\n")
-        let r = await i.ingest(paths: [home.path(rel)])
-        #expect(r.eventsAdded == 1)
-        #expect(await total(i).tokens.output == 30)
+        try home.append(rel, String(second.dropFirst(40)))
+        #expect(await i.ingest(paths: [path]).eventsAdded == 1)
+        #expect(await output(i) == 30)
         // Nothing new: nothing read.
-        let again = await i.ingest(paths: [home.path(rel)])
-        #expect(again.filesRead == 0)
+        #expect(await i.ingest(paths: [path]).filesRead == 0)
     }
 
     @Test func persistRevisionMovesOnlyWhenSavedStateChanges() async throws {
         let home = try TempHome()
-        let rel = ".claude/projects/p/s.jsonl"
-        try home.write(rel, claudeLine(id: "a", output: 10) + "\n")
+        try home.write(rel, line("a", 10))
         // Resolved, so the scan and the tail agree on the path (the temp directory sits behind /var).
         let real = try #require(realpath(home.url.path, nil))
         defer { free(real) }
@@ -125,14 +136,14 @@ struct TailerTests {
         #expect(await i.persistRevision == scanned)
 
         // A partial line moves only the cursor, and that still counts.
-        let second = claudeLine(id: "b", output: 20)
+        let second = line("b", 20)
         try home.append(rel, String(second.prefix(40)))
         _ = await i.ingest(paths: [path])
         let partial = await i.persistRevision
         #expect(partial > scanned)
 
         // A new event moves it; a no-op ingest after does not.
-        try home.append(rel, String(second.dropFirst(40)) + "\n")
+        try home.append(rel, String(second.dropFirst(40)))
         _ = await i.ingest(paths: [path])
         let added = await i.persistRevision
         #expect(added > partial)
@@ -146,13 +157,9 @@ struct TailerTests {
     }
 
     @Test func laterLineSupersedesSameKey() async throws {
-        let home = try TempHome()
-        let rel = ".claude/projects/p/s.jsonl"
-        try home.write(rel, claudeLine(id: "m", output: 10) + "\n")
-        let i = ingestor(home)
-        _ = await i.scanAll()
-        try home.append(rel, claudeLine(id: "m", output: 55) + "\n")
-        _ = await i.ingest(paths: [home.path(rel)])
+        let (home, i, path) = try await scanned(line("m", 10))
+        try home.append(rel, line("m", 55))
+        _ = await i.ingest(paths: [path])
         let t = await total(i)
         #expect(t.events == 1)
         #expect(t.tokens.output == 55)
@@ -161,30 +168,26 @@ struct TailerTests {
 
     @Test func crossFileDuplicateKeepsLaterTimestamp() async throws {
         let home = try TempHome()
-        try home.write(".claude/projects/p/a.jsonl", claudeLine(id: "m", ts: "2026-10-17T10:00:00Z", output: 10) + "\n")
-        try home.write(".claude/projects/p/z.jsonl", claudeLine(id: "m", ts: "2026-10-17T10:01:00Z", output: 99) + "\n")
+        try home.write(".claude/projects/p/a.jsonl", line("m", 10, ts: "2026-10-17T10:00:00Z"))
+        try home.write(".claude/projects/p/z.jsonl", line("m", 99, ts: "2026-10-17T10:01:00Z"))
         let i = ingestor(home)
         _ = await i.scanAll()
-        #expect(await total(i).tokens.output == 99)
+        #expect(await output(i) == 99)
     }
 
     @Test func truncationAndInodeChangeRereadFile() async throws {
-        let home = try TempHome()
-        let rel = ".claude/projects/p/s.jsonl"
-        try home.write(rel, claudeLine(id: "a", output: 10) + "\n" + claudeLine(id: "b", output: 20) + "\n")
-        let i = ingestor(home)
-        _ = await i.scanAll()
-        #expect(await total(i).tokens.output == 30)
+        let (home, i, path) = try await scanned(line("a", 10) + line("b", 20))
+        #expect(await output(i) == 30)
         // Replace the file (new inode) with a rewritten history: same keys are replaced, not doubled.
-        try FileManager.default.removeItem(atPath: home.path(rel))
-        try home.write(rel, claudeLine(id: "a", output: 11) + "\n")
-        _ = await i.ingest(paths: [home.path(rel)])
-        #expect(await total(i).tokens.output == 31)
+        try FileManager.default.removeItem(atPath: path)
+        try home.write(rel, line("a", 11))
+        _ = await i.ingest(paths: [path])
+        #expect(await output(i) == 31)
         // Shrinking in place (same inode) also re-reads from the start.
-        try Data().write(to: URL(fileURLWithPath: home.path(rel)))
-        try home.append(rel, claudeLine(id: "c", output: 1) + "\n")
-        _ = await i.ingest(paths: [home.path(rel)])
-        #expect(await total(i).tokens.output == 32)
+        try Data().write(to: URL(fileURLWithPath: path))
+        try home.append(rel, line("c", 1))
+        _ = await i.ingest(paths: [path])
+        #expect(await output(i) == 32)
     }
 
     @Test func compressedRolloutResumesWithoutDoubleCounting() async throws {
@@ -201,15 +204,12 @@ struct TailerTests {
 
         // Codex compresses the finished rollout: the plain file disappears, the .zst appears.
         try FileManager.default.removeItem(atPath: home.path(rel))
-        try FileManager.default.copyItem(at: FixturePath.url("logs/codex-rollout-new.jsonl.zst"),
-                                         to: URL(fileURLWithPath: home.path(rel + ".zst")))
+        try home.copyFixture("codex-rollout-new.jsonl.zst", to: rel + ".zst")
         _ = await i.scanAll()
         let after = await total(i, .codex)
-        #expect(after.events == 40)
-        #expect(after.tokens == TokenCounts(newInput: 333_216, cacheRead: 3_483_520, output: 28_633))
+        #expect(after.events == 40 && after.tokens == Self.codexTotal)
         // Immutable once consumed.
-        let again = await i.scanAll()
-        #expect(again.filesRead == 0)
+        #expect(await i.scanAll().filesRead == 0)
     }
 
     @Test func plainFileWinsWhileBothFormsExist() async throws {
@@ -217,30 +217,25 @@ struct TailerTests {
         try home.copyFixture("codex-rollout-new.jsonl", to: ".codex/sessions/2026/10/10/r.jsonl")
         try home.copyFixture("codex-rollout-new.jsonl.zst", to: ".codex/sessions/2026/10/10/r.jsonl.zst")
         let i = ingestor(home)
-        let r = await i.scanAll()
-        #expect(r.filesRead == 1)
+        #expect(await i.scanAll().filesRead == 1)
         #expect(await total(i, .codex).events == 40)
     }
 
     @Test func oldFilesAndEventsOutsideRetentionAreSkipped() async throws {
         let home = try TempHome()
-        let rel = ".claude/projects/p/old.jsonl"
-        try home.write(rel, claudeLine(id: "a", output: 10) + "\n")
-        let old = fixedNow.addingTimeInterval(-40 * 86400)
-        try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: home.path(rel))
+        let old = ".claude/projects/p/old.jsonl"
+        try home.write(old, line("a", 10))
+        try FileManager.default.setAttributes([.modificationDate: fixedNow.addingTimeInterval(-40 * 86400)], ofItemAtPath: home.path(old))
         // An event older than the window inside a fresh file is pruned.
-        try home.write(".claude/projects/p/new.jsonl",
-                       claudeLine(id: "b", ts: "2026-08-01T00:00:00Z", output: 5) + "\n" + claudeLine(id: "c", output: 7) + "\n")
+        try home.write(".claude/projects/p/new.jsonl", line("b", 5, ts: "2026-08-01T00:00:00Z") + line("c", 7))
         let i = ingestor(home)
-        let r = await i.scanAll()
-        #expect(r.filesRead == 1)
-        #expect(await total(i).tokens.output == 7)
+        #expect(await i.scanAll().filesRead == 1)
+        #expect(await output(i) == 7)
     }
 
     @Test func ingestIgnoresPathsOutsideRoots() async throws {
         let home = try TempHome()
-        let i = ingestor(home)
-        let r = await i.ingest(paths: ["/tmp/elsewhere/x.jsonl", home.path(".claude/projects/p/missing.jsonl")])
+        let r = await ingestor(home).ingest(paths: ["/tmp/elsewhere/x.jsonl", home.path(".claude/projects/p/missing.jsonl")])
         #expect(r.filesRead == 0)
     }
 

@@ -2,9 +2,13 @@ import Foundation
 import Testing
 @testable import HeadroomCore
 
+/// The text's bytes, for the parsers that read a mapped file in place.
+func withBytes<T>(_ text: String, _ body: (UnsafePointer<UInt8>, Int) -> T) -> T {
+    Array(text.utf8).withUnsafeBufferPointer { body($0.baseAddress!, $0.count) }
+}
+
 private func withValue<T>(_ text: String, _ body: (JSONValue) -> T) -> T {
-    let bytes = Array(text.utf8)
-    return bytes.withUnsafeBufferPointer { body(JSONValue($0.baseAddress!, $0.count)) }
+    withBytes(text) { body(JSONValue($0, $1)) }
 }
 
 @Suite("JSONValue")
@@ -52,12 +56,10 @@ struct JSONValueTests {
             ("2024-02-29T23:59:59Z", "2024-02-29T23:59:59.000Z"),
         ]
         for (input, expected) in cases {
-            let bytes = Array(input.utf8)
-            let parsed = bytes.withUnsafeBufferPointer { FastTimestamp.parse($0) }
+            let parsed = Array(input.utf8).withUnsafeBufferPointer { FastTimestamp.parse($0) }
             let want = try #require(iso.date(from: expected)).timeIntervalSince1970
             #expect(abs(try #require(parsed) - want) < 0.001, "\(input)")
         }
-        let junk = Array("not a time at all!!".utf8)
-        #expect(junk.withUnsafeBufferPointer { FastTimestamp.parse($0) } == nil)
+        #expect(Array("not a time at all!!".utf8).withUnsafeBufferPointer { FastTimestamp.parse($0) } == nil)
     }
 }
