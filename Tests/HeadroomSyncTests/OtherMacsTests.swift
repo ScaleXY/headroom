@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-import HeadroomKit
+@testable import HeadroomKit
 @testable import HeadroomSync
 
 /// What a Mac reads of the user's other Macs for Runs and Activity. An extension of `StoreTests`

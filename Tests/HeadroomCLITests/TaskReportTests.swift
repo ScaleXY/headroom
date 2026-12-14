@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 @testable import HeadroomCLI
-import HeadroomKit
+@testable import HeadroomKit
 
 /// The second pass: checks against the run, the line back, several ids, status, adopt, the
 /// SessionStart hook, heartbeats and host/cwd.

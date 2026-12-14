@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 @testable import HeadroomApp
-import HeadroomKit
+@testable import HeadroomKit
 
 /// A Headroom home in a temporary folder.
 final class TaskHome: @unchecked Sendable {

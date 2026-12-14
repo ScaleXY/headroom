@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 import Testing
 @testable import HeadroomApp
-import HeadroomKit
+@testable import HeadroomKit
 
 /// The Runs tab: one list (a lead card, then two-line rows) whose every line opens the run's own page.
 @MainActor @Suite struct RunsTabTests {

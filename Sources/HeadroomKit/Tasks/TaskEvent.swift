@@ -144,6 +144,12 @@ public struct TaskEvent: Sendable, Hashable {
     }
 }
 
+extension KeyedDecodingContainer {
+    /// `decode` and `decodeIfPresent`, the type taken from where the value goes.
+    func required<T: Decodable>(_ key: Key) throws -> T { try decode(T.self, forKey: key) }
+    func optional<T: Decodable>(_ key: Key) throws -> T? { try decodeIfPresent(T.self, forKey: key) }
+}
+
 extension TaskEvent: Codable {
     enum Key: String, CodingKey {
         case v, ts, run, src, op, task, title, project, harness, host, cwd, effort, importance, steps, step, fraction, note, options
@@ -155,122 +161,76 @@ extension TaskEvent: Codable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Key.self)
-        at = try c.decode(Date.self, forKey: .ts)
-        run = try c.decode(String.self, forKey: .run)
-        source = try c.decodeIfPresent(TaskSource.self, forKey: .src) ?? .agent
-        func s(_ k: Key) throws -> String? { try c.decodeIfPresent(String.self, forKey: k) }
-        func task() throws -> String { try c.decode(String.self, forKey: .task) }
-        func attempt() throws -> String { try c.decode(String.self, forKey: .attempt) }
-        let name = try c.decode(String.self, forKey: .op)
-        switch name {
+        at = try c.required(.ts)
+        run = try c.required(.run)
+        source = try c.optional(.src) ?? .agent
+        let name: String = try c.required(.op)
+        op = switch name {
         case "run.meta":
-            op = .meta(title: try s(.title), project: try s(.project), harness: try s(.harness), host: try s(.host), cwd: try s(.cwd),
-                       sessionTitle: try s(.sessionTitle), repo: try s(.repo), branch: try s(.branch))
+            .meta(title: try c.optional(.title), project: try c.optional(.project), harness: try c.optional(.harness), host: try c.optional(.host),
+                  cwd: try c.optional(.cwd), sessionTitle: try c.optional(.sessionTitle), repo: try c.optional(.repo), branch: try c.optional(.branch))
         case "task.add":
-            op = .add(TaskSpec(id: try task(), title: try s(.title), effort: try c.decodeIfPresent(Double.self, forKey: .effort),
-                               importance: try c.decodeIfPresent(TaskImportance.self, forKey: .importance), steps: try c.decodeIfPresent(Int.self, forKey: .steps)))
-        case "task.start": op = .start(task: try task())
+            .add(TaskSpec(id: try c.required(.task), title: try c.optional(.title), effort: try c.optional(.effort),
+                          importance: try c.optional(.importance), steps: try c.optional(.steps)))
+        case "task.start": .start(task: try c.required(.task))
         case "task.progress":
-            op = .progress(task: try task(), step: try c.decodeIfPresent(Int.self, forKey: .step), total: try c.decodeIfPresent(Int.self, forKey: .steps),
-                           fraction: try c.decodeIfPresent(Double.self, forKey: .fraction), note: try s(.note))
+            .progress(task: try c.required(.task), step: try c.optional(.step), total: try c.optional(.steps), fraction: try c.optional(.fraction),
+                      note: try c.optional(.note))
         case "task.wait":
-            op = .wait(task: try s(.task), attempt: try s(.attempt), reason: try c.decodeIfPresent(TaskWaitReason.self, forKey: .waitFor) ?? .dependency, note: try s(.note),
-                       options: try c.decodeIfPresent([String].self, forKey: .options))
-        case "task.done": op = .done(task: try task(), evidence: try s(.evidence))
-        case "task.fail": op = .fail(task: try task(), reason: try s(.reason), instead: try s(.instead))
-        case "task.skip": op = .skip(task: try task(), reason: try s(.reason))
-        case "task.cancel": op = .cancel(task: try task(), reason: try s(.reason))
+            .wait(task: try c.optional(.task), attempt: try c.optional(.attempt), reason: try c.optional(.waitFor) ?? .dependency,
+                  note: try c.optional(.note), options: try c.optional(.options))
+        case "task.done": .done(task: try c.required(.task), evidence: try c.optional(.evidence))
+        case "task.fail": .fail(task: try c.required(.task), reason: try c.optional(.reason), instead: try c.optional(.instead))
+        case "task.skip": .skip(task: try c.required(.task), reason: try c.optional(.reason))
+        case "task.cancel": .cancel(task: try c.required(.task), reason: try c.optional(.reason))
         case "attempt.upsert":
-            op = .attempt(AttemptSpec(key: try attempt(), kind: try c.decodeIfPresent(TaskAttemptKind.self, forKey: .kind) ?? .agent,
-                                      agentType: try s(.agentType), model: try s(.model), provider: try s(.provider), tag: try s(.tag),
-                                      parentKey: try s(.parent), title: try s(.title)))
-        case "attempt.activity":
-            op = .activity(attempt: try attempt(), at: try c.decodeIfPresent(Date.self, forKey: .at), tokens: try c.decodeIfPresent(Int64.self, forKey: .tokens))
-        case "attempt.end": op = .attemptEnd(attempt: try attempt(), outcome: try c.decodeIfPresent(TaskAttemptOutcome.self, forKey: .outcome))
-        case "run.stop": op = .stop(blocked: try c.decodeIfPresent(Bool.self, forKey: .blocked) ?? false)
-        case "run.resume": op = .resume
-        case "run.end": op = .end
-        case "plan.mirror": op = .planMirror(items: try c.decodeIfPresent([TaskPlanItem].self, forKey: .items) ?? [], tool: try s(.tool))
-        case "run.hide": op = .hide(try c.decodeIfPresent(Bool.self, forKey: .hidden) ?? true)
-        case "run.abandon": op = .abandon(reason: try s(.reason))
+            .attempt(AttemptSpec(key: try c.required(.attempt), kind: try c.optional(.kind) ?? .agent, agentType: try c.optional(.agentType),
+                                 model: try c.optional(.model), provider: try c.optional(.provider), tag: try c.optional(.tag),
+                                 parentKey: try c.optional(.parent), title: try c.optional(.title)))
+        case "attempt.activity": .activity(attempt: try c.required(.attempt), at: try c.optional(.at), tokens: try c.optional(.tokens))
+        case "attempt.end": .attemptEnd(attempt: try c.required(.attempt), outcome: try c.optional(.outcome))
+        case "run.stop": .stop(blocked: try c.optional(.blocked) ?? false)
+        case "run.resume": .resume
+        case "run.end": .end
+        case "plan.mirror": .planMirror(items: try c.optional(.items) ?? [], tool: try c.optional(.tool))
+        case "run.hide": .hide(try c.optional(.hidden) ?? true)
+        case "run.abandon": .abandon(reason: try c.optional(.reason))
         default: throw UnknownOp(op: name)
+        }
+    }
+
+    /// What the op writes after the keys every line has. A nil is left out.
+    var fields: [(Key, (any Encodable)?)] {
+        switch op {
+        case .meta(let title, let project, let harness, let host, let cwd, let sessionTitle, let repo, let branch):
+            [(.title, title), (.project, project), (.harness, harness), (.host, host), (.cwd, cwd), (.sessionTitle, sessionTitle), (.repo, repo),
+             (.branch, branch)]
+        case .add(let spec): [(.task, spec.id), (.title, spec.title), (.effort, spec.effort), (.importance, spec.importance), (.steps, spec.steps)]
+        case .start(let t): [(.task, t)]
+        case .progress(let t, let step, let total, let fraction, let note):
+            [(.task, t), (.step, step), (.steps, total), (.fraction, fraction), (.note, note)]
+        case .wait(let t, let a, let reason, let note, let options):
+            [(.task, t), (.attempt, a), (.waitFor, reason), (.note, note), (.options, options?.isEmpty == false ? options : nil)]
+        case .done(let t, let evidence): [(.task, t), (.evidence, evidence)]
+        case .fail(let t, let reason, let instead): [(.task, t), (.reason, reason), (.instead, instead)]
+        case .skip(let t, let reason), .cancel(let t, let reason): [(.task, t), (.reason, reason)]
+        case .attempt(let a):
+            [(.attempt, a.key), (.kind, a.kind), (.agentType, a.agentType), (.model, a.model), (.provider, a.provider), (.tag, a.tag),
+             (.parent, a.parentKey), (.title, a.title)]
+        case .activity(let a, let at, let tokens): [(.attempt, a), (.at, at), (.tokens, tokens)]
+        case .attemptEnd(let a, let outcome): [(.attempt, a), (.outcome, outcome)]
+        case .stop(let blocked): [(.blocked, blocked ? true : nil)]
+        case .resume, .end: []
+        case .planMirror(let items, let tool): [(.items, items), (.tool, tool)]
+        case .hide(let hidden): [(.hidden, hidden)]
+        case .abandon(let reason): [(.reason, reason)]
         }
     }
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: Key.self)
-        try c.encode(Self.version, forKey: .v)
-        try c.encode(at, forKey: .ts)
-        try c.encode(run, forKey: .run)
-        try c.encode(source, forKey: .src)
-        try c.encode(op.name, forKey: .op)
-        switch op {
-        case .meta(let title, let project, let harness, let host, let cwd, let sessionTitle, let repo, let branch):
-            try c.encodeIfPresent(title, forKey: .title)
-            try c.encodeIfPresent(project, forKey: .project)
-            try c.encodeIfPresent(harness, forKey: .harness)
-            try c.encodeIfPresent(host, forKey: .host)
-            try c.encodeIfPresent(cwd, forKey: .cwd)
-            try c.encodeIfPresent(sessionTitle, forKey: .sessionTitle)
-            try c.encodeIfPresent(repo, forKey: .repo)
-            try c.encodeIfPresent(branch, forKey: .branch)
-        case .add(let spec):
-            try c.encode(spec.id, forKey: .task)
-            try c.encodeIfPresent(spec.title, forKey: .title)
-            try c.encodeIfPresent(spec.effort, forKey: .effort)
-            try c.encodeIfPresent(spec.importance, forKey: .importance)
-            try c.encodeIfPresent(spec.steps, forKey: .steps)
-        case .start(let t):
-            try c.encode(t, forKey: .task)
-        case .progress(let t, let step, let total, let fraction, let note):
-            try c.encode(t, forKey: .task)
-            try c.encodeIfPresent(step, forKey: .step)
-            try c.encodeIfPresent(total, forKey: .steps)
-            try c.encodeIfPresent(fraction, forKey: .fraction)
-            try c.encodeIfPresent(note, forKey: .note)
-        case .wait(let t, let a, let reason, let note, let options):
-            try c.encodeIfPresent(t, forKey: .task)
-            try c.encodeIfPresent(a, forKey: .attempt)
-            try c.encode(reason, forKey: .waitFor)
-            try c.encodeIfPresent(note, forKey: .note)
-            if let options, !options.isEmpty { try c.encode(options, forKey: .options) }
-        case .done(let t, let evidence):
-            try c.encode(t, forKey: .task)
-            try c.encodeIfPresent(evidence, forKey: .evidence)
-        case .fail(let t, let reason, let instead):
-            try c.encode(t, forKey: .task)
-            try c.encodeIfPresent(reason, forKey: .reason)
-            try c.encodeIfPresent(instead, forKey: .instead)
-        case .skip(let t, let reason), .cancel(let t, let reason):
-            try c.encode(t, forKey: .task)
-            try c.encodeIfPresent(reason, forKey: .reason)
-        case .attempt(let a):
-            try c.encode(a.key, forKey: .attempt)
-            try c.encode(a.kind, forKey: .kind)
-            try c.encodeIfPresent(a.agentType, forKey: .agentType)
-            try c.encodeIfPresent(a.model, forKey: .model)
-            try c.encodeIfPresent(a.provider, forKey: .provider)
-            try c.encodeIfPresent(a.tag, forKey: .tag)
-            try c.encodeIfPresent(a.parentKey, forKey: .parent)
-            try c.encodeIfPresent(a.title, forKey: .title)
-        case .activity(let a, let at, let tokens):
-            try c.encode(a, forKey: .attempt)
-            try c.encodeIfPresent(at, forKey: .at)
-            try c.encodeIfPresent(tokens, forKey: .tokens)
-        case .attemptEnd(let a, let outcome):
-            try c.encode(a, forKey: .attempt)
-            try c.encodeIfPresent(outcome, forKey: .outcome)
-        case .stop(let blocked):
-            if blocked { try c.encode(true, forKey: .blocked) }
-        case .resume, .end:
-            break
-        case .planMirror(let items, let tool):
-            try c.encode(items, forKey: .items)
-            try c.encodeIfPresent(tool, forKey: .tool)
-        case .hide(let hidden):
-            try c.encode(hidden, forKey: .hidden)
-        case .abandon(let reason):
-            try c.encodeIfPresent(reason, forKey: .reason)
+        for case (let key, let value?) in [(.v, Self.version), (.ts, at), (.run, run), (.src, source), (.op, op.name)] + fields {
+            try c.encode(value, forKey: key)
         }
     }
 }

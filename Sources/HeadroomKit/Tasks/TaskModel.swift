@@ -280,7 +280,6 @@ public struct TaskMustHaves: Codable, Sendable, Hashable {
 public struct TaskSteps: Codable, Sendable, Hashable {
     public var done: Int
     public var total: Int
-    public init(done: Int, total: Int) { self.done = done; self.total = total }
     public var fraction: Double { total > 0 ? min(1, max(0, Double(done) / Double(total))) : 0 }
 }
 
