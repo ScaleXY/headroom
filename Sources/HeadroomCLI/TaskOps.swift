@@ -12,18 +12,17 @@ struct Verb: Sendable {
     var options: [String] = []
     /// Takes several ids at once.
     var several = false
-    /// For a verb that closes tasks, how it leaves them: "done", "failed".
-    var closes: String?
+    /// For a verb that closes tasks, how it leaves them: "failed", and the mark for it.
+    var closes: (mark: String, word: String)?
     var op: @Sendable (_ task: String, TaskOps.Request) throws(Failure) -> TaskEvent.Op
-    /// The first words of the echo: what changed. `names`: the tasks, or how many.
-    var echo: @Sendable (_ names: String, TaskOps.Request, _ after: TaskRun) -> String
+    /// The first words of the echo, what changed, when there is more to say than `closes` does. `names`: the tasks, or how many.
+    var echo: (@Sendable (_ names: String, TaskOps.Request, _ after: TaskRun) -> String)?
 
     static let all = [
         Verb(name: "add", usage: "add ID --title T [--effort xs|s|m|l|xl|N] [--importance critical|normal|optional] [--steps N]",
              about: "Declares a task you discovered, or changes a declared one's title, effort, importance or steps. A new task needs --title. Effort is relative among siblings: xs s m l xl (1 2 4 8 16) or a number.",
              options: ["title", "effort", "importance", "steps"],
-             op: { task, q throws(Failure) in .add(try TaskOps.spec(task) { q.options[$0] }) },
-             echo: { _, _, _ in "added" }),
+             op: { task, q throws(Failure) in .add(try TaskOps.spec(task) { q.options[$0] }) }),
         Verb(name: "start", usage: "start ID [ID …]", about: "Marks tasks as being worked on.", several: true,
              op: { task, _ in .start(task: task) },
              echo: { names, _, _ in "started \(names)" }),
@@ -35,7 +34,7 @@ struct Verb: Sendable {
                  if let f = q.options["fraction"], !(fraction.map { (0...1).contains($0) } ?? false) {
                      throw Failure("bad --fraction '\(f)': use a number from 0 to 1, e.g. 0.4")
                  }
-                 return .progress(task: task, step: step, total: total, fraction: fraction, note: TaskText.note(q.options["note"]))
+                 return .progress(task: task, step: step, total: total, fraction: fraction, note: q.note("note"))
              },
              echo: { task, q, after in
                  let n = after.nodes.first { $0.id == task }
@@ -51,21 +50,20 @@ struct Verb: Sendable {
                      throw Failure("wait needs --for input (a question for the user now), dependency (another task), limit (a usage limit) or you (work only the user can do)")
                  }
                  let offered = q.answers.compactMap(TaskText.title)
-                 return .wait(task: task, attempt: nil, reason: reason, note: TaskText.note(q.options["note"]), options: offered.isEmpty ? nil : offered)
+                 return .wait(task: task, attempt: nil, reason: reason, note: q.note("note"), options: offered.isEmpty ? nil : offered)
              },
              echo: { task, q, _ in q.options["for"] == "you" ? "\(task) is the user's to do (it never holds you up)" : "\(task) waiting on \(q.options["for"]!)" }),
         Verb(name: "done", usage: "done ID [ID …] [--evidence TEXT] [--force]",
              about: "Closes tasks as finished. --evidence says what shows it: tests passing, a commit, a URL.",
-             options: ["evidence", "force"], several: true, closes: "done",
-             op: { task, q in .done(task: task, evidence: TaskText.note(q.options["evidence"])) },
-             echo: { names, _, _ in "✓ \(names) done" }),
+             options: ["evidence", "force"], several: true, closes: ("✓", "done"),
+             op: { task, q in .done(task: task, evidence: q.note("evidence")) }),
         Verb(name: "fail", usage: "fail ID [ID …] --reason TEXT [--instead NEW] [--force]",
              about: "Closes tasks you tried and couldn't finish. --reason is required. --instead NEW names the task taking over (another way to the same end), so the run isn't marked failed while NEW goes on.",
-             options: ["reason", "force", "instead"], several: true, closes: "failed",
+             options: ["reason", "force", "instead"], several: true, closes: ("✗", "failed"),
              op: { task, q throws(Failure) in
-                 guard let reason = TaskText.note(q.options["reason"]) else { throw Failure("fail needs --reason TEXT: say what went wrong") }
+                 guard let reason = q.note("reason") else { throw Failure("fail needs --reason TEXT: say what went wrong") }
                  if let next = q.options["instead"], !TaskPath.isValid(next) || next == task {
-                     throw Failure("bad --instead '\(TaskText.display(next, limit: 60))': name the task taking over, e.g. --instead api/fallback")
+                     throw Failure("bad --instead '\(next.shown(60))': name the task taking over, e.g. --instead api/fallback")
                  }
                  return .fail(task: task, reason: reason, instead: q.options["instead"])
              },
@@ -74,13 +72,11 @@ struct Verb: Sendable {
                  return "↷ \(names) failed, replaced by \(next)" + (after.nodes.contains { $0.id == next } ? "" : " (add it: headroom task add \(next) --title …)")
              }),
         Verb(name: "skip", usage: "skip ID [ID …] [--reason TEXT] [--force]", about: "Closes tasks you decided aren't needed.",
-             options: ["reason", "force"], several: true, closes: "skipped",
-             op: { task, q in .skip(task: task, reason: TaskText.note(q.options["reason"])) },
-             echo: { names, _, _ in "⊘ \(names) skipped" }),
+             options: ["reason", "force"], several: true, closes: ("⊘", "skipped"),
+             op: { task, q in .skip(task: task, reason: q.note("reason")) }),
         Verb(name: "cancel", usage: "cancel ID [ID …] [--reason TEXT] [--force]", about: "Closes tasks dropped because the plan changed.",
-             options: ["reason", "force"], several: true, closes: "cancelled",
-             op: { task, q in .cancel(task: task, reason: TaskText.note(q.options["reason"])) },
-             echo: { names, _, _ in "⊘ \(names) cancelled" }),
+             options: ["reason", "force"], several: true, closes: ("⊘", "cancelled"),
+             op: { task, q in .cancel(task: task, reason: q.note("reason")) }),
     ]
 
     static func named(_ name: String) -> Verb? { all.first { $0.name == name } }
@@ -108,6 +104,8 @@ enum TaskOps {
         var force = false
         /// `--run`.
         var run: String?
+
+        func note(_ option: String) -> String? { TaskText.note(options[option]) }
     }
 
     struct Outcome {
@@ -120,7 +118,7 @@ enum TaskOps {
     }
 
     static func badID(_ id: String) -> Failure {
-        Failure("bad task id '\(TaskText.display(id, limit: 60))': use letters, digits, '.', '_' and '-', with '/' between parts (api/tests)")
+        Failure("bad task id '\(id.shown(60))': use letters, digits, '.', '_' and '-', with '/' between parts (api/tests)")
     }
 
     /// Checks the request against the run, appends its events and folds the run for the echo.
@@ -143,9 +141,13 @@ enum TaskOps {
         events = withMeta(events, run: run, ctx: ctx)
         try ctx.write(events)
         guard let after = ctx.fold(before + events) else { return Outcome(lines: []) }
-        let known = folded?.nodes.contains { $0.id == paths[0] } ?? false
-        let changed = q.action == "add" && known ? "updated" : verb.echo(paths.count <= 3 ? paths.joined(separator: ", ") : "\(paths.count) tasks", q, after)
-        return Outcome(tag: q.action == "add" ? TaskRef(run: run, path: paths[0]).tag : nil, lines: TaskEcho.lines(changed: changed, touched: paths, run: after, ctx: ctx))
+        if q.action == "add" {
+            let changed = folded?.nodes.contains { $0.id == paths[0] } == true ? "updated" : "added"
+            return Outcome(tag: TaskRef(run: run, path: paths[0]).tag, lines: TaskEcho.lines(changed: changed, touched: paths, run: after, ctx: ctx))
+        }
+        let names = paths.count <= 3 ? paths.joined(separator: ", ") : "\(paths.count) tasks"
+        let changed = verb.echo?(names, q, after) ?? verb.closes.map { "\($0.mark) \(names) \($0.word)" } ?? names
+        return Outcome(lines: TaskEcho.lines(changed: changed, touched: paths, run: after, ctx: ctx))
     }
 
     /// The run and paths the ids name. A `RUN:` prefix must name a run that exists, or this one.
@@ -190,7 +192,7 @@ enum TaskOps {
             }
             if k > total { throw Failure("--step \(k) is more than \(paths[0])'s \(total) steps: pass --step \(k)/N with the new total") }
         }
-        guard let outcome = verb.closes, !q.force else { return }
+        guard let outcome = verb.closes?.word, !q.force else { return }
         // Each open task under the ids given, with the nearest of them.
         let left = nodes.filter { $0.isOpenLeaf && !paths.contains($0.id) }
         let open = paths.flatMap { p in left.filter { n in paths.filter { TaskPath.contains($0, n.id) }.max { $0.count < $1.count } == p } }
@@ -254,7 +256,7 @@ enum TaskOps {
         var plan = Plan(), seen: Set<String> = []
         func ignore(_ obj: [String: Any], but known: [String], _ place: String) {
             for k in obj.keys.sorted() where !known.contains(k) {
-                plan.warnings.append("ignored \"\(TaskText.display(k, limit: 40))\" in \(place)" + (keyHints[k].map { " (use \"\($0)\")" } ?? ""))
+                plan.warnings.append("ignored \"\(k.shown(40))\" in \(place)" + (keyHints[k].map { " (use \"\($0)\")" } ?? ""))
             }
         }
         func walk(_ list: Any, under parent: String?) throws(Failure) {
@@ -263,7 +265,7 @@ enum TaskOps {
                 guard let obj = item as? [String: Any] else { throw Failure("plan: each task must be an object like {\"id\": \"api\", \"title\": \"API\"}") }
                 guard let raw = string(obj["id"])?.nonEmpty else {
                     let named = string(obj["title"]) ?? string(obj["name"])
-                    throw Failure("plan: every task needs an id" + (named.map { " (the one titled \"\(TaskText.display($0, limit: 40))\" has none)" } ?? ""))
+                    throw Failure("plan: every task needs an id" + (named.map { " (the one titled \"\($0.shown(40))\" has none)" } ?? ""))
                 }
                 let id = parent.map { raw.hasPrefix($0 + "/") ? raw : "\($0)/\(raw)" } ?? raw
                 guard TaskPath.isValid(id) else { throw Failure("plan: " + badID(id).message) }
@@ -332,7 +334,7 @@ enum TaskOps {
         let here = Place(environment: ctx.environment, cwd: ctx.environment["PWD"]), moved = first || last.map(here.moved) ?? false
         guard moved || title != nil || project != nil else { return events }
         let op = TaskEvent.Op.meta(title: title, project: (project ?? (first ? here.cwd : nil)).map(Place.project),
-                                   harness: first ? RunResolver.harness(environment: ctx.environment) : nil,
+                                   harness: first ? ctx.harness : nil,
                                    host: moved ? here.host : nil, cwd: moved ? here.cwd : nil)
         return [TaskEvent(at: ctx.now(), run: run, source: .agent, op: op)] + events
     }

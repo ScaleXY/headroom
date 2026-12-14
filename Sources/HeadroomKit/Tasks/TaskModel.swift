@@ -44,11 +44,6 @@ public enum TaskEffort {
         guard let v = Double(t), v.isFinite, v > 0 else { return nil }
         return v
     }
-
-    /// `m` for 4, `3` for 3: the size name when there is one.
-    public static func label(_ weight: Double) -> String {
-        sizes.first { $0.weight == weight }?.name ?? (weight == weight.rounded() && abs(weight) < 1e15 ? String(Int64(weight)) : String(weight))
-    }
 }
 
 /// Why a task or run is blocked. Ordered by urgency: input first.

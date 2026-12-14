@@ -140,8 +140,8 @@ enum StatusLine {
         let style = ctx.environment["NO_COLOR"]?.nonEmpty == nil ? format : .plain
         var line = render(s, only: args.value(of: "--provider").flatMap(Provider.init(rawValue:)), style: style, now: ctx.now())
         // Claude Code pipes its session JSON in; its `session_id` names the run when nothing else does.
-        let session = format == .ansi ? ctx.input.readObject()?["session_id"] as? String : nil
-        if let id = ctx.run(args.value(of: "--run"), session: session), let r = ctx.runs(only: id).runs.first, !r.nodes.isEmpty, r.isActive(now: ctx.now()) {
+        let session = format == .ansi ? ctx.input.readObject()?.text("session_id") : nil
+        if let id = ctx.run(args.value(of: "--run"), payload: session), let r = ctx.runs(only: id).runs.first, !r.nodes.isEmpty, r.isActive(now: ctx.now()) {
             line += "  " + r.statusSegment(style)
         }
         ctx.output(line)

@@ -28,6 +28,11 @@ extension RunBuilder {
     /// Every task under `root` in display order: depth first, children in the order they appeared.
     func tree(under root: Task) -> [Task] {
         var tops: [Task] = []
+        /// Puts the top-level tasks that belong in `group` there, and it first.
+        func gather(into group: Task, _ belongs: (Task) -> Bool) {
+            group.children = tops.filter(belongs)
+            if !group.children.isEmpty { tops = [group] + tops.filter { !belongs($0) } }
+        }
         for t in order {
             if let p = parent(of: t) { p.children.append(t) } else { tops.append(t) }
         }
@@ -37,16 +42,13 @@ extension RunBuilder {
             let declared = Set(order.lazy.filter(\.node.declared).map { TaskPath.components($0.node.id)[0] })
             let earlier = Task(TaskFold.earlierID, title: TaskFold.earlierTitle, at: firstDeclaredAt)
             earlier.inEarlier = true
-            func isEarlier(_ t: Task) -> Bool { !declared.contains(t.node.id) && t.createdAt < firstDeclaredAt }
-            earlier.children = tops.filter(isEarlier)
-            if !earlier.children.isEmpty { tops = [earlier] + tops.filter { !isEarlier($0) } }
+            gather(into: earlier) { !declared.contains($0.node.id) && $0.createdAt < firstDeclaredAt }
         }
         // Jobs the session finished before the one it's on: grouped, and out of the run's figures.
         if let jobStart {
             let session = Task(TaskFold.sessionID, title: TaskFold.sessionTitle, at: run.startedAt)
             session.past = true
-            session.children = tops.filter { $0.createdAt < jobStart }
-            if !session.children.isEmpty { tops = [session] + tops.filter { $0.createdAt >= jobStart } }
+            gather(into: session) { $0.createdAt < jobStart }
         }
         root.children = tops
         var all: [Task] = []

@@ -37,7 +37,7 @@ public enum HeadroomCLI {
         case "tasks": return TasksCommand.run(rest, ctx: ctx)
         case "task": return TaskCommand.run(rest, ctx: ctx)
         case "hooks": return HooksCommand.run(rest, ctx: ctx)
-        case "mcp": return MCPServer(ctx: ctx, snapshotURL: ctx.snapshotFile).serve()
+        case "mcp": return MCPServer(ctx: ctx).serve()
         case nil, "--json", "--refresh":
             let json = args.contains("--json")
             if args.contains("--refresh") { refresh(ctx) }
@@ -60,7 +60,7 @@ public enum HeadroomCLI {
            headroom wait [--provider claude|codex|gemini|any] [--timeout 6h] [--json]
            headroom wait --run ID [--until done|attention] [--timeout 6h] [--json]
            headroom tasks [--run ID] [--all] [--json] [--watch]
-           headroom task plan [--run ID] [--title T] [--file PATH | -]
+           \(TaskCommand.planUsage)
            headroom task add ID --title T [--effort xs|s|m|l|xl|N] [--importance critical|normal|optional] [--steps N]
            headroom task start|done|fail|skip|cancel ID [ID …] | progress|wait ID … (see headroom task --help)
            headroom task status [--titles] | guide | adopt RUN | hook

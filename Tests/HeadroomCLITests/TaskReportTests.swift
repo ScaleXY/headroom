@@ -214,7 +214,7 @@ import Testing
         #expect(h.events("new").isEmpty && h.events("old").contains { if case .attempt = $0.op { true } else { false } })
         // Adopting itself undoes it.
         #expect(h.run(["task", "adopt", "new"], env: env).0 == 0)
-        #expect(RunResolver.resolve(flag: nil, environment: env, home: h.url) == "new")
+        #expect(h.ctx(env: env).run(nil) == "new")
     }
 
     @Test func sessionStartHandsBackTheTree() throws {

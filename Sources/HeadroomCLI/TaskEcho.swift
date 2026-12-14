@@ -21,7 +21,7 @@ enum TaskEcho {
         let named = open.map { n in
             let state = switch n.state {
             case .running: n.startedAt.map { "running \($0.age(now))" } ?? "running"
-            case .waiting: "waiting on \((n.waitReason ?? .dependency).rawValue)"
+            case .waiting: "waiting on \(n.waitWord)"
             default: n.state.rawValue
             }
             return "\(n.id) (\(state))"
@@ -36,7 +36,7 @@ enum TaskEcho {
 
     /// The limits line for the run's provider, when the app knows it.
     static func room(_ r: TaskRun, ctx: TaskContext) -> String? {
-        let harness = r.harness ?? RunResolver.sessions.first { ctx.environment[$0.variable] != nil }?.harness
+        let harness = r.harness ?? TaskContext.sessions.first { ctx.environment[$0.variable] != nil }?.harness
         guard let p = TaskLimits.provider(named: harness), let s = ctx.snapshot else { return nil }
         return TaskLimits.roomLine(p, providers: s.providers, now: ctx.now())
     }
@@ -64,13 +64,13 @@ enum TaskEcho {
             let count = n.leaf ? n.steps.map { "\($0.done)/\($0.total)" } : under.isEmpty ? nil : "\(done(under))/\(under.count)"
             let notes: [String?] = switch n.state {
             case .running where n.leaf: [n.startedAt?.age(now), isSilent(n, now: now) ? "no report for \(n.lastActivityAt!.age(now))" : nil]
-            case .waiting: [n.waitNote.map { TaskText.display($0, limit: 50) }]
-            case .failed: [n.failure.map { TaskText.display($0, limit: 50) }]
+            case .waiting: [n.waitNote?.shown(50)]
+            case .failed: [n.failure?.shown(50)]
             default: []
             }
             let detail = notes.compactMap(\.self)
-            let state = n.state != .waiting ? n.state.rawValue : n.waitReason == .you ? "yours" : "waiting:\((n.waitReason ?? .dependency).rawValue)"
-            let rest = [count, detail.isEmpty ? nil : detail.joined(separator: ", "), titles ? "\"\(TaskText.display(n.title, limit: TaskText.titleLimit))\"" : nil]
+            let state = n.state != .waiting ? n.state.rawValue : n.waitReason == .you ? "yours" : "waiting:\(n.waitWord)"
+            let rest = [count, detail.isEmpty ? nil : detail.joined(separator: ", "), titles ? "\"\(n.title.shown(TaskText.titleLimit))\"" : nil]
             return (name: String(repeating: "  ", count: max(0, n.depth)) + TaskPath.last(n.id), state: state, rest: rest.compactMap(\.self))
         }
         let nameWidth = min(28, rows.map(\.name.count).max() ?? 0), stateWidth = rows.map(\.state.count).max() ?? 0

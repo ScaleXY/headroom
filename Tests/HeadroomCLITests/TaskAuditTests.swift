@@ -48,7 +48,7 @@ import HeadroomKit
     /// Callers fill lists they don't use with []: an empty `ids` beside an `id` used to be "needs id".
     @Test func mcpTakesTheIdWhenIdsIsEmpty() throws {
         let h = Home()
-        let server = MCPServer(ctx: h.ctx(), snapshotURL: h.url.appendingPathComponent("snapshot.json"))
+        let server = MCPServer(ctx: h.ctx())
         let (text, failed) = server.call("update_task", ["action": "start", "id": "a", "ids": [String]()])
         #expect(!failed && text.contains("started a"))
         #expect(server.call("update_task", ["action": "start", "ids": [String]()]).1)
@@ -75,7 +75,7 @@ import HeadroomKit
         #expect(r.node("api").title == "API changes" && r.node("api/schema").title == "Schema")
         #expect(r.node("api/extra").title == "extra")
         // The same through the MCP server.
-        let server = MCPServer(ctx: h.ctx(), snapshotURL: h.url.appendingPathComponent("snapshot.json"))
+        let server = MCPServer(ctx: h.ctx())
         let (text, failed) = server.call("plan_tasks", ["tasks": [["id": "api", "children": [["id": "more"]]]]])
         #expect(!failed && text.contains("[hr:r1:api/more]  more"))
         #expect(h.fold()?.node("api").title == "API changes" && h.fold()?.node("api/more").title == "more")
@@ -87,7 +87,7 @@ import HeadroomKit
 
     /// JSON that parses but isn't a request object is an invalid request, not a parse error.
     @Test func mcpTellsBadJSONFromABadRequest() throws {
-        let server = MCPServer(ctx: Home().ctx(), snapshotURL: URL(fileURLWithPath: "/nonexistent/snapshot.json"))
+        let server = MCPServer(ctx: Home().ctx())
         func code(_ line: String) throws -> Int? {
             let reply = try #require(server.handle(line))
             let obj = try #require(try JSONSerialization.jsonObject(with: Data(reply.utf8)) as? [String: Any])

@@ -96,7 +96,8 @@ public enum TaskJournal {
     /// One run's events: the journal, then the observed file (the fold keeps that order for ties).
     public static func read(run: String, home: URL) -> [TaskEvent] { Stream.allCases.flatMap { read(run: run, stream: $0, home: home) } }
 
-    static func read(run: String, stream: Stream, home: URL) -> [TaskEvent] {
+    /// The events in one of a run's files; none when it can't be read.
+    public static func read(run: String, stream: Stream, home: URL) -> [TaskEvent] {
         (try? Data(contentsOf: url(run: run, stream: stream, home: home))).map(decode) ?? []
     }
 

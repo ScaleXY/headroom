@@ -20,46 +20,44 @@ struct HookCommand {
     var ctx: TaskContext
 
     static func run(_ args: [String], ctx: TaskContext) -> Int32 {
-        let a = try? Args(args, valued: ["--harness", "--run"], flags: ["--enforce"]), now = ctx.now()
+        let a = try? Args(args, valued: ["harness", "run"], flags: ["enforce"]), now = ctx.now()
         guard let payload = ctx.input.readObject(timeout: 2000), let event = payload["hook_event_name"] as? String else { return .ok }
-        HookInstaller.recordHeartbeat(AgentHarness(rawValue: a?["--harness"] ?? "") ?? .claudeCode, at: now, store: ctx.home)
+        HookInstaller.recordHeartbeat(AgentHarness(rawValue: a?["harness"] ?? "") ?? .claudeCode, at: now, store: ctx.home)
         // The same order as every `headroom task` command, so both name the same run.
-        guard let run = ctx.run(a?["--run"], session: payload["session_id"] as? String) else { return .ok }
+        guard let run = ctx.run(a?["run"], payload: payload.text("session_id")) else { return .ok }
         let hook = HookCommand(payload: payload, run: run, now: now, ctx: ctx)
         if event == "SessionStart" {
             let answer = hook.sessionStart().flatMap { jsonText(["hookSpecificOutput": ["hookEventName": event, "additionalContext": $0]]) }
             answer.map(ctx.output)
             return .ok
         }
-        let exists = ctx.exists(run), block = event == "Stop" && exists && a?.has("--enforce") == true ? hook.unfinished() : nil
+        let exists = ctx.exists(run), block = event == "Stop" && exists && a?.has("enforce") == true ? hook.unfinished() : nil
         guard let op = hook.op(event, blocked: block != nil) else { return .ok }
         // Lifecycle noise alone doesn't start a run: only agents, or a run already declared, do.
         if !exists { guard case .attempt = op else { return .ok } }
-        let meta = exists ? hook.moved() : hook.begun(harness: a?["--harness"] ?? "claude-code")
+        let meta = exists ? hook.moved() : hook.begun(harness: a?["harness"] ?? "claude-code")
         try? ctx.write([meta, op].compactMap(\.self).map { TaskEvent(at: now, run: run, source: .hook, op: $0) })
         if let block { ctx.output(jsonText(["decision": "block", "reason": block]) ?? "") }
         return .ok
     }
 
-    private func text(_ key: String) -> String? { (payload[key] as? String)?.nonEmpty }
-
     /// Claude Code names subagent transcripts `agent-<agentId>.jsonl`; the observer keys attempts
     /// `agent:<agentId>`, so the hook does too.
-    private var agent: String? { text("agent_id").map { "agent:" + ($0.hasPrefix("agent-") ? String($0.dropFirst(6)) : $0) } }
+    private var agent: String? { payload.text("agent_id").map { "agent:" + ($0.hasPrefix("agent-") ? String($0.dropFirst(6)) : $0) } }
 
     /// What each event says of the run; nil for what says nothing.
     private func op(_ event: String, blocked: Bool) -> TaskEvent.Op? {
         func asks(_ note: String) -> TaskEvent.Op { .wait(task: nil, attempt: agent, reason: .input, note: note) }
         switch event {
         case "Notification":
-            guard let type = text("notification_type"), HookInstaller.inputNotifications.contains(type) else { return nil }
-            return asks(TaskText.clean(text("message"), limit: 160) ?? type)
-        case "PermissionRequest": return asks(TaskText.clean(text("tool_name"), limit: 80).map { "permission for \($0)" } ?? "permission")
+            guard let type = payload.text("notification_type"), HookInstaller.inputNotifications.contains(type) else { return nil }
+            return asks(TaskText.clean(payload.text("message"), limit: 160) ?? type)
+        case "PermissionRequest": return asks(TaskText.clean(payload.text("tool_name"), limit: 80).map { "permission for \($0)" } ?? "permission")
         case "UserPromptSubmit": return .resume
         // No title: the observer's (the agent's description) is better, and the fold falls back to the type.
-        case "SubagentStart": return agent.map { .attempt(.init(key: $0, kind: .agent, agentType: text("agent_type"))) }
+        case "SubagentStart": return agent.map { .attempt(.init(key: $0, kind: .agent, agentType: payload.text("agent_type"))) }
         // The harness's own helpers (prompt suggestions, /btw) stop with no agent type.
-        case "SubagentStop": return text("agent_type") == nil ? nil : agent.map { .attemptEnd(attempt: $0, outcome: .ok) }
+        case "SubagentStop": return payload.text("agent_type") == nil ? nil : agent.map { .attemptEnd(attempt: $0, outcome: .ok) }
         case "Stop": return .stop(blocked: blocked)
         case "SessionEnd": return .end
         default: return nil
@@ -68,7 +66,7 @@ struct HookCommand {
 
     // MARK: Run metadata
 
-    private var here: Place { Place(environment: ctx.environment, cwd: text("cwd")) }
+    private var here: Place { Place(environment: ctx.environment, cwd: payload.text("cwd")) }
 
     private func begun(harness: String) -> TaskEvent.Op {
         .meta(title: nil, project: here.cwd.map(Place.project), harness: harness, host: here.host, cwd: here.cwd)
@@ -91,7 +89,7 @@ struct HookCommand {
     /// reported on since the last block, in the same turn, has been answered for. Work still
     /// running in the background (agents, shells) is a fine reason to stop.
     private func unfinished() -> String? {
-        guard payload["stop_hook_active"] as? Bool != true, (payload["background_tasks"] as? [Any])?.isEmpty ?? true else { return nil }
+        guard !payload.flag("stop_hook_active"), (payload["background_tasks"] as? [Any])?.isEmpty ?? true else { return nil }
         let events = ctx.events(run)
         let ordered = events.enumerated().sorted { ($0.element.at, $0.offset) < ($1.element.at, $1.offset) }.map(\.element)
         func isBlock(_ e: TaskEvent) -> Bool { e.op == .stop(blocked: true) }
@@ -111,7 +109,7 @@ struct HookCommand {
     /// After a compaction, resume or /clear: the run's tree for the agent, or, for a new session
     /// with no plan, a pointer to an unfinished run in the same folder it could adopt.
     private func sessionStart() -> String? {
-        guard let source = text("source"), ["compact", "resume", "clear"].contains(source) else { return nil }
+        guard let source = payload.text("source"), ["compact", "resume", "clear"].contains(source) else { return nil }
         let events = ctx.events(run)
         if TaskOps.hasPlan(events), let r = ctx.fold(events) {
             return (["Headroom: this session reports progress on run \(run) with `headroom task`. Where it stands:"] + TaskEcho.status(r, now: now)
@@ -126,8 +124,7 @@ struct HookCommand {
     /// The most recent unfinished run with a plan whose metadata names `cwd`, from the last 12 hours.
     private func earlierRun(in cwd: String) -> TaskRun? {
         let runs = TaskJournal.runs(home: ctx.home, modifiedSince: now.addingTimeInterval(-12 * 3600)).filter { $0 != run }.compactMap { id -> TaskRun? in
-            guard let data = try? Data(contentsOf: TaskJournal.url(run: id, stream: .journal, home: ctx.home)) else { return nil }
-            let events = TaskJournal.decode(data)
+            let events = TaskJournal.read(run: id, stream: .journal, home: ctx.home)
             return Place(recorded: events).cwd == cwd && TaskOps.hasPlan(events) ? ctx.fold(events) : nil
         }
         return runs.filter { !$0.state.isTerminal && !TaskEcho.open($0).isEmpty }.max { $0.updatedAt < $1.updatedAt }
@@ -158,35 +155,33 @@ enum HooksCommand {
     static func run(_ args: [String], ctx: TaskContext, executable: String? = nil) -> Int32 {
         ctx.command("hooks") { () throws(Failure) in
             if ["--help", "-h"].contains(args.first) { throw .help(help) }
-            let a = try Args(args, valued: ["--settings"], flags: ["--project", "--codex", "--enforce", "--instructions"])
-            if a.wantsHelp { throw .help(help) }
-            let env = ctx.environment, harness: AgentHarness = a.has("--codex") ? .codex : .claudeCode, enforce = a.has("--enforce")
+            let a = try Args(args, valued: ["settings"], flags: ["project", "codex", "enforce", "instructions"])
+            if a.has("help") { throw .help(help) }
+            let env = ctx.environment, harness: AgentHarness = a.has("codex") ? .codex : .claudeCode, enforce = a.has("enforce")
             let userHome = URL(fileURLWithPath: env["HOME"] ?? NSHomeDirectory(), isDirectory: true)
             let cwd = URL(fileURLWithPath: env["PWD"] ?? FileManager.default.currentDirectoryPath, isDirectory: true)
-            let settings = a["--settings"].map { URL(fileURLWithPath: $0, relativeTo: cwd).standardizedFileURL }
-                ?? HookInstaller.settingsURL(harness, userHome: userHome, environment: env, project: a.has("--project") ? cwd : nil)
-            // The agent's instructions go with the hooks when asked for, once the hooks are settled.
-            func write(_ hooks: () throws(HookInstaller.Failure) -> String,
-                       _ instructions: (AgentHarness, URL, [String: String]) throws(HookInstaller.Failure) -> String) throws(Failure) {
-                do {
-                    ctx.output(try hooks())
-                    if a.has("--instructions") { ctx.output(try instructions(harness, userHome, env)) }
-                } catch { throw Failure(error.message, code: .failure) }
+            let settings = a["settings"].map { URL(fileURLWithPath: $0, relativeTo: cwd).standardizedFileURL }
+                ?? HookInstaller.settingsURL(harness, userHome: userHome, environment: env, project: a.has("project") ? cwd : nil)
+            let verb = a.positional.count == 1 ? a.positional[0] : "", installs = verb == "install"
+            if verb == "status" {
+                status(harness, settings: settings, userHome: userHome, ctx: ctx).forEach(ctx.output)
+                return .ok
             }
-            switch a.positional {
-            case ["status"]: status(harness, settings: settings, userHome: userHome, ctx: ctx).forEach(ctx.output)
-            case ["install"]:
-                // Wherever this binary really lives, when it isn't installed.
-                let binary = executable ?? HookInstaller.defaultBinary(userHome: userHome)
-                    ?? (Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments.first ?? "headroom")).resolvingSymlinksInPath().path
-                try write({ () throws(HookInstaller.Failure) in try HookInstaller.install(harness, enforce: enforce, binary: binary, settings: settings) },
-                          AgentInstructions.add)
-                ctx.output(ctx.style.dim("  runs: \(HookInstaller.hookCommand(binary: binary, enforce: enforce, harness: harness))"))
-                if harness == .codex { ctx.output(ctx.style.dim("  Codex runs new hooks only once you trust them: open /hooks in Codex.")) }
-            case ["uninstall"]:
-                try write({ () throws(HookInstaller.Failure) in try HookInstaller.uninstall(harness, settings: settings) }, AgentInstructions.remove)
-            default: throw .help(help, code: .usage)
-            }
+            guard installs || verb == "uninstall" else { throw .help(help, code: .usage) }
+            // Wherever this binary really lives, when it isn't installed.
+            let binary = executable ?? HookInstaller.defaultBinary(userHome: userHome)
+                ?? (Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments.first ?? "headroom")).resolvingSymlinksInPath().path
+            do throws(HookInstaller.Failure) {
+                ctx.output(try installs ? HookInstaller.install(harness, enforce: enforce, binary: binary, settings: settings)
+                           : HookInstaller.uninstall(harness, settings: settings))
+                if a.has("instructions") {
+                    ctx.output(try installs ? AgentInstructions.add(harness, userHome: userHome, environment: env)
+                               : AgentInstructions.remove(harness, userHome: userHome, environment: env))
+                }
+            } catch { throw Failure(error.message, code: .failure) }
+            guard installs else { return .ok }
+            ctx.output(ctx.style.dim("  runs: \(HookInstaller.hookCommand(binary: binary, enforce: enforce, harness: harness))"))
+            if harness == .codex { ctx.output(ctx.style.dim("  Codex runs new hooks only once you trust them: open /hooks in Codex.")) }
             return .ok
         }
     }

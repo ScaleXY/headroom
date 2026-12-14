@@ -48,18 +48,18 @@ enum WaitCommand {
 
     /// Until the run finishes, or with `--until attention` also until it needs a person or stops.
     private static func waitForRun(_ args: [String], ctx: TaskContext) throws(Failure) -> Int32 {
-        let a = try Args(args, valued: ["--run", "--until", "--timeout"], flags: ["--json"]), json = a.has("--json")
-        guard let run = a["--run"].flatMap(TaskRunID.sanitize) else { throw Failure("--run needs a run id") }
-        let until = a["--until"] ?? "done"
+        let a = try Args(args, valued: ["run", "until", "timeout"], flags: ["json"]), json = a.has("json")
+        guard let run = a["run"].flatMap(TaskRunID.sanitize) else { throw Failure("--run needs a run id") }
+        let until = a["until"] ?? "done"
         guard ["done", "attention"].contains(until) else { throw Failure("--until must be done or attention") }
-        let deadline = ctx.now().addingTimeInterval(try timeout(a["--timeout"]))
+        let deadline = ctx.now().addingTimeInterval(try timeout(a["timeout"]))
         var announced = json
         while true {
             let r = ctx.runs(only: run).runs.first, left = deadline.timeIntervalSince(ctx.now())
             let met = r.map { $0.state.isTerminal || until == "attention" && ($0.state == .stopped || $0.needsInput) } ?? false
             if !met, !announced {
                 announced = true
-                let name = TaskText.display(r?.bestTitle ?? r?.project ?? run, limit: 80)
+                let name = r?.name(orElse: run, limit: 80) ?? run
                 ctx.output(ctx.style.dim("⏸ waiting on run \(name)" + (until == "attention" ? " (until it needs you)" : "")))
             }
             guard met || left <= 0 else {

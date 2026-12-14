@@ -129,8 +129,35 @@ struct TaskContext {
 
     // MARK: Which run
 
-    func run(_ flag: String?, session: String? = nil) -> String? {
-        RunResolver.resolve(flag: flag, environment: environment, session: session, home: home)
+    /// What each harness calls its session.
+    static let sessions: [(variable: String, harness: String)] = [
+        ("CLAUDE_CODE_SESSION_ID", "claude-code"), ("CODEX_THREAD_ID", "codex"), ("T3CODE_THREAD_ID", "t3code"),
+    ]
+
+    /// Which run a command or hook means. One order everywhere: `--run`, then `HEADROOM_RUN`, then
+    /// the harness session, or the earlier run it adopted (`headroom task adopt`). A `RUN:` prefix
+    /// on a task id names the run for that id when no `--run` is given.
+    func run(_ flag: String?, payload: String? = nil) -> String? {
+        if let flag = flag?.nonEmpty { return TaskRunID.sanitize(flag) }
+        if let id = environment["HEADROOM_RUN"].flatMap(TaskRunID.sanitize) { return id }
+        guard let session = session(payload: payload) else { return nil }
+        let adopted = FileManager.default.contents(atPath: alias(session).path)
+        return adopted.flatMap { TaskRunID.sanitize(String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)) } ?? session
+    }
+
+    /// The harness's own id for this session (from a hook's `payload`, else its variable), before any adoption.
+    func session(payload: String? = nil) -> String? {
+        ([payload] + Self.sessions.map { environment[$0.variable] }).compactMap { $0.flatMap(TaskRunID.sanitize) }.first
+    }
+
+    /// `tasks/aliases/<session>`: the run a session adopted.
+    func alias(_ session: String) -> URL {
+        TaskJournal.directory(home: home).appendingPathComponent("aliases", isDirectory: true).appendingPathComponent(session)
+    }
+
+    /// Which harness a run id came from, for the run's metadata.
+    var harness: String? {
+        environment["HEADROOM_RUN"]?.nonEmpty == nil ? Self.sessions.first { environment[$0.variable]?.nonEmpty != nil }?.harness : nil
     }
 
     func requiredRun(_ flag: String?) throws(Failure) -> String {
@@ -149,40 +176,6 @@ struct TaskContext {
     }
 
     static let badRunID = "use letters, digits, '.', '_' and '-'"
-}
-
-/// Which run a command or hook means. One order everywhere: `--run`, then `HEADROOM_RUN`, then the
-/// harness session (a hook payload's `session_id`, else the harness's variable). A harness session
-/// that adopted an earlier run (`headroom task adopt`) means that run. A `RUN:` prefix on a task id
-/// names the run for that id when no `--run` is given.
-enum RunResolver {
-    /// What each harness calls its session.
-    static let sessions: [(variable: String, harness: String)] = [
-        ("CLAUDE_CODE_SESSION_ID", "claude-code"), ("CODEX_THREAD_ID", "codex"), ("T3CODE_THREAD_ID", "t3code"),
-    ]
-
-    static func resolve(flag: String?, environment: [String: String], session: String? = nil, home: URL) -> String? {
-        if let flag = flag?.nonEmpty { return TaskRunID.sanitize(flag) }
-        if let id = environment["HEADROOM_RUN"].flatMap(TaskRunID.sanitize) { return id }
-        guard let s = harnessSession(environment: environment, payload: session) else { return nil }
-        let adopted = FileManager.default.contents(atPath: aliasURL(session: s, home: home).path)
-        return adopted.flatMap { TaskRunID.sanitize(String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)) } ?? s
-    }
-
-    /// The harness's own id for this session, before any adoption.
-    static func harnessSession(environment: [String: String], payload: String? = nil) -> String? {
-        ([payload] + sessions.map { environment[$0.variable] }).compactMap { $0.flatMap(TaskRunID.sanitize) }.first
-    }
-
-    /// `tasks/aliases/<session>`: the run a session adopted.
-    static func aliasURL(session: String, home: URL) -> URL {
-        TaskJournal.directory(home: home).appendingPathComponent("aliases", isDirectory: true).appendingPathComponent(session)
-    }
-
-    /// Which harness a run id came from, for the run's metadata.
-    static func harness(environment: [String: String]) -> String? {
-        environment["HEADROOM_RUN"]?.nonEmpty == nil ? sessions.first { environment[$0.variable]?.nonEmpty != nil }?.harness : nil
-    }
 }
 
 /// Where a session runs: the app (its bundle id, `__CFBundleIdentifier`, else `TERM_PROGRAM`) and the folder.
@@ -211,9 +204,9 @@ struct Place {
     static func project(_ path: String) -> String { path.contains("/") ? URL(fileURLWithPath: path).lastPathComponent : path }
 }
 
-/// Flags and positionals. Valued flags take the next argument (so notes may start with `-`) or
-/// `--flag=value`, and may be given more than once; the last one counts, except where all do.
-/// `--help` and `-h` always work.
+/// Flags, named without their dashes, and positionals. Valued flags take the next argument (so
+/// notes may start with `-`) or `--flag=value`, and may be given more than once; the last one
+/// counts, except where all do. `--help` and `-h` always work.
 struct Args {
     var positional: [String] = []
     var values: [String: [String]] = [:]
@@ -222,25 +215,25 @@ struct Args {
     init(_ args: [String], valued: [String] = [], flags known: [String] = []) throws(Failure) {
         var rest = args[...]
         while let arg = rest.popFirst() {
-            let parts = arg.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
-            let inline = arg.hasPrefix("--") && parts.count == 2 ? parts[1] : nil, name = inline == nil ? arg : parts[0]
+            guard arg.hasPrefix("--") else {
+                if arg == "-h" { flags.insert("help") } else { positional.append(arg) }
+                continue
+            }
+            let parts = arg.dropFirst(2).split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            let name = parts[0], inline = parts.count == 2 ? parts[1] : nil
             if valued.contains(name) {
-                guard let value = inline ?? rest.popFirst() else { throw Failure("\(name) needs a value") }
+                guard let value = inline ?? rest.popFirst() else { throw Failure("--\(name) needs a value") }
                 values[name, default: []].append(value)
-            } else if known.contains(name) || name == "--help" || name == "-h" {
-                guard inline == nil else { throw Failure("\(name) takes no value") }
-                flags.insert(name)
-            } else if name.hasPrefix("--") {
-                throw Failure("unknown option \(name)")
             } else {
-                positional.append(arg)
+                guard known.contains(name) || name == "help" else { throw Failure("unknown option --\(name)") }
+                guard inline == nil else { throw Failure("--\(name) takes no value") }
+                flags.insert(name)
             }
         }
     }
 
     subscript(_ flag: String) -> String? { values[flag]?.last }
     func has(_ flag: String) -> Bool { flags.contains(flag) }
-    var wantsHelp: Bool { has("--help") || has("-h") }
 }
 
 extension [String] {
@@ -256,7 +249,16 @@ extension [String] {
     }
 }
 
+extension [String: Any] {
+    /// The text at `key` in a JSON object; nil when it has none.
+    func text(_ key: String) -> String? { (self[key] as? String)?.nonEmpty }
+    func flag(_ key: String) -> Bool { self[key] as? Bool == true }
+}
+
 extension String {
+    /// Agent-written text, safe to print whatever is stored (journals written before it was
+    /// cleaned on the way in, or by hand).
+    func shown(_ limit: Int = TaskText.noteLimit) -> String { TaskText.clean(self, limit: limit) ?? "" }
     var nonEmpty: String? { isEmpty ? nil : self }
     func leftPad(_ n: Int) -> String { count >= n ? self : String(repeating: " ", count: n - count) + self }
     func pad(_ n: Int) -> String { count >= n ? self : padding(toLength: n, withPad: " ", startingAt: 0) }

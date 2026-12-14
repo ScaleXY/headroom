@@ -2,19 +2,21 @@ import Foundation
 import HeadroomKit
 
 extension TaskNode {
+    var waitWord: String { (waitReason ?? .dependency).rawValue }
     /// A task an agent can still act on: untagged helper agents left out.
     var isOpenLeaf: Bool { leaf && !state.isTerminal && !TaskPath.isImplicit(id) }
 }
 
 extension TaskRun {
-    func name(orElse other: String, limit: Int = TaskText.titleLimit) -> String { TaskText.display(bestTitle ?? project ?? other, limit: limit) }
+    var waitWord: String { (waitReason ?? .dependency).rawValue }
+    func name(orElse other: String, limit: Int = TaskText.titleLimit) -> String { (bestTitle ?? project ?? other).shown(limit) }
 
     /// The run's state in the CLI's lowercase, with the app's words (`RunWords`) for your turn,
     /// left and closed.
     var stateWord: String {
         if abandoned { return RunWords.closed.lowercased() }
         switch state {
-        case .waiting: return needsInput ? "needs input" : "waiting on \((waitReason ?? .dependency).rawValue)"
+        case .waiting: return needsInput ? "needs input" : "waiting on \(waitWord)"
         case .stopped where left:
             let word = RunWords.left(at: hasDeclaredTasks ? Int((max(progress.done, progress.estimate) * 100 + 1e-9).rounded(.down)) : nil).lowercased()
             return mustHavesDone ? word + " · " + RunWords.mustHavesDone : word
@@ -42,7 +44,7 @@ struct TaskRender {
 
     func render(_ runs: [TaskRun], live: Bool, all: Bool) -> String {
         var blocks = runs.map { r in
-            let width = min(36, r.nodes.map { $0.depth * 2 + TaskText.display($0.title, limit: TaskText.titleLimit).count }.max() ?? 0)
+            let width = min(36, r.nodes.map { $0.depth * 2 + $0.title.shown(TaskText.titleLimit).count }.max() ?? 0)
             let earlier = r.finishedEarlier ?? 0
             return (header(r) + r.nodes.map { line($0, width: width, declared: r.hasDeclaredTasks) }
                 + (earlier > 0 ? ["  " + style.dim("+ \(earlier) finished earlier")] : [])).joined(separator: "\n")
@@ -70,23 +72,23 @@ struct TaskRender {
         parts.append(r.tokens > 0 ? "\(NumberFormat.tokens(r.tokens)) tokens" : nil)
         let age = r.updatedAt.age(now)
         let detail = [r.stateWord, r.stale ? "no activity for \(age)" : nil, "updated \(age) ago", r.scopeChanges > 0 ? "scope +\(r.scopeChanges)" : nil]
-            + [(r.project, 60), (r.repo, 80), (r.branch, 80), (r.harness, 40)].map { text, limit in text.map { TaskText.display($0, limit: limit) } }
-        return [title + joined(parts), "  " + style.dim(joined(detail))] + (r.warning.map { ["  " + style.paint("⚠ " + TaskText.display($0), Style.amber)] } ?? [])
+            + [(r.project, 60), (r.repo, 80), (r.branch, 80), (r.harness, 40)].map { text, limit in text?.shown(limit) }
+        return [title + joined(parts), "  " + style.dim(joined(detail))] + (r.warning.map { ["  " + style.paint("⚠ " + $0.shown(), Style.amber)] } ?? [])
     }
 
     private func line(_ n: TaskNode, width: Int, declared: Bool) -> String {
         // A failed approach another task took over from: set aside, not a failure.
         let (mark, hex) = n.replacedBy != nil ? ("↷", Style.muted) : glyph(n.state, reason: n.waitReason)
-        let title = TaskText.display(n.title, limit: TaskText.titleLimit).pad(width - n.depth * 2)
+        let title = n.title.shown(TaskText.titleLimit).pad(width - n.depth * 2)
         let aside = !n.counted || n.state == .skipped || n.state == .cancelled
         var detail = [n.leaf ? n.steps.map { "\($0.done)/\($0.total)" } : nil, n.importance == .normal ? nil : n.importance.rawValue]
         switch n.state {
-        case .waiting where n.waitReason == .you: detail += [RunWords.yours.lowercased(), n.waitNote.map { TaskText.display($0) }]
+        case .waiting where n.waitReason == .you: detail += [RunWords.yours.lowercased(), n.waitNote?.shown()]
         case .waiting:
-            let what = n.waitReason == .input ? "needs input" : "waiting on \((n.waitReason ?? .dependency).rawValue)"
-            detail += [style.paint(what, Style.amber), n.waitNote.map { TaskText.display($0) }]
+            let what = n.waitReason == .input ? "needs input" : "waiting on \(n.waitWord)"
+            detail += [style.paint(what, Style.amber), n.waitNote?.shown()]
         case .failed:
-            let reason = n.failure.map { TaskText.display($0) }
+            let reason = n.failure?.shown()
             detail += n.replacedBy.map { ["replaced by \($0)", reason] } ?? [reason.map { style.paint($0, Style.rose) }]
         case .parked: detail.append("parked")
         default: break
@@ -98,7 +100,7 @@ struct TaskRender {
             n.attempts.retries > 0 ? "retried \(n.attempts.retries)×" : nil,
             n.attempts.active > 1 ? "\(n.attempts.active) agents" : nil,
             n.tokens > 0 ? NumberFormat.tokens(n.tokens) : nil,
-            n.state == .waiting || n.state == .failed ? nil : n.note.map { TaskText.display($0) },
+            n.state == .waiting || n.state == .failed ? nil : n.note?.shown(),
         ]
         let details = joined(detail, separator: style.dim(" · "))
         return String(repeating: "  ", count: n.depth + 1) + style.paint(mark, hex) + " " + (aside ? style.dim(title) : title)
