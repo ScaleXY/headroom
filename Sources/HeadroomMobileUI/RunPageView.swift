@@ -219,6 +219,7 @@ public struct RunPageView: View {
             }
         }
     }
+
     /// One row under a card: a task, or a summary line ("and 3 more", "4 finished", the counts).
     private func row(_ row: RunRowModel) -> some View {
         let summary = row.kind != .task

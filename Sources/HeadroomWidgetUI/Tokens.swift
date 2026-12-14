@@ -28,6 +28,7 @@ public struct Palette: Sendable {
     public func ink(_ onDark: Double, _ onLight: Double? = nil) -> Color {
         dark ? hex(0xF4F4F6, onDark) : hex(0x1C1C1E, onLight ?? onDark)
     }
+
     /// White laid over dark, black over light.
     public func wash(_ onDark: Double, _ onLight: Double) -> Color { dark ? white(onDark) : black(onLight) }
 
@@ -88,6 +89,7 @@ public struct Palette: Sendable {
     public func laneSession(peak: Double, hit: Bool, warnAt: Double = 0.75) -> Color {
         hit || peak >= 0.999 ? rose : peak >= warnAt - 1e-9 ? amber : laneBar
     }
+
     /// Recent 5-hour sessions as `HistoryBars`.
     public func sessionBars(_ recent: [WidgetSessionSummary]) -> [(share: Double, color: Color)] {
         recent.map { ($0.peak, laneSession(peak: $0.peak, hit: $0.hitLimit)) }

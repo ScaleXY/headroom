@@ -8,8 +8,8 @@ private let p = Palette(.dark)
 
 /// The Watch app: one page per account, most urgent first. Each page leads with rings, the limit
 /// in use outside and the next two within it, then the session's countdown, the verdict and the
-/// graph. When a
-/// Mac syncs agent runs they get a page of their own: first when one needs an answer, else last.
+/// graph. When a Mac syncs agent runs they get a page of their own: first when one needs an
+/// answer, else last.
 public struct WatchRootView: View {
     var model: WatchModel
 

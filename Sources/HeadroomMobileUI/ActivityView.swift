@@ -98,6 +98,7 @@ struct ActivityTabContent: View {
         .padding(2)
         .plate(9, p.wash(0.06, 0.06))
     }
+
     /// The API value of the range across every account, the "Include cached reads" switch and the
     /// split between Claude and Codex in 20 meter cells (redesign §5).
     private func card(_ summary: ActivitySummaryModel) -> some View {
@@ -230,7 +231,7 @@ private struct ActivityCard: View {
                             Text(row.name).line(.footnote.medium, p.ink).frame(width: 96, alignment: .leading)
                             // A sliver even for a model that cost nothing.
                             p.thinBar(max(row.share, 0.001), p.providerTone(account.provider, ProviderTone.modelBar), track: p.barTrack, least: 2)
-                            .frame(height: 5)
+                                .frame(height: 5)
                             Text(NumberFormat.dollars(micros: row.micros, style: .precise)).set(.footnote.semibold.digits, p.ink)
                                 .frame(minWidth: 58, alignment: .trailing)
                             Text(row.share.percent).set(.caption.medium.digits, p.ink(0.5)).frame(width: 32, alignment: .trailing)
@@ -330,6 +331,7 @@ private struct ActivityCard: View {
         .frame(height: 160)
         .accessibilityLabel("\(account.provider.displayName) tokens, \(card.spanLong)")
     }
+
     /// One 6 pt bar split into the card's classes of tokens, in the tone ramp.
     private func composition(_ parts: [TokenPart]) -> some View {
         GeometryReader { g in

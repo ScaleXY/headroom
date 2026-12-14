@@ -300,6 +300,7 @@ public struct ComplicationView: View {
             Text("Headroom · waiting for your Mac")
         }
     }
+
     // MARK: Pieces
 
     /// The accessory backing disc, as the system draws it.
