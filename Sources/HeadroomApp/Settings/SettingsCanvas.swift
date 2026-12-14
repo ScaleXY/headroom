@@ -30,16 +30,17 @@ class SettingsCanvas: CanvasControlView {
     /// A page's eyebrow, title and body; the controls begin under them.
     func header(_ eyebrow: String, _ title: String, _ body: String, gap: CGFloat) {
         text(eyebrow.uppercased(), F.mono(10, 600), t.muted, x: x, mid: 52, kern: 1.1)
-        let (title, body, end) = headerBlocks(title, body)
-        title.draw(x: x, top: 74, in: ctx)
-        body.draw(x: x, top: end - body.height, in: ctx)
-        y = end + gap
+        let (title, body) = headerBlocks(title, body)
+        y = 74
+        paragraph(title)
+        y += 10
+        paragraph(body)
+        y += gap
     }
 
-    func headerBlocks(_ title: String, _ body: String) -> (title: TextBlock, body: TextBlock, end: CGFloat) {
-        let title = TextBlock(title, F.sf(27, 700), t.ink, width: w, lineHeight: 32, kern: -0.6)
-        let body = TextBlock(body, F.sf(13.5), t.muted, width: w, lineHeight: 19.5)
-        return (title, body, 74 + title.height + 10 + body.height)
+    func headerBlocks(_ title: String, _ body: String) -> (title: TextBlock, body: TextBlock) {
+        (TextBlock(title, F.sf(27, 700), t.ink, width: w, lineHeight: 32, kern: -0.6),
+         TextBlock(body, F.sf(13.5), t.muted, width: w, lineHeight: 19.5))
     }
 
     // MARK: Controls for a setting
@@ -50,12 +51,18 @@ class SettingsCanvas: CanvasControlView {
         toggle(title, detail, on: needs && settings[keyPath: key], enabled: enabled && needs) { [settings] in settings[keyPath: key].toggle() }
     }
 
+    /// A switch for an alert: turned on, it may have to ask for permission.
+    func alert(_ title: String, _ detail: String, enabled: Bool = true, on: @escaping () -> Bool, set: @escaping (Bool) -> Void) {
+        toggle(title, detail, on: on(), enabled: enabled) { [weak self] in
+            set(!on())
+            if on() { self?.alertTurnedOn() }
+        }
+    }
+
     /// Switches `kinds` together; the first says whether they're on.
-    func toggle(_ title: String, _ detail: String, _ kinds: NotificationKind...) {
-        toggle(title, detail, on: settings.notifies(kinds[0])) { [weak self, settings] in
-            let on = !settings.notifies(kinds[0])
+    func alert(_ title: String, _ detail: String, _ kinds: NotificationKind...) {
+        alert(title, detail, on: { [settings] in settings.notifies(kinds[0]) }) { [settings] on in
             for kind in kinds { settings.setNotifies(kind, on) }
-            if on { self?.alertTurnedOn() }
         }
     }
 
@@ -100,44 +107,56 @@ class SettingsCanvas: CanvasControlView {
     }
 
     func sessionAlerts() {
-        toggle("Notify me near the limit", "At your warning level, and when you hit it.", .sessionWarning, .sessionLimit)
-        toggle("Notify me when it's back", "The moment a used-up session resets.", .sessionReset)
+        alert("Notify me near the limit", "At your warning level, and when you hit it.", .sessionWarning, .sessionLimit)
+        alert("Notify me when it's back", "The moment a used-up session resets.", .sessionReset)
     }
 }
 
 /// "75%"
 func percent(_ f: Double) -> String { "\(Int((f * 100).rounded()))%" }
 
-extension NSWindow {
-    /// A window that is all `canvas`, with the title bar's buttons over it.
-    convenience init(_ canvas: SettingsCanvas, title: String, style: NSWindow.StyleMask = []) {
-        let frame = NSRect(origin: .zero, size: canvas.frame.size)
-        self.init(contentRect: frame, styleMask: style.union([.titled, .closable, .fullSizeContentView]), backing: .buffered, defer: false)
-        titlebarAppearsTransparent = true
-        titleVisibility = .hidden
-        self.title = title
-        isMovableByWindowBackground = true
-        isReleasedWhenClosed = false
-        backgroundColor = .clear
-        appearance = canvas.settings.appearance.nsAppearance
-        // A plain container: the drawn view is layer-backed and sets its own contents (see PopoverController).
-        let container = NSView(frame: frame)
-        canvas.autoresizingMask = [.width, .height]
-        container.addSubview(canvas)
-        contentView = container
-        center()
-    }
-}
+/// The controller of a window that is all one canvas, with the title bar's buttons over it.
+@MainActor
+class CanvasWindowController<View: SettingsCanvas>: NSWindowController, NSWindowDelegate {
+    let view: View
 
-extension NSWindowController {
-    func present(_ canvas: SettingsCanvas) {
+    init(_ view: View, title: String, style: NSWindow.StyleMask = []) {
+        self.view = view
+        let window = NSWindow(contentRect: view.frame, styleMask: style.union([.titled, .closable, .fullSizeContentView]), backing: .buffered, defer: false)
+        super.init(window: window)
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.title = title
+        window.isMovableByWindowBackground = true
+        window.isReleasedWhenClosed = false
+        window.backgroundColor = .clear
+        // A plain container: the drawn view is layer-backed and sets its own contents (see PopoverController).
+        let container = NSView(frame: view.frame)
+        view.autoresizingMask = [.width, .height]
+        container.addSubview(view)
+        window.contentView = container
+        window.center()
+        window.delegate = self
+        syncAppearance()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func present() {
         NSApp.activate()
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
-        window?.makeFirstResponder(canvas)
+        window?.makeFirstResponder(view)
     }
 
-    func syncAppearance(_ settings: AppSettings) {
-        if window?.appearance != settings.appearance.nsAppearance { window?.appearance = settings.appearance.nsAppearance }
+    func syncAppearance() {
+        let appearance = view.settings.appearance.nsAppearance
+        if window?.appearance != appearance { window?.appearance = appearance }
+    }
+
+    /// Settings or readings changed elsewhere.
+    func refresh() {
+        syncAppearance()
+        view.needsDisplay = true
     }
 }

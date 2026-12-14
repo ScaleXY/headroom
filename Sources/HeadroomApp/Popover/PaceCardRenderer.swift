@@ -1,20 +1,6 @@
 import AppKit
 import HeadroomKit
 
-/// The detailed 5-hour panel on its own (the welcome and the website show it).
-@MainActor
-enum PaceCardRenderer {
-    static func sessionModuleHeight(_ s: SessionModuleModel, width: CGFloat) -> CGFloat {
-        let c = Canvas(nil, .dark, w: width)
-        c.sessionModule(s, height: 0)
-        return c.y
-    }
-
-    static func drawSessionModule(_ s: SessionModuleModel, rect: CGRect, theme: Theme, ctx: CGContext) {
-        Canvas(ctx, theme, x: rect.minX, y: rect.minY, w: rect.width).sessionModule(s, height: rect.height)
-    }
-}
-
 extension Canvas {
     /// One Pace card (PLAN §7, mockup "Pace, dark").
     @discardableResult
@@ -133,42 +119,41 @@ extension Canvas {
         y += 48
     }
 
-    /// The detailed 5-hour panel, `height` tall: the head, then the session's meter, timeline or glide, and where
+    /// The detailed 5-hour panel (the welcome and the website show it on its own): the head, then the session's meter, timeline or glide, and where
     /// it's heading as a toned dot and one plain sentence.
-    fileprivate func sessionModule(_ s: SessionModuleModel, height: CGFloat) {
+    func sessionModule(_ s: SessionModuleModel) {
         let level = s.level >= .amber ? t.session(s.level) : nil, tone = t.pacing(s.tone).text, idle = s.outlook == .idle
-        let rect = CGRect(x, y, w, height), inner = w - 24
-        if level == nil {
-            group(rect)
-        } else {
-            warningBox(rect, 14, s.level, low: t.isDark ? 0.06 : 0.04, to: CGPoint(x: rect.maxX, y: rect.maxY))
+        let inner = w - 24
+        backed(inset: 0, by: { rect in
+            if level == nil { group(rect) } else { warningBox(rect, 14, s.level, low: t.isDark ? 0.06 : 0.04, to: CGPoint(x: rect.maxX, y: rect.maxY)) }
+        }) {
+            sessionHead(s.level, used: s.used, titles: [s.title, s.title.replacingOccurrences(of: "5-hour session ", with: "Session ")],
+                        subtitles: [s.subtitle, s.subtitle.components(separatedBy: " · ")[0]],
+                        count: Text(s.countdown, F.tab(17, 700), level ?? t.ink, kern: -0.2),
+                        caption: Text(s.caption.uppercased(), F.sf(8.5, 650), (level ?? t.muted).fade(0.8), kern: 0.765), left: x + 11, right: right - 12,
+                        ring: level ?? (idle ? t.muted : tone), track: level?.fade(0.18) ?? t.tint(0.12, 0.09), ink: level ?? t.ink)
+            y += 48
+            if let meter = s.meter {
+                // The week's five cells, for the session.
+                let track = CGRect(x + 12, y + 2, inner, MeterRenderer.height)
+                if let ctx { MeterRenderer.draw(meter, rect: track, theme: t, ctx: ctx) }
+                if let ctx, let caret = meter.caret { MeterRenderer.drawCaret(at: caret, trackRect: track, top: track.maxY + 4, theme: t, ctx: ctx) }
+                y = track.maxY + (meter.caret == nil ? 0 : 4 + 15)
+            } else if s.glide == nil, !idle {
+                sessionTimeline(s, CGRect(x + 12, y + 6, inner, 6))
+                y += 6 + 6 + 5 + 10
+            }
+            if let glide = s.glide {
+                y += s.meter == nil ? 4 : 8
+                self.glide(glide, inset: 12)
+            }
+            y += 9
+            let block = TextBlock(s.forecast, F.sf(12, 450), t.ink.fade(0.86), width: inner - 13, lineHeight: 16)
+            let color = idle ? t.muted2 : s.outlook == .blocked ? t.rose : tone
+            ctx?.fill(oval(CGRect(x + 12, y + 8 - 3, 6, 6)), color, shadow: idle ? nil : color.fade(0.8), blur: 6)
+            draw(block, x: x + 12 + 6 + 7, top: y)
+            y += block.height + 12
         }
-        sessionHead(s.level, used: s.used, titles: [s.title, s.title.replacingOccurrences(of: "5-hour session ", with: "Session ")],
-                    subtitles: [s.subtitle, s.subtitle.components(separatedBy: " · ")[0]],
-                    count: Text(s.countdown, F.tab(17, 700), level ?? t.ink, kern: -0.2),
-                    caption: Text(s.caption.uppercased(), F.sf(8.5, 650), (level ?? t.muted).fade(0.8), kern: 0.765), left: x + 11, right: right - 12,
-                    ring: level ?? (idle ? t.muted : tone), track: level?.fade(0.18) ?? t.tint(0.12, 0.09), ink: level ?? t.ink)
-        y += 48
-        if let meter = s.meter {
-            // The week's five cells, for the session.
-            let track = CGRect(x + 12, y + 2, inner, MeterRenderer.height)
-            if let ctx { MeterRenderer.draw(meter, rect: track, theme: t, ctx: ctx) }
-            if let ctx, let caret = meter.caret { MeterRenderer.drawCaret(at: caret, trackRect: track, top: track.maxY + 4, theme: t, ctx: ctx) }
-            y = track.maxY + (meter.caret == nil ? 0 : 4 + 15)
-        } else if s.glide == nil, !idle {
-            sessionTimeline(s, CGRect(x + 12, y + 6, inner, 6))
-            y += 6 + 6 + 5 + 10
-        }
-        if let glide = s.glide {
-            y += s.meter == nil ? 4 : 8
-            self.glide(glide, inset: 12)
-        }
-        y += 9
-        let block = TextBlock(s.forecast, F.sf(12, 450), t.ink.fade(0.86), width: inner - 13, lineHeight: 16)
-        let color = idle ? t.muted2 : s.outlook == .blocked ? t.rose : tone
-        ctx?.fill(oval(CGRect(x + 12, y + 8 - 3, 6, 6)), color, shadow: idle ? nil : color.fade(0.8), blur: 6)
-        draw(block, x: x + 12 + 6 + 7, top: y)
-        y += block.height + 12
     }
 
     /// The 5 hours as a track: used so far, where the recent burn takes it by the reset, and now.

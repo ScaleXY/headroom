@@ -226,8 +226,8 @@ struct PopoverPage {
             c.card(.claude) {
                 c.y += 13
                 c.paceHeader(card)
-                let panel = c.take(PaceCardRenderer.sessionModuleHeight(module, width: c.w), gap: 12)
-                if let ctx = c.ctx { PaceCardRenderer.drawSessionModule(module, rect: panel, theme: t, ctx: ctx) }
+                c.y += 12
+                c.sessionModule(module)
                 c.y += 14
             }
         }

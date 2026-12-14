@@ -5,17 +5,12 @@ import ServiceManagement
 /// The welcome window: five short steps that set Headroom up the way the user wants it.
 /// Every choice applies the moment it's made, so the menu bar changes behind the window.
 @MainActor
-final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
-    private let settings: AppSettings
-    private let view: OnboardingView
+final class OnboardingWindowController: CanvasWindowController<OnboardingView> {
     /// Called once the user finishes (true) or closes the window (false).
     var onFinish: ((_ completed: Bool) -> Void)?
 
-    init(settings: AppSettings, model: AppModel) {
-        self.settings = settings
-        view = OnboardingView(settings: settings) { [weak model] p in ProviderStatusLine.state(p, model: model) }
-        super.init(window: NSWindow(view, title: "Welcome to Headroom"))
-        window?.delegate = self
+    convenience init(settings: AppSettings, model: AppModel) {
+        self.init(OnboardingView(settings: settings) { [weak model] p in ProviderStatusLine.state(p, model: model) }, title: "Welcome to Headroom")
         view.finish = { [weak self] in
             guard let self else { return }
             // Told once, and with the window gone.
@@ -26,22 +21,14 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
-    required init?(coder: NSCoder) { fatalError() }
-
     func show(step: Int = 0) {
         view.go(to: step, animated: false)
-        present(view)
-    }
-
-    /// Model changed (a reading arrived): provider statuses may have changed.
-    func refresh() {
-        syncAppearance(settings)
-        view.needsDisplay = true
+        present()
     }
 
     /// Closing early still counts: the defaults are sensible, and Settings has everything.
-    func windowWillClose(_ notification: Notification) {
-        settings.onboardingCompleted = true
+    @objc func windowWillClose(_ notification: Notification) {
+        view.settings.onboardingCompleted = true
         onFinish?(false)
     }
 }
@@ -120,8 +107,8 @@ final class OnboardingView: SettingsCanvas {
 
     override func drawContent() {
         surface(light: CGPoint(x: bounds.maxX, y: bounds.minY), radii: CGSize(width: 520, height: 300), (0.035, 0.9))
-        let stage = CGRect(x: 12, y: 12, width: 340, height: bounds.height - 24)
-        Stage(rect: stage, settings: settings, t: t, ctx: ctx).draw(step: step)
+        let stage = CGRect(12, 12, 340, bounds.height - 24)
+        Stage(stage, settings, t, ctx).draw(step: step)
 
         x = stage.maxX + 44
         w = bounds.maxX - 44 - x
@@ -140,7 +127,7 @@ final class OnboardingView: SettingsCanvas {
             (.veryTight, "Very tight", "Slow down, or it runs out early."),
         ]
         for (state, name, line) in items {
-            let c = t.pacing(state), cell = rounded(CGRect(x: x, y: y + 3, width: 26, height: 14), 4.5)
+            let c = t.pacing(state), cell = rounded(CGRect(x, y + 3, 26, 14), 4.5)
             ctx.glow(cell, color: c.glow, blur: 8, base: c.bottom)
             ctx.fillVertical(cell, c.top, c.bottom)
             text(name, F.sf(13, 650), x: x + 40, mid: y + 10)
@@ -159,7 +146,7 @@ final class OnboardingView: SettingsCanvas {
         label("ON EACH CARD")
         segmented(SessionDetail.allCases, { $0 == .detailed ? "Detailed with forecast" : "Compact" }, \.sessionDetail)
         sessionAlerts()
-        toggle("Notify me when the week gets tight", "When it turns amber or rose.", .weeklyTight)
+        alert("Notify me when the week gets tight", "When it turns amber or rose.", .weeklyTight)
     }
 
     private func ready() {
@@ -174,7 +161,7 @@ final class OnboardingView: SettingsCanvas {
     private func navigation(mid: CGFloat) {
         // Progress: the meter fills a cell per step, in the meter-H colors.
         for i in Self.steps.indices {
-            let shape = rounded(CGRect(x: x + CGFloat(i) * 17, y: mid - 4, width: 13, height: 8), 3)
+            let shape = rounded(CGRect(x + CGFloat(i) * 17, mid - 4, 13, 8), 3)
             if i <= step {
                 // The pearl cell needs ink on a light window to be seen.
                 let c = (!t.isDark && i == 2) ? rgb(0x50535B) : rgb(HeadroomMark.cellColors[i])
@@ -184,7 +171,7 @@ final class OnboardingView: SettingsCanvas {
                 ctx.fill(shape, t.tint(0.10, 0.09))
             }
         }
-        let next = button(last ? "Start using Headroom" : step == 0 ? "Get started" : "Continue", right: x + w, mid: mid, style: .primary,
+        let next = button(last ? "Start using Headroom" : step == 0 ? "Get started" : "Continue", right: right, mid: mid, style: .primary,
                           enabled: canContinue, height: 34) { [unowned self] in advance() }
         if step > 0 { button("Back", right: next.minX - 8, mid: mid, style: .plain, height: 34) { [unowned self] in go(to: step - 1) } }
     }

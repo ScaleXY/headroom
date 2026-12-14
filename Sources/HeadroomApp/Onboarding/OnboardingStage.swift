@@ -4,11 +4,14 @@ import HeadroomKit
 /// The wallpaper beside the controls, in the welcome window and Settings: it shows what each step or
 /// section does, drawn with the same renderers as the live app so the previews are exact.
 @MainActor
-struct Stage: Painter {
-    let rect: CGRect
-    let settings: AppSettings
-    let t: Theme
-    let ctx: CGContext
+final class Stage: Column {
+    let rect: CGRect, settings: AppSettings, t: Theme, ctx: CGContext
+    /// The column its cards and notifications go down.
+    var x: CGFloat, y: CGFloat, w: CGFloat
+
+    init(_ rect: CGRect, _ settings: AppSettings, _ t: Theme, _ ctx: CGContext) {
+        (self.rect, self.settings, self.t, self.ctx, x, y, w) = (rect, settings, t, ctx, rect.minX + 16, rect.minY + 46, rect.width - 32)
+    }
 
     func draw(step: Int) {
         draw([welcome, providers, menuBar, session, ready][step])
@@ -17,16 +20,16 @@ struct Stage: Painter {
     /// The wallpaper, with `scene` clipped to it.
     func draw(_ scene: () -> Void) {
         let shape = rounded(rect, 18), corner = CGPoint(x: rect.maxX, y: rect.maxY)
-        ctx.fillLinear(shape, (t.isDark ? [0x161A36, 0x0C0E18, 0x0A1A24] : [0xE6ECF8, 0xF3EEF2, 0xE4F1EC]).map { rgb($0) }, from: rect.origin,
-                       to: corner,
+        ctx.fillLinear(shape, (t.isDark ? [0x161A36, 0x0C0E18, 0x0A1A24] : [0xE6ECF8, 0xF3EEF2, 0xE4F1EC]).map { rgb($0) }, from: rect.origin, to: corner,
                        locations: [0, 0.6, 1])
-        func wash(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat, _ color: UInt32, _ alpha: CGFloat) {
-            ctx.fillRadial(in: shape, center: CGPoint(x: x, y: y), radii: CGSize(width: width, height: height),
-                           color: rgb(color, alpha * (t.isDark ? 1 : 0.9)), fadeAt: 0.9)
+        let washes: [(x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat, color: UInt32, alpha: CGFloat)] = [
+            (rect.maxX - 30, rect.minY + 60, 260, 240, 0x4A8EFF, 0.42), (rect.minX, rect.maxY - 20, 240, 220, 0xD97757, t.isDark ? 0.34 : 0.38),
+            (rect.midX + 60, rect.maxY + 40, 220, 200, 0x10A37F, 0.30),
+        ]
+        for wash in washes {
+            ctx.fillRadial(in: shape, center: CGPoint(x: wash.x, y: wash.y), radii: CGSize(width: wash.width, height: wash.height),
+                           color: rgb(wash.color, wash.alpha * (t.isDark ? 1 : 0.9)), fadeAt: 0.9)
         }
-        wash(rect.maxX - 30, rect.minY + 60, 260, 240, 0x4A8EFF, 0.42)
-        wash(rect.minX, rect.maxY - 20, 240, 220, 0xD97757, t.isDark ? 0.34 : 0.38)
-        wash(rect.midX + 60, rect.maxY + 40, 220, 200, 0x10A37F, 0.30)
         ctx.clipped(to: shape, scene)
         ctx.innerStroke(shape, t.tint(0.08, 0.06), width: 1)
     }
@@ -34,15 +37,17 @@ struct Stage: Painter {
     // MARK: Steps
 
     private func welcome() {
-        let side: CGFloat = 128, c = CGPoint(x: rect.midX, y: rect.midY - 40)
-        mark(at: c, side: side, halo: rgb(0x4A8EFF, t.isDark ? 0.35 : 0.25))
-        text("Headroom", F.sf(22, 700), x: rect.midX, mid: c.y + side / 2 + 30, .center, kern: -0.4)
+        let mid = mark(side: 128, up: 40, halo: rgb(0x4A8EFF, t.isDark ? 0.35 : 0.25))
+        text("Headroom", F.sf(22, 700), x: rect.midX, mid: mid + 64 + 30, .center, kern: -0.4)
         menuBarStrip(Demo.menuBarItems(options: PresentationOptions()), inset: 18, y: rect.maxY - 64)
     }
 
-    private func mark(at c: CGPoint, side: CGFloat, halo: NSColor) {
+    /// The app's mark, `up` from the middle, in a `halo`. Returns where its center is.
+    private func mark(side: CGFloat, up: CGFloat, halo: NSColor) -> CGFloat {
+        let c = CGPoint(x: rect.midX, y: rect.midY - up)
         ctx.fillRadial(in: rectangle(rect), center: c, radii: CGSize(width: 150, height: 150), color: halo)
         HeadroomMark.draw(in: CGRect(center: c, side: side), ctx: ctx)
+        return c.y
     }
 
     func providers() {
@@ -50,7 +55,7 @@ struct Stage: Painter {
         let left = rect.midX - (CGFloat(all.count) * side + CGFloat(all.count - 1) * gap) / 2
         for (i, p) in all.enumerated() {
             let on = settings.enabledProviders.contains(p)
-            let box = CGRect(x: left + CGFloat(i) * (side + gap), y: rect.midY - side / 2 - 16, width: side, height: side)
+            let box = CGRect(left + CGFloat(i) * (side + gap), rect.midY - side / 2 - 16, side, side)
             ctx.layer(alpha: on ? 1 : 0.28) { tile(p, in: box) }
             text(p.toolName, F.sf(13, 650), t.ink.fade(on ? 1 : 0.4), x: box.midX, mid: box.maxY + 22, .center)
         }
@@ -70,16 +75,14 @@ struct Stage: Painter {
             return (item: item, width: w, zoom: min(2.8, (rect.width - 72) / max(w, 1)))
         }
         let stack = groups.reduce(0) { $0 + 22 * $1.zoom + 34 } + CGFloat(max(items.count - 1, 0)) * 12 + 70
-        var y = max(rect.minY + 112, rect.minY + 78 + (rect.height - 78 - stack) / 2), bottom = y
+        y = max(rect.minY + 112, rect.minY + 78 + (rect.height - 78 - stack) / 2)
         for (item, w, zoom) in groups {
-            let box = CGRect(x: rect.minX + 20, y: y, width: rect.width - 40, height: 22 * zoom + 34)
+            let box = CGRect(rect.minX + 20, y, rect.width - 40, 22 * zoom + 34)
             ctx.box(box, 18, t.isDark ? rgb(0x0A0B10, 0.5) : white(0.6), stroke: t.tint(0.08, 0.05), 1)
-            scaled(zoom, x: box.midX - w * zoom / 2, y: box.midY - 11 * zoom) {
-                StatusItemRenderer.draw([item], in: CGRect(x: 0, y: 0, width: w, height: 22), dark: t.isDark, ctx: ctx)
-            }
-            bottom = box.maxY
-            y = bottom + 12
+            statusItem([item], w, scale: zoom, x: box.midX - w * zoom / 2, mid: box.midY)
+            y = box.maxY + 12
         }
+        let bottom = groups.isEmpty ? y : y - 12
         caption("LIVE PREVIEW", bottom + 22, line: [
             .week: "Cells show what's left this week", .session: "Cells show the 5-hour session (5H)",
                 .tighter: "Cells switch to the session when it's tighter",
@@ -95,30 +98,30 @@ struct Stage: Painter {
         let samples = input.samples[LimitWindow.sessionID()] ?? []
         let forecast = SessionForecast(window: reading.session, samples: samples, now: Demo.now)
         let module = presenter.sessionModule(status, forecast: forecast, weekLeft: reading.headline?.remaining, samples: samples)
-        var y = rect.minY + 46
         // A notification, as macOS would show it.
         if settings.notifies(.sessionWarning), status.level >= .amber, let resets = status.resetsAt {
             let calendar = Display.calendar, locale = Display.locale
-            let body = "\(presenter.percent(status.remaining)) left · resets \(TimeFormat.clock(resets, calendar: calendar, locale: locale))."
-                + (forecast.runsOutAt.map { " At this rate it runs out around \(TimeFormat.shortClock($0, calendar: calendar, locale: locale))." } ?? "")
-            y += notification("Claude: 5-hour session \(presenter.percent(status.used)) used", body, y: y) + 14
+            notification("Claude: 5-hour session \(presenter.percent(status.used)) used",
+                         "\(presenter.percent(status.remaining)) left · resets \(TimeFormat.clock(resets, calendar: calendar, locale: locale))."
+                             + (forecast.runsOutAt.map { " At this rate it runs out around \(TimeFormat.shortClock($0, calendar: calendar, locale: locale))." } ?? ""))
+            y += 14
         } else {
             y += 26
         }
-        let pad: CGFloat = 12, w = rect.width - 32, inner = w - pad * 2
-        let height = PaceCardRenderer.sessionModuleHeight(module, width: inner)
-        let card = CGRect(x: rect.minX + 16, y: y, width: w, height: 28 + 12 + height + pad), x = card.minX + pad
-        CardChrome.draw(card, provider: .claude, theme: t, ctx: ctx)
-        tile(.claude, in: CGRect(x: x, y: card.minY + 12, width: 22, height: 22))
-        text("Claude", F.sf(13.5, 650), x: x + 30, mid: card.minY + 23)
-        PaceCardRenderer.drawSessionModule(module, rect: CGRect(x: x, y: card.minY + 28 + 12, width: inner, height: height), theme: t, ctx: ctx)
+        let c = Canvas(ctx, t, x: x, y: y, w: w)
+        c.card(.claude, inset: 12) {
+            c.tile(.claude, in: CGRect(c.x, c.y + 12, 22, 22))
+            c.text("Claude", F.sf(13.5, 650), x: c.x + 30, mid: c.y + 23)
+            c.y += 28 + 12
+            c.sessionModule(module)
+            c.y += 12
+        }
         text("Warns from \(percent(settings.sessionWarnAt)) · this one is at 84%" + (status.level >= .amber ? "" : ", so it stays calm"),
-                 F.sf(11.5, 500), t.muted, x: rect.midX, mid: card.maxY + 20, .center)
+             F.sf(11.5, 500), t.muted, x: rect.midX, mid: c.y + 20, .center)
     }
 
     private func ready() {
-        let side: CGFloat = 112, c = CGPoint(x: rect.midX, y: rect.midY - 56)
-        mark(at: c, side: side, halo: rgb(0x30D158, t.isDark ? 0.22 : 0.18))
+        let mid = mark(side: 112, up: 56, halo: rgb(0x30D158, t.isDark ? 0.22 : 0.18))
         // A few sparks around the mark.
         let sparks: [(CGFloat, CGFloat, CGFloat, UInt32)] = [
             (-86, -40, 12, 0x8CC2FF), (82, -58, 9, 0xFFC248), (92, 30, 13, 0xECEDF1), (-74, 48, 8, 0xFF6982), (-20, -88, 7, 0x8CC2FF),
@@ -126,25 +129,17 @@ struct Stage: Painter {
         for (dx, dy, size, color) in sparks {
             ctx.withState {
                 ctx.setShadow(offset: .zero, blur: 8, color: rgb(color, 0.8).cgColor)
-                Glyph.spark(in: CGRect(center: CGPoint(x: c.x + dx, y: c.y + dy), side: size), color: rgb(color), ctx: ctx)
+                Glyph.spark(in: CGRect(center: CGPoint(x: rect.midX + dx, y: mid + dy), side: size), color: rgb(color), ctx: ctx)
             }
         }
-        menuBarStrip(items, inset: 18, y: c.y + side / 2 + 40)
+        menuBarStrip(items, inset: 18, y: mid + 56 + 40)
         let meter = [MeterFocus.week: "weekly", .session: "session", .tighter: "tighter"][settings.meterFocus]!
         let tools = settings.enabledProviders.sorted().map(\.displayName).joined(separator: " + ")
         let summary = [tools, "warns at \(percent(settings.sessionWarnAt))", "\(meter) meter"].filter { !$0.isEmpty }
-        text(summary.joined(separator: " · "), F.sf(11.5, 500), t.muted, x: rect.midX, mid: c.y + side / 2 + 98, .center)
+        text(summary.joined(separator: " · "), F.sf(11.5, 500), t.muted, x: rect.midX, mid: mid + 56 + 98, .center)
     }
 
     // MARK: Pieces
-
-    func scaled(_ k: CGFloat, x: CGFloat, y: CGFloat, _ body: () -> Void) {
-        ctx.withState {
-            ctx.translateBy(x: x, y: y)
-            ctx.scaleBy(x: k, y: k)
-            body()
-        }
-    }
 
     /// A small centered label, and a sentence under it.
     func caption(_ label: String, _ y: CGFloat, line: String? = nil, at lineY: CGFloat = 0) {
@@ -154,29 +149,29 @@ struct Stage: Painter {
 
     /// A slice of menu bar with the status item at its right, like the README hero.
     private func menuBarStrip(_ items: [MenuBarProviderModel], inset: CGFloat, y: CGFloat) {
-        let strip = CGRect(x: rect.minX + inset, y: y, width: rect.width - inset * 2, height: 30)
+        let strip = CGRect(rect.minX + inset, y, rect.width - inset * 2, 30)
         ctx.box(strip, 9, t.isDark ? rgb(0x080910, 0.5) : white(0.55), stroke: t.tint(0.07, 0.05))
-        let clock = Text("Tue 10:02", F.sf(12, 500, tabular: true), t.ink.fade(0.9))
-        clock.draw(x: strip.maxX - 10, capCenter: strip.midY, align: .right, in: ctx)
+        let clock = Text("Tue 10:02", F.tab(12, 500), t.ink.fade(0.9))
+        draw(clock, x: strip.maxX - 10, mid: strip.midY, align: .right)
         let w = StatusItemRenderer.width(items), right = strip.maxX - 10 - clock.width - 12, left = strip.minX + 6
         // Too wide for the strip: scale it down rather than clip it.
         let k = right - w < left ? (right - left) / w : 1
-        scaled(k, x: k < 1 ? left : right - w, y: strip.midY - 11 * k) {
-            StatusItemRenderer.draw(items, in: CGRect(x: 0, y: 0, width: w, height: 22), dark: t.isDark, ctx: ctx)
+        statusItem(items, w, scale: k, x: k < 1 ? left : right - w, mid: strip.midY)
+    }
+
+    private func statusItem(_ items: [MenuBarProviderModel], _ width: CGFloat, scale k: CGFloat, x: CGFloat, mid: CGFloat) {
+        ctx.viewBox(at: CGPoint(x: x, y: mid - 11 * k), scale: k) {
+            StatusItemRenderer.draw(items, in: CGRect(0, 0, width, 22), dark: t.isDark, ctx: ctx)
         }
     }
 
-    /// A macOS-style notification banner. Returns its height.
-    func notification(_ title: String, _ body: String, y: CGFloat) -> CGFloat {
-        let w = rect.width - 32
-        let block = TextBlock(body, F.sf(11.5), t.ink.fade(0.82), width: w - 56, lineHeight: 15)
-        let r = CGRect(x: rect.minX + 16, y: y, width: w, height: 12 + 15 + block.height + 12)
-        ctx.box(r, 16, t.isDark ? rgb(0x2A2B31, 0.96) : white(0.96), stroke: t.tint(0.10, 0.05), shadow: black(t.isDark ? 0.45 : 0.15), blur: 18,
-                dy: 6)
-        HeadroomMark.draw(in: CGRect(x: r.minX + 11, y: r.minY + 12, width: 28, height: 28), ctx: ctx, dropShadow: false)
-        text(title, F.sf(12, 650), x: r.minX + 47, baseline: baseline(top: r.minY + 11, font: F.sf(12, 650), lineHeight: 15))
-        block.draw(x: r.minX + 47, top: r.minY + 11 + 16, in: ctx)
-        return r.height
+    /// A macOS-style notification banner at the cursor.
+    func notification(_ title: String, _ body: String) {
+        let block = TextBlock(body, F.sf(11.5), t.ink.fade(0.82), width: w - 56, lineHeight: 15), r = take(12 + 15 + block.height + 12)
+        ctx.box(r, 16, t.isDark ? rgb(0x2A2B31, 0.96) : white(0.96), stroke: t.tint(0.10, 0.05), shadow: black(t.isDark ? 0.45 : 0.15), blur: 18, dy: 6)
+        HeadroomMark.draw(in: CGRect(x + 11, r.minY + 12, 28, 28), ctx: ctx, dropShadow: false)
+        text(title, F.sf(12, 650), x: x + 47, top: r.minY + 11, line: 15)
+        draw(block, x: x + 47, top: r.minY + 11 + 16)
     }
 }
 
