@@ -89,7 +89,7 @@ extension Stage {
     }
 
     private func notifications() {
-        guard NotificationKind.allCases.contains(where: settings.notifies) else { return quiet("bell.slash", "All quiet", "Headroom won't send any alerts.") }
+        guard NotificationKind.limits.contains(where: settings.notifies) else { return quiet("bell.slash", "All quiet", "Headroom won't send any alerts.") }
         alerts([
             (settings.notifies(.sessionWarning), "Claude: 5-hour session 84% used",
              "16% left · resets 10:48 AM. At this rate it runs out around 10:41 AM."),
@@ -104,12 +104,12 @@ extension Stage {
     private func runs() {
         let top = rect.minY + 44
         alerts([
-            (settings.taskNotifies(.needsInput), RunWords.alertNeedsInput("Database upgrade"),
+            (settings.notifies(.needsInput), RunWords.alertNeedsInput("Database upgrade"),
              "May I drop the unused audit table? Nothing has read it since March."),
-            (settings.taskNotifies(.stopped), RunWords.alertTurnEnded("Contacts import", after: "24m"), "3 of 5 tasks done."),
-            (settings.taskNotifies(.criticalFailed), RunWords.alertCriticalFailed("Ship the 2.3 release"), "Sign and notarize"),
-            (settings.taskNotifies(.stale), RunWords.alertQuiet("Billing jobs"), "No agent activity for \(TaskAlerts.span(settings.runQuietAfter))."),
-            (settings.taskNotifies(.finished), RunWords.alertFinished("Speed up image uploads"), "4 tasks done."),
+            (settings.notifies(.stopped), RunWords.alertTurnEnded("Contacts import", after: "24m"), "3 of 5 tasks done."),
+            (settings.notifies(.criticalFailed), RunWords.alertCriticalFailed("Ship the 2.3 release"), "Sign and notarize"),
+            (settings.notifies(.stale), RunWords.alertQuiet("Billing jobs"), "No agent activity for \(TaskAlerts.span(settings.runQuietAfter))."),
+            (settings.notifies(.finished), RunWords.alertFinished("Speed up image uploads"), "4 tasks done."),
         ], from: top + runPage(Demo.inputRun(now: Demo.now), top: top, ctx) * runScale + 16, count: "ALERTS ON")
     }
 

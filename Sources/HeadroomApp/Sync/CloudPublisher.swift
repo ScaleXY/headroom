@@ -55,8 +55,7 @@ final class CloudPublisher {
     private var runGate = RunPublishGate()
     /// The `activeAt` last sent (see `activeAt(runs:now:)`).
     private var lastActiveAt: Date?
-    private var pending: Task<Void, Never>?
-    private var dedupeTask: Task<Void, Never>?
+    private let pending = Coalescer(), dedupe = Coalescer()
     private var heartbeat: Timer?
     private var observers: [NSObjectProtocol] = []
     /// The user's other Macs, empty while sync isn't running.
@@ -98,8 +97,8 @@ final class CloudPublisher {
 
     func stop() {
         store = nil
-        pending?.cancel(); pending = nil
-        dedupeTask?.cancel(); dedupeTask = nil
+        pending.cancel()
+        dedupe.cancel()
         heartbeat?.invalidate(); heartbeat = nil
         for o in observers { NotificationCenter.default.removeObserver(o); NSWorkspace.shared.notificationCenter.removeObserver(o) }
         observers.removeAll()
@@ -117,11 +116,7 @@ final class CloudPublisher {
     }
 
     private func flush(after seconds: TimeInterval) {
-        guard pending == nil else { return }
-        pending = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(seconds))
-            if !Task.isCancelled { await self?.flush(force: false) }
-        }
+        pending.schedule(after: .seconds(seconds)) { [weak self] in await self?.flush(force: false) }
     }
 
     /// Writes "quitting" so readers stop expecting this Mac. Best effort: the export may not finish.
@@ -134,7 +129,8 @@ final class CloudPublisher {
     /// Deletes every record this Mac wrote, then stops.
     func removeFromICloud() async {
         guard let store else { stop(); return }
-        pending?.cancel()
+        // From here nothing more is written: an update now would put the records back.
+        self.store = nil
         do {
             try await store.removeAll(deviceID: deviceID)
             // Mirroring exports in the background; give it a moment before the container goes away.
@@ -159,21 +155,12 @@ final class CloudPublisher {
             },
             // After each import, clean up any copies of this Mac's own records and read the other Macs.
             NotificationCenter.default.observe(.NSPersistentStoreRemoteChange) { [weak self] in
-                self?.scheduleDedupe()
-                self?.remote.storeChanged()
+                guard let self, let store else { return }
+                dedupe.schedule(after: .seconds(10)) { [deviceID] in try? await store.dedupe(deviceID: deviceID) }
+                remote.storeChanged()
             },
         ]
         heartbeat = .onMain(every: Self.heartbeatInterval, tolerance: 60) { [weak self] in self?.update() }
-    }
-
-    private func scheduleDedupe() {
-        guard dedupeTask == nil, let store else { return }
-        let id = deviceID
-        dedupeTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(10))
-            try? await store.dedupe(deviceID: id)
-            self?.dedupeTask = nil
-        }
     }
 
     /// Learns what this Mac already has in iCloud, so unchanged records aren't rewritten.
@@ -193,7 +180,6 @@ final class CloudPublisher {
     // MARK: Publishing
 
     private func flush(force: Bool) async {
-        pending = nil
         guard let store, let model else { return }
         let now = Date()
         /// The payload's bytes, when they aren't what was last written under `key`.
@@ -250,12 +236,12 @@ final class CloudPublisher {
             syncLog.error("publish failed: \(String(describing: error), privacy: .public)")
             status = .failed("Couldn't save to iCloud. Headroom will try again.")
         }
-        let wakes = [liveDeferred ? max(5, Self.liveInterval - now.timeIntervalSince(lastLiveWrite)) : nil,
-                     activityDeferred ? max(5, Self.activityInterval - now.timeIntervalSince(lastActivityWrite)) : nil,
-                     runsRetry.map { max(5, $0) },
+        let wakes = [liveDeferred ? Self.liveInterval - now.timeIntervalSince(lastLiveWrite) : nil,
+                     activityDeferred ? Self.activityInterval - now.timeIntervalSince(lastActivityWrite) : nil,
+                     runsRetry,
                      // While a run waits on input, keep saying you're here, so phones keep holding their alert.
                      lastActiveAt == nil ? nil : 60]
-        if let wait = wakes.compactMap(\.self).min() { flush(after: wait) }
+        if let wait = wakes.compactMap(\.self).min() { flush(after: max(5, wait)) }
     }
 
     /// Writes the device record when it changed, else touches the heartbeat when due. Returns how

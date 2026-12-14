@@ -1,4 +1,5 @@
 import Foundation
+import HeadroomCore
 import HeadroomKit
 import HeadroomSync
 
@@ -10,7 +11,7 @@ final class RemoteRuns {
 
     private var store: SyncStore?
     private(set) var records = OtherMacs()
-    private var pending: Task<Void, Never>?
+    private let pending = Coalescer()
 
     /// Reads at once: the store already holds what earlier imports brought.
     func start(store: SyncStore) {
@@ -19,7 +20,7 @@ final class RemoteRuns {
     }
 
     func stop() {
-        pending?.cancel(); pending = nil
+        pending.cancel()
         store = nil
         guard !records.isEmpty else { return }
         records = OtherMacs()
@@ -36,12 +37,8 @@ final class RemoteRuns {
     }
 
     private func reload(after delay: Duration) {
-        guard pending == nil, let store else { return }
-        pending = Task { [weak self] in
-            try? await Task.sleep(for: delay)
-            guard !Task.isCancelled else { return }
-            // Cleared before the read, so a change that lands during it is read too.
-            self?.pending = nil
+        guard let store else { return }
+        pending.schedule(after: delay) { [weak self] in
             guard let fresh = try? await store.otherMacs(than: DeviceIdentity.deviceID, activitySince: CloudPublisher.firstActivityDay(now: Date())) else { return }
             // Stopped, or started on another store, while reading.
             guard let self, self.store === store, fresh != self.records else { return }

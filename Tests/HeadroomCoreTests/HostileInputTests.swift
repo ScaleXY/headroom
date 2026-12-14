@@ -108,7 +108,7 @@ private func withBytes<T>(_ text: String, _ body: (UnsafePointer<UInt8>, Int) ->
         let channel = try ProcessLineChannel(CodexLaunch(mode: .spawn, executable: "/usr/bin/true", workingDirectory: nil))
         #expect(await channel.nextLine() == nil)
         try await Task.sleep(for: .milliseconds(200))
-        await #expect(throws: (any Error).self) { try await channel.send(CodexRequest.encode(.initialize, id: 1)) }
+        #expect(throws: (any Error).self) { try channel.send(CodexRequest.encode(.initialize, id: 1)) }
         await channel.close()
     }
 }

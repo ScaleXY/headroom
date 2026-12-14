@@ -4,23 +4,18 @@ import HeadroomKit
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private var settings: AppSettings!
-    private var model: AppModel!
-    private var popover: PopoverController!
+    private let settings = AppSettings()
+    // Made by the status item, in this order, once the app has launched.
+    private lazy var model = AppModel(settings: settings)
+    private lazy var updater = AppUpdater(settings: settings)
+    private lazy var popover = PopoverController(model: model, updater: updater)
+    private lazy var caffeinate = Caffeinate(settings: settings)
+    private lazy var fans = FanControl(settings: settings)
     private var statusItem: StatusItemController!
-    private var caffeinate: Caffeinate!
-    private var fans: FanControl!
     private var settingsWindow: SettingsWindowController?
     private var onboarding: OnboardingWindowController?
-    private var updater: AppUpdater!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        settings = AppSettings()
-        model = AppModel(settings: settings)
-        updater = AppUpdater(settings: settings)
-        popover = PopoverController(model: model, updater: updater)
-        caffeinate = Caffeinate(settings: settings)
-        fans = FanControl(settings: settings)
         statusItem = StatusItemController(model: model, popover: popover, caffeinate: caffeinate, fans: fans, updater: updater)
         popover.openSettings = { [weak self] in self?.showSettings() }
         popover.openSettingsSection = { [weak self] in self?.showSettings(section: $0) }

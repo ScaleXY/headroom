@@ -23,24 +23,21 @@ final class WidgetPublisher {
     private var file = FeedOutlet<WidgetFeed>(WidgetFeed.url, stamp: \.generatedAt)
     private var lastLook: [Int]?
     private var lastReload = Date.distantPast
-    private var pending: DispatchWorkItem?
+    private let pending = Coalescer()
 
     func update(_ feed: WidgetFeed) {
         guard (try? file.write(feed)) != false else { return }
         let look = Self.look(feed), wait = 300 - Date().timeIntervalSince(lastReload)
         if look != lastLook || wait <= 0 {
             reload()
-        } else if pending == nil {
-            let work = DispatchWorkItem { [weak self] in self?.reload() }
-            pending = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: work)
+        } else {
+            pending.schedule(after: .seconds(wait)) { [weak self] in self?.reload() }
         }
         lastLook = look
     }
 
     private func reload() {
-        pending?.cancel()
-        pending = nil
+        pending.cancel()
         lastReload = Date()
         WidgetCenter.shared.reloadAllTimelines()
     }
