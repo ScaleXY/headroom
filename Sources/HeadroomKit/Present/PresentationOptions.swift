@@ -45,6 +45,8 @@ public enum CardPart: String, CaseIterable, Sendable {
 /// What the five menu bar cells measure.
 public enum MeterFocus: String, CaseIterable, Sendable {
     case week, session, tighter
+
+    public var title: String { self == .week ? "This week" : self == .session ? "5-hour session" : "Tighter" }
 }
 
 /// Settings that shape what the cards and the menu bar show.

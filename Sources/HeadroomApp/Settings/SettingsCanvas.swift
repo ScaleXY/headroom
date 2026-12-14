@@ -87,7 +87,7 @@ class SettingsCanvas: CanvasControlView {
             segmented(modes, \.title, \.menuBarMode)
         }
         label("THE METER TRACKS")
-        segmented(MeterFocus.allCases, { $0 == .tighter ? "Tighter" : $0.title }, \.meterFocus)
+        segmented(MeterFocus.allCases, \.title, \.meterFocus)
         toggle("Show the percentage", "82% beside each meter.", \.showPercentInMenuBar)
         toggle("Always show the 5-hour timer", "Otherwise it appears once the session is nearly used.", \.alwaysShowSessionTimer)
     }
