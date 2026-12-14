@@ -130,7 +130,7 @@ final class AppModel {
         refreshObserver = RefreshObserver { [weak self] in
             Task { @MainActor in self?.refreshNow() }
         }
-        publisher.onOtherMacsChange = { [weak self] in self?.onChange?() }
+        publisher.remote.onChange = { [weak self] in self?.onChange?() }
         Task {
             await applyCLIOverrides()
             if settings.needsGeminiSeed { settings.seedGemini(agyAvailable: await resolver.path(for: .agy) != nil) }
@@ -148,7 +148,7 @@ final class AppModel {
     /// "Show runs from your other Macs" are all on and sync is running.
     func remoteRuns(now: Date) -> [RunDigest] {
         guard settings.taskTracking, settings.syncEnabled, settings.showOtherMacsRuns, publisher.isRunning else { return [] }
-        return publisher.remoteRuns(now: now)
+        return publisher.remote.digests(now: now)
     }
 
     func applyCLIOverrides() async {
@@ -425,7 +425,7 @@ final class AppModel {
         faults[p]?.recordSuccess(reading)
         history.record(reading, now: reading.fetchedAt)
         updateTrackers(reading)
-        let key = reading.accountKey ?? PayloadBuilder.deviceScopedKey(p, deviceID: publisher.deviceID)
+        let key = publisher.syncKey(p, reading.accountKey)
         if timeline.record(p, accountKey: key, at: reading.fetchedAt) { timeline.prune(before: Date().addingTimeInterval(-90 * 86400)) }
     }
 
@@ -586,7 +586,7 @@ final class AppModel {
     }
 
     private var otherMacs: OtherMacs? {
-        settings.syncEnabled && publisher.isRunning ? publisher.otherMacs : nil
+        settings.syncEnabled && publisher.isRunning ? publisher.remote.records : nil
     }
 
     func aggregates() -> [HourAggregate] {

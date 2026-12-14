@@ -59,26 +59,15 @@ final class CloudPublisher {
     private var dedupeTask: Task<Void, Never>?
     private var heartbeat: Timer?
     private var observers: [NSObjectProtocol] = []
-    private var running = false
-    private let remote = RemoteRuns()
+    /// The user's other Macs, empty while sync isn't running.
+    let remote = RemoteRuns()
 
-    var isRunning: Bool { running }
-
-    /// Called when the other Macs' runs or activity changed.
-    var onOtherMacsChange: (() -> Void)? {
-        get { remote.onChange }
-        set { remote.onChange = newValue }
-    }
-
-    /// The runs of the user's other Macs, most pressing first; empty while sync isn't running.
-    func remoteRuns(now: Date) -> [RunDigest] { remote.digests(now: now) }
-
-    var otherMacs: OtherMacs { remote.records }
+    var isRunning: Bool { store != nil }
 
     // MARK: Lifecycle
 
     func start(model: AppModel) async {
-        guard !running else { return }
+        guard !isRunning else { return }
         self.model = model
         status = .starting
         if let reason = await SyncCapability.check() {
@@ -95,28 +84,26 @@ final class CloudPublisher {
             return
         }
         store = opened
-        running = true
         observe()
         // The other Macs can show from what's already imported, before the seed.
-        remote.start(store: opened, deviceID: deviceID)
+        remote.start(store: opened)
         if model.settings.syncSince == nil { model.settings.syncSince = Date() }
         // Give the first import a moment, so a reinstalled Mac updates its old records instead of copying them.
         try? await Task.sleep(for: .seconds(20))
-        guard running, let store else { return }
+        guard let store else { return }
         try? await store.dedupe(deviceID: deviceID)
         await seed(from: store)
         await flush(force: true)
     }
 
     func stop() {
-        running = false
+        store = nil
         pending?.cancel(); pending = nil
         dedupeTask?.cancel(); dedupeTask = nil
         heartbeat?.invalidate(); heartbeat = nil
         for o in observers { NotificationCenter.default.removeObserver(o); NSWorkspace.shared.notificationCenter.removeObserver(o) }
         observers.removeAll()
         remote.stop()
-        store = nil
         published.removeAll()
         looks.removeAll()
         runGate = RunPublishGate()
@@ -126,17 +113,20 @@ final class CloudPublisher {
 
     /// Something changed on the Mac: publish soon (coalesced).
     func update() {
-        guard running, pending == nil else { return }
+        if isRunning { flush(after: 2) }
+    }
+
+    private func flush(after seconds: TimeInterval) {
+        guard pending == nil else { return }
         pending = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(2))
-            guard !Task.isCancelled else { return }
-            await self?.flush(force: false)
+            try? await Task.sleep(for: .seconds(seconds))
+            if !Task.isCancelled { await self?.flush(force: false) }
         }
     }
 
     /// Writes "quitting" so readers stop expecting this Mac. Best effort: the export may not finish.
     func quit() async {
-        guard running else { return }
+        guard isRunning else { return }
         power = .quitting
         await writeDevice(force: true)
     }
@@ -157,23 +147,23 @@ final class CloudPublisher {
     }
 
     private func observe() {
-        let center = NSWorkspace.shared.notificationCenter
-        observers.append(center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.power = .sleeping; Task { _ = await self?.writeDevice(force: true) } }
-        })
-        observers.append(center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.power = .awake; self?.update() }
-        })
-        // After each import, clean up any copies of this Mac's own records and read the other Macs.
-        observers.append(NotificationCenter.default.addObserver(forName: .NSPersistentStoreRemoteChange, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.scheduleDedupe(); self?.remote.storeChanged() }
-        })
-        let timer = Timer(timeInterval: Self.heartbeatInterval, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.update() }
-        }
-        timer.tolerance = 60
-        RunLoop.main.add(timer, forMode: .common)
-        heartbeat = timer
+        let workspace = NSWorkspace.shared.notificationCenter
+        observers = [
+            workspace.observe(NSWorkspace.willSleepNotification) { [weak self] in
+                self?.power = .sleeping
+                Task { _ = await self?.writeDevice(force: true) }
+            },
+            workspace.observe(NSWorkspace.didWakeNotification) { [weak self] in
+                self?.power = .awake
+                self?.update()
+            },
+            // After each import, clean up any copies of this Mac's own records and read the other Macs.
+            NotificationCenter.default.observe(.NSPersistentStoreRemoteChange) { [weak self] in
+                self?.scheduleDedupe()
+                self?.remote.storeChanged()
+            },
+        ]
+        heartbeat = .onMain(every: Self.heartbeatInterval, tolerance: 60) { [weak self] in self?.update() }
     }
 
     private func scheduleDedupe() {
@@ -192,29 +182,32 @@ final class CloudPublisher {
         if let mine = records.devices.filter({ $0.deviceID == deviceID }).max(by: { $0.updatedAt < $1.updatedAt }) {
             runGate.seed(mine.payload.runs, at: mine.updatedAt)
         }
-        for e in records.live where e.deviceID == deviceID { published[liveKey(e.provider, e.accountKey)] = try? PayloadCodec.encode(e.payload) }
-        for e in records.archives where e.deviceID == deviceID { published[archiveKey(e.provider, e.accountKey)] = try? PayloadCodec.encode(e.payload) }
-        for e in records.activity where e.deviceID == deviceID {
-            published[activityKey(e.provider, e.accountKey, e.payload.day)] = try? PayloadCodec.encode(e.payload)
+        func remember<Payload: Encodable>(_ kind: String, _ records: [Envelope<Payload>]) {
+            for e in records where e.deviceID == deviceID { published[key(kind, e.provider, e.accountKey, e.day)] = try? PayloadCodec.encode(e.payload) }
         }
+        remember("live", records.live)
+        remember("archive", records.archives)
+        remember("activity", records.activity)
     }
 
     // MARK: Publishing
 
     private func flush(force: Bool) async {
         pending = nil
-        guard running, let store, let model else { return }
+        guard let store, let model else { return }
         let now = Date()
+        /// The payload's bytes, when they aren't what was last written under `key`.
+        func unpublished(_ payload: some Encodable, _ key: String) -> Data? {
+            (try? PayloadCodec.encode(payload)).flatMap { $0 == published[key] ? nil : $0 }
+        }
         // Held back until their interval is up; each wakes the flush at its own due time.
         var liveDeferred = false
         var activityDeferred = false
-        var runsRetry: TimeInterval?
+        let runsRetry = await writeDevice(force: force)
         do {
-            runsRetry = await writeDevice(force: force)
-
             for item in livePayloads(model, now: now) {
-                let key = liveKey(item.provider, item.accountKey)
-                guard let data = try? PayloadCodec.encode(item.payload), data != published[key] else { continue }
+                let key = key("live", item.provider, item.accountKey)
+                guard let data = unpublished(item.payload, key) else { continue }
                 // Accounts no longer signed in here are written once (backfill), then left as they were.
                 if !item.current, published[key] != nil { continue }
                 let urgent = looks[key] != item.look
@@ -225,17 +218,18 @@ final class CloudPublisher {
                 lastLiveWrite = now
             }
 
-            for item in archivePayloads(model) {
-                let key = archiveKey(item.provider, item.accountKey)
-                guard let data = try? PayloadCodec.encode(item.payload), data != published[key] else { continue }
-                try await store.upsertArchive(deviceID: deviceID, provider: item.provider, accountKey: item.accountKey, payload: item.payload, now: now)
+            for (hkey, account) in model.history.accounts where !account.weeks.isEmpty || !account.sessions.isEmpty {
+                guard let (provider, accountKey) = syncAccount(hkey) else { continue }
+                let payload = PayloadBuilder.archive(account), key = key("archive", provider, accountKey)
+                guard let data = unpublished(payload, key) else { continue }
+                try await store.upsertArchive(deviceID: deviceID, provider: provider, accountKey: accountKey, payload: payload, now: now)
                 published[key] = data
             }
 
             if force || now.timeIntervalSince(lastActivityWrite) >= Self.activityInterval {
                 for (k, payload) in activityPayloads(model, now: now) {
-                    let key = activityKey(k.provider, k.accountKey, k.day)
-                    guard let data = try? PayloadCodec.encode(payload), data != published[key] else { continue }
+                    let key = key("activity", k.provider, k.accountKey, k.day)
+                    guard let data = unpublished(payload, key) else { continue }
                     try await store.upsertActivity(deviceID: deviceID, provider: k.provider, accountKey: k.accountKey, payload: payload, now: now)
                     published[key] = data
                     // This Mac's new days can identify mirrors among the imported records.
@@ -247,8 +241,7 @@ final class CloudPublisher {
             }
 
             if now.timeIntervalSince(lastCollect) > 86400 {
-                let today = Int((now.timeIntervalSince1970 / 86400).rounded(.down))
-                try await store.collectGarbage(deviceID: deviceID, activityBefore: today - Self.activityDays,
+                try await store.collectGarbage(deviceID: deviceID, activityBefore: Self.firstActivityDay(now: now),
                                                staleBefore: now.addingTimeInterval(-Self.staleAfter))
                 lastCollect = now
             }
@@ -257,18 +250,12 @@ final class CloudPublisher {
             syncLog.error("publish failed: \(String(describing: error), privacy: .public)")
             status = .failed("Couldn't save to iCloud. Headroom will try again.")
         }
-        var wake: TimeInterval? = liveDeferred ? max(5, Self.liveInterval - now.timeIntervalSince(lastLiveWrite)) : nil
-        if activityDeferred { wake = min(wake ?? .infinity, max(5, Self.activityInterval - now.timeIntervalSince(lastActivityWrite))) }
-        if let runsRetry { wake = min(wake ?? .infinity, max(5, runsRetry)) }
-        // While a run waits on input, keep saying you're here, so phones keep holding their alert.
-        if lastActiveAt != nil { wake = min(wake ?? .infinity, 60) }
-        if let wait = wake, pending == nil {
-            pending = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(wait))
-                guard !Task.isCancelled else { return }
-                await self?.flush(force: false)
-            }
-        }
+        let wakes = [liveDeferred ? max(5, Self.liveInterval - now.timeIntervalSince(lastLiveWrite)) : nil,
+                     activityDeferred ? max(5, Self.activityInterval - now.timeIntervalSince(lastActivityWrite)) : nil,
+                     runsRetry.map { max(5, $0) },
+                     // While a run waits on input, keep saying you're here, so phones keep holding their alert.
+                     lastActiveAt == nil ? nil : 60]
+        if let wait = wakes.compactMap(\.self).min() { flush(after: wait) }
     }
 
     /// Writes the device record when it changed, else touches the heartbeat when due. Returns how
@@ -318,36 +305,38 @@ final class CloudPublisher {
 
     // MARK: Payloads
 
-    private func liveKey(_ p: Provider?, _ k: String) -> String { "live|\(p?.rawValue ?? "")|\(k)" }
-    private func archiveKey(_ p: Provider?, _ k: String) -> String { "archive|\(p?.rawValue ?? "")|\(k)" }
-    private func activityKey(_ p: Provider?, _ k: String, _ day: Int) -> String { "activity|\(p?.rawValue ?? "")|\(k)|\(day)" }
+    /// What `published` and `looks` know a record by.
+    private func key(_ kind: String, _ provider: Provider?, _ account: String, _ day: Int? = nil) -> String {
+        "\(kind)|\(provider?.rawValue ?? "")|\(account)|\(day ?? 0)"
+    }
 
     /// The synced key for an account: its hash, or a key scoped to this Mac when the provider gave none.
     func syncKey(_ p: Provider, _ account: String?) -> String {
         account ?? PayloadBuilder.deviceScopedKey(p, deviceID: deviceID)
     }
 
+    /// The provider and synced key behind one of `HistoryStore`'s.
+    private func syncAccount(_ historyKey: String) -> (Provider, String)? {
+        Self.split(historyKey).map { ($0, syncKey($0, $1)) }
+    }
+
     /// The account each provider is signed in with on this Mac now.
     private func currentAccounts(_ model: AppModel) -> [Provider: String] {
-        var out: [Provider: String] = [:]
-        for p in Provider.allCases where model.settings.enabledProviders.contains(p) {
-            if let r = model.faults[p]?.lastGood { out[p] = syncKey(p, r.accountKey) }
-        }
-        return out
+        Dictionary(uniqueKeysWithValues: model.settings.enabledProviders.compactMap { p in
+            model.faults[p]?.lastGood.map { (p, syncKey(p, $0.accountKey)) }
+        })
     }
 
     private func devicePayload(_ model: AppModel) -> DevicePayload {
         let s = model.settings
-        var prices: [String: Double] = [:]
-        for p in Provider.allCases { if let v = s.planPriceOverride(p) { prices[p.rawValue] = v } }
-        let info = Bundle.main.infoDictionary
+        func byName<T>(_ value: (Provider) -> T?) -> [String: T] {
+            Dictionary(uniqueKeysWithValues: Provider.allCases.compactMap { p in value(p).map { (p.rawValue, $0) } })
+        }
+        let accounts = currentAccounts(model)
         return DevicePayload(
-            name: DeviceIdentity.name, model: DeviceIdentity.model,
-            appVersion: info?["HeadroomVersion"] as? String ?? info?["CFBundleShortVersionString"] as? String ?? "dev",
-            enabledProviders: Provider.allCases.filter { s.enabledProviders.contains($0) },
-            currentAccounts: Dictionary(uniqueKeysWithValues: currentAccounts(model).map { ($0.key.rawValue, $0.value) }),
-            sessionWarnAt: s.sessionWarnAt, planPriceOverrides: prices,
-            outages: Dictionary(uniqueKeysWithValues: model.majorOutages.map { ($0.key.rawValue, $0.value) }),
+            name: DeviceIdentity.name, model: DeviceIdentity.model, appVersion: AppUpdater.currentVersion ?? "dev",
+            enabledProviders: Provider.allCases.filter(s.enabledProviders.contains), currentAccounts: byName { accounts[$0] },
+            sessionWarnAt: s.sessionWarnAt, planPriceOverrides: byName(s.planPriceOverride), outages: byName { model.majorOutages[$0] },
             state: power, syncSince: s.syncSince)
     }
 
@@ -355,8 +344,7 @@ final class CloudPublisher {
         let current = currentAccounts(model)
         let policy = model.settings.policy
         return model.history.accounts.compactMap { hkey, acct in
-            guard let (p, account) = Self.split(hkey) else { return nil }
-            let key = syncKey(p, account)
+            guard let (p, key) = syncAccount(hkey) else { return nil }
             let isCurrent = current[p] == key
             let machine = model.faults[p]
             let reading = isCurrent ? machine?.lastGood : nil
@@ -371,40 +359,31 @@ final class CloudPublisher {
         }
     }
 
-    private func archivePayloads(_ model: AppModel) -> [(provider: Provider, accountKey: String, payload: AccountArchivePayload)] {
-        model.history.accounts.compactMap { hkey, acct in
-            guard let (p, account) = Self.split(hkey), !acct.weeks.isEmpty || !acct.sessions.isEmpty else { return nil }
-            return (p, syncKey(p, account), PayloadBuilder.archive(acct))
-        }
-    }
-
     /// The last 35 days of this Mac's activity by quarter-hour and model, each slot attributed to
     /// the account signed in at the time. Projects never leave the Mac.
     private func activityPayloads(_ model: AppModel, now: Date) -> [ActivityDayKey: ActivityDayPayload] {
         let since = Int32(ActivitySlot.slot(for: now.addingTimeInterval(-Double(Self.activityDays) * 86400)))
         let current = currentAccounts(model)
         var merged: [String: (provider: Provider, accountKey: String, slot: ActivitySlot)] = [:]
+        // The bucket store also splits by project; projects are summed away here.
         for s in model.buckets.allSlots where s.key.slot >= since {
-            let p = s.key.provider
-            let start = Date(timeIntervalSince1970: TimeInterval(Int(s.key.slot) * ActivitySlot.seconds))
+            let p = s.key.provider, number = Int(s.key.slot), c = s.totals.cost
+            let start = Date(timeIntervalSince1970: TimeInterval(number * ActivitySlot.seconds))
             let key = model.timeline.account(p, at: start) ?? current[p] ?? syncKey(p, nil)
-            let c = s.totals.cost
-            let slot = ActivitySlot(slot: Int(s.key.slot), model: s.model, tokens: s.totals.tokens, micros: s.totals.micros,
-                                    unpricedTokens: s.totals.unpricedTokens, classMicros: [c.input, c.cacheWrite, c.cacheRead, c.output])
-            let id = "\(p.rawValue)|\(key)|\(s.key.slot)|\(s.model)"
-            if var m = merged[id] {
-                // The bucket store also splits by project; projects are summed away here.
-                m.slot.tokens += slot.tokens
-                m.slot.micros += slot.micros
-                m.slot.unpricedTokens += slot.unpricedTokens
-                m.slot.classMicros = zip(m.slot.classMicros, slot.classMicros).map { $0 + $1 }
-                merged[id] = m
-            } else {
-                merged[id] = (p, key, slot)
+            let empty = ActivitySlot(slot: number, model: s.model, tokens: .zero, micros: 0, unpricedTokens: 0, classMicros: [0, 0, 0, 0])
+            func add(to slot: inout ActivitySlot) {
+                slot.tokens += s.totals.tokens
+                slot.micros += s.totals.micros
+                slot.unpricedTokens += s.totals.unpricedTokens
+                slot.classMicros = zip(slot.classMicros, [c.input, c.cacheWrite, c.cacheRead, c.output]).map(+)
             }
+            add(to: &merged["\(p.rawValue)|\(key)|\(number)|\(s.model)", default: (p, key, empty)].slot)
         }
         return PayloadBuilder.activityDays(Array(merged.values))
     }
+
+    /// The first UTC day whose activity is kept, as `floor(epochSeconds / 86400)`.
+    static func firstActivityDay(now: Date) -> Int { Int((now.timeIntervalSince1970 / 86400).rounded(.down)) - activityDays }
 
     /// `HistoryStore` keys are `provider:accountKey` (or `provider:default`).
     nonisolated static func split(_ key: String) -> (Provider, String?)? {
