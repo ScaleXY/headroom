@@ -187,7 +187,7 @@ public struct TaskTimeSplit: Codable, Sendable, Hashable {
         self.working = working; self.waitingInput = waitingInput; self.waitingLimit = waitingLimit; self.idle = idle
     }
 
-    public static let zero = TaskTimeSplit()
+    public static let zero = TaskTimeSplit(working: 0)
     public var total: Double { working + waitingInput + waitingLimit + idle }
 
     enum CodingKeys: String, CodingKey {

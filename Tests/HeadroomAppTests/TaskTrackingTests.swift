@@ -76,7 +76,7 @@ final class TaskHome: @unchecked Sendable {
 
     func run(_ state: TaskRunState, wait: TaskWaitReason? = nil, stale: Bool = false, nodes: [TaskNode] = [], updated: TimeInterval = -60) -> TaskRun {
         TaskRun(id: "r1", title: "r1", project: "demo", startedAt: now.addingTimeInterval(-600), updatedAt: now.addingTimeInterval(updated),
-                state: state, waitReason: wait, stale: stale, nodes: nodes)
+                state: state, waitReason: wait, stale: stale, hasDeclaredTasks: nodes.contains(where: \.declared), nodes: nodes)
     }
 
     func settings() -> AppSettings {
