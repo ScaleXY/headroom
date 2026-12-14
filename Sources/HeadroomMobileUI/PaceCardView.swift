@@ -18,23 +18,23 @@ struct PaceCardView: View {
         Column(12) {
             header(card)
             if let fault = card.fault {
-                Note(symbol: "exclamationmark.triangle.fill", color: p.rose, text: fault.message, detail: fault.detail)
+                p.note("exclamationmark.triangle.fill", p.rose, fault.message, fault.detail)
             }
             if let banner = card.session { sessionBanner(banner) }
             if let hero = card.hero {
-                ReservoirView(hero: hero, state: card.meter?.state ?? .onPace, filled: card.showsMeter, dim: card.meter?.opacity ?? 1)
+                ReservoirView(hero: hero, state: card.meter?.state ?? .onPace, dim: card.meter?.opacity ?? 1)
             }
             if !card.siblings.isEmpty || card.gapNote != nil {
                 Column(7) {
-                    if !card.siblings.isEmpty { SiblingTiles(tiles: card.siblings, provider: account.provider) }
+                    if !card.siblings.isEmpty { p.siblings(card.siblings, account.provider) }
                     if let note = card.gapNote { Text(note).set(.caption, p.muted).padding(.leading, 3) }
                 }
                 .padding(.top, -4)
             }
-            if card.showsGlide, let glide = card.glide {
+            if let glide = card.glide {
                 Column(8) {
-                    if !card.keys.isEmpty { LimitsKeysRow(keys: card.keys) }
-                    LimitsChartView(glide: glide, lane: card.lane, plotHeight: full ? 150 : 104)
+                    p.keys(card.keys)
+                    p.limitsChart(glide, card.lane, plotHeight: full ? 150 : 104)
                 }
                 .padding(.top, 2)
             }
@@ -51,13 +51,13 @@ struct PaceCardView: View {
                 }
             }
             if let callout = card.callout {
-                Note(symbol: callout.kind == .earlyReset ? "sparkles" : "exclamationmark.circle.fill",
-                     color: callout.kind == .earlyReset ? p.azure : p.rose, text: callout.text, alignment: .center)
+                let early = callout.kind == .earlyReset
+                p.note(early ? "sparkles" : "exclamationmark.circle.fill", early ? p.azure : p.rose, callout.text, alignment: .center)
             }
             if full, !card.rows.isEmpty { VStack(spacing: 8) { Each(card.rows) { _, row in detail(row) } } }
         }
         .padding(16)
-        .signatureCard(p, account.provider, state: card.meter?.state ?? card.verdict?.state)
+        .signatureCard(p, account.provider, state: card.meter?.state)
         .together()
         .accessibilityLabel(spoken(card))
     }
@@ -82,10 +82,8 @@ struct PaceCardView: View {
                 }
             }
             Spacer(minLength: 0)
-            if let state = card.verdict?.state ?? card.meter?.state, let title = card.verdict?.title {
-                // A long model name is on the reservoir already.
-                p.chip(state, title.count > 20 ? state.title : title)
-            }
+            // A long model name is on the reservoir already.
+            if let v = card.verdict { p.chip(v.state, v.title.count > 20 ? v.state.title : v.title) }
         }
     }
 

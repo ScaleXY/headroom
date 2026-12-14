@@ -54,17 +54,19 @@ public final class WatchModel {
 #if canImport(WatchConnectivity) && os(watchOS)
 /// Receives the iPhone's compact feed (complication transfers and application context).
 public final class PhoneRelayReceiver: NSObject, WCSessionDelegate, @unchecked Sendable {
-    private let deliver: @Sendable (Data) -> Void
+    private let model: WatchModel
 
-    public init(deliver: @escaping @Sendable (Data) -> Void) {
-        self.deliver = deliver
+    public init(_ model: WatchModel) {
+        self.model = model
         super.init()
         guard WCSession.isSupported() else { return }
         WCSession.default.delegate = self
         WCSession.default.activate()
     }
 
-    private func open(_ message: [String: Any]) { if let data = message["feed"] as? Data { deliver(data) } }
+    private func open(_ message: [String: Any]) {
+        if let data = message["feed"] as? Data { Task { @MainActor in model.receive(data) } }
+    }
 
     public func session(_ session: WCSession, activationDidCompleteWith state: WCSessionActivationState, error: Error?) {
         open(session.receivedApplicationContext)

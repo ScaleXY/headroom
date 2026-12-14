@@ -23,13 +23,13 @@ struct MobileSettingsView: View {
                     .pickerStyle(.segmented)
             }
             section("Notifications", "These are scheduled on this device from the reset times your Mac reported, so they arrive on time even while your Mac sleeps.") {
-                Toggle("When a 5-hour session is back", isOn: $prefs.notifySessionBack)
-                Toggle("Before the week renews unused", isOn: $prefs.notifyWeekRenews)
+                toggle("When a 5-hour session is back", .sessionBack)
+                toggle("Before the week renews unused", .weekRenews)
             }
             section("Agent runs", "These arrive when your Mac syncs, usually within a minute or two. Each run alerts once per question and once when it stops or ends. While you're using the Mac, a question waits two minutes here, so you only hear about it once.") {
-                Toggle("When a run needs your input", isOn: $prefs.notifyRunNeedsInput)
-                Toggle("When a run stops with work left", isOn: $prefs.notifyRunStopped)
-                Toggle("When a run finishes", isOn: $prefs.notifyRunFinished)
+                toggle("When a run needs your input", .runNeedsInput)
+                toggle("When a run stops with work left", .runStopped)
+                toggle("When a run finishes", .runFinished)
             }
             section("Runs layout", "\((RunsListStyle(rawValue: listStyle) ?? .ledger).words.detail) \((RunPageStyle(rawValue: pageStyle) ?? .briefing).detail) Lanes needs the Mac to share task names; a finished run always reads as a briefing.") {
                 Picker("List", selection: $listStyle) { ForEach(RunsListStyle.allCases, id: \.self) { Text($0.words.title).tag($0.rawValue) } }
@@ -37,8 +37,8 @@ struct MobileSettingsView: View {
             }
             if model.setTracking != nil {
                 section("Live Activity", "Shows the 5-hour session on the Lock Screen and in the Dynamic Island when you open Headroom during one. Countdowns stay exact; the rest updates as your Mac syncs. A live agent run gets its own, started when you open Headroom and ended when the run finishes or its Mac goes quiet.") {
-                    Toggle("Track sessions automatically", isOn: $prefs.autoTrackSessions)
-                    Toggle("Show live agent runs", isOn: $prefs.trackRuns)
+                    toggle("Track sessions automatically", .trackSessions)
+                    toggle("Show live agent runs", .trackRuns)
                 }
             }
             if !model.reader.accounts.isEmpty {
@@ -54,7 +54,7 @@ struct MobileSettingsView: View {
                 }
             }
             Section("Data") {
-                Toggle("Show sample data", isOn: Binding(get: { model.reader.isDemo }, set: { on in Task { await model.setDemo(on) } }))
+                Toggle("Show sample data", isOn: Binding { model.reader.isDemo } set: { on in Task { await model.setDemo(on) } })
                     .disabled(model.iCloud == .unsupported)
                 LabeledContent("iCloud", value: iCloudText)
             }
@@ -77,6 +77,10 @@ struct MobileSettingsView: View {
 
     private func section(_ title: String, _ note: String, @ViewBuilder _ rows: () -> some View) -> some View {
         Section(content: rows) { Text(title) } footer: { Text(note) }
+    }
+
+    private func toggle(_ title: String, _ s: PhoneSwitch) -> some View {
+        Toggle(title, isOn: Binding { model.prefs[s] } set: { model.prefs[s] = $0 })
     }
 
     private var iCloudText: String {

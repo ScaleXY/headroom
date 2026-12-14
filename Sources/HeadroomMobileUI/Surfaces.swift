@@ -33,6 +33,30 @@ extension Palette {
     }
 }
 
+@MainActor
+extension Palette {
+    /// An icon and a sentence on a wash of their color.
+    func note(_ symbol: String, _ color: Color, _ text: String, _ detail: String? = nil, alignment: VerticalAlignment = .top) -> some View {
+        HStack(alignment: alignment, spacing: 8) {
+            Image(systemName: symbol).foregroundStyle(color)
+            titled(text, .footnote.medium, detail).fullWidth()
+        }
+        .padding(10)
+        .plate(12, color.opacity(0.10))
+    }
+
+    /// A note above the cards: roomier, perhaps with a button at the end.
+    func banner(_ symbol: String, _ color: Color, _ text: String, @ViewBuilder button: () -> some View = { EmptyView() }) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: symbol).foregroundStyle(color)
+            Text(text).set(.footnote.medium, ink).fullWidth()
+            button().font(.footnote.semibold)
+        }
+        .padding(12)
+        .plate(14, color.opacity(0.12))
+    }
+}
+
 /// Type and marks on one baseline.
 @MainActor
 func Line(_ spacing: CGFloat? = nil, @ViewBuilder _ parts: () -> some View) -> some View {
@@ -65,32 +89,11 @@ struct Screen<Content: View>: View {
 
     var body: some View {
         ScrollView {
-            Group { if let empty { EmptyStateView(model: model, state: empty) } else { content } }
+            Group { if let empty { p.nothingYet(empty, model) } else { content } }
                 .padding(16).frame(maxWidth: maxWidth).frame(maxWidth: .infinity)
         }
         .background(p.pageBackground)
         .navigationTitle(title)
-    }
-}
-
-/// An icon and a sentence on a wash of their color.
-struct Note: View {
-    var symbol: String, color: Color, text: String
-    var detail: String?
-    var alignment = VerticalAlignment.top
-    /// The banners above the cards: roomier, with a button at the end.
-    var banner = false
-    var button: (title: String, action: () -> Void)?
-    @Environment(\.palette) private var p
-
-    var body: some View {
-        HStack(alignment: alignment, spacing: banner ? 10 : 8) {
-            Image(systemName: symbol).foregroundStyle(color)
-            p.titled(text, .footnote.medium, detail).fullWidth()
-            if let button { Button(button.title, action: button.action).font(.footnote.semibold) }
-        }
-        .padding(banner ? 12 : 10)
-        .plate(banner ? 14 : 12, color.opacity(banner ? 0.12 : 0.10))
     }
 }
 

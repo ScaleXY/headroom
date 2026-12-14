@@ -60,15 +60,15 @@ struct NowView: View {
         return VStack(spacing: 8) {
             // App Store screenshots (`-HeadroomScreenshots YES`) leave out the sample-data note.
             if r.isDemo, !UserDefaults.standard.bool(forKey: "HeadroomScreenshots") {
-                Note(symbol: "sparkles", color: p.azure, text: "Sample data. Turn on sync in Headroom on your Mac to see your own.", banner: true,
-                     button: ("Use iCloud", { Task { await model.setDemo(false) } }))
+                p.banner("sparkles", p.azure, "Sample data. Turn on sync in Headroom on your Mac to see your own.") {
+                    Button("Use iCloud") { Task { await model.setDemo(false) } }
+                }
             }
             if !r.isDemo, r.macsQuiet, let last = r.snapshot.lastHeard {
-                Note(symbol: "moon.zzz", color: p.amber,
-                     text: "Your Macs haven't synced since \(Copy(now: r.now).when(last)). Readings resume when one is awake.", banner: true)
+                p.banner("moon.zzz", p.amber, "Your Macs haven't synced since \(Copy(now: r.now).when(last)). Readings resume when one is awake.")
             }
             if r.snapshot.tooNew > 0 {
-                Note(symbol: "arrow.down.circle", color: p.amber, text: "A Mac sent data this version can't read. Update Headroom on this device.", banner: true)
+                p.banner("arrow.down.circle", p.amber, "A Mac sent data this version can't read. Update Headroom on this device.")
             }
         }
     }

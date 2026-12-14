@@ -44,7 +44,7 @@ struct ActivityTabContent: View {
             ForEach(priced) { account in
                 ActivityCard(account: account, title: title(account, in: accounts), range: range, mode: mode, presenter: presenter, preselected: preselected)
             }
-            PastWeeks(accounts: accounts, now: now) { title($0, in: accounts) }.padding(.top, 8)
+            p.pastWeeks(accounts, now: now) { title($0, in: accounts) }.padding(.top, 8)
         }
     }
 

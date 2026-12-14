@@ -29,7 +29,7 @@ import SwiftUI
     }
 
     /// Past weeks for every account, as the bottom of the Activity tab draws them.
-    public static func pastWeeks(_ model: MobileModel) -> some View {
-        PastWeeks(accounts: model.orderedAccounts, now: model.reader.now) { $0.shortLabel }
+    public static func pastWeeks(_ model: MobileModel, dark: Bool) -> some View {
+        Palette(dark ? .dark : .light).pastWeeks(model.orderedAccounts, now: model.reader.now) { $0.shortLabel }
     }
 }

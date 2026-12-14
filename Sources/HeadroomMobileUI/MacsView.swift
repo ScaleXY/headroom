@@ -45,35 +45,11 @@ struct MacsView: View {
     }
 }
 
-/// The Macs that report this account, and what each one last said.
-struct MacsPanel: View {
-    var model: MobileModel
-    var account: MergedAccount
-    @Environment(\.palette) private var p
-
-    var body: some View {
-        Column(10) {
-            Text(account.deviceIDs.count == 1 ? "From your Mac" : "From \(account.deviceIDs.count) Macs").set(.headline, p.ink)
-            ForEach(account.deviceIDs, id: \.self) { id in
-                if let d = model.reader.snapshot.device(id) {
-                    let fault = account.deviceFaults[id]?.message(for: account.provider, lastGood: nil)
-                    HStack(spacing: 10) {
-                        Image(systemName: d.symbol).frame(width: 24).foregroundStyle(p.muted)
-                        p.titled(d.name, .subheadline.medium, fault ?? d.status(now: model.reader.now), fault == nil ? nil : p.rose, gap: 1)
-                    }
-                }
-            }
-        }
-        .fullWidth()
-        .panel(p)
-    }
-}
-
 extension DeviceInfo {
-    fileprivate var symbol: String { isLaptop ? "laptopcomputer" : "desktopcomputer" }
+    var symbol: String { isLaptop ? "laptopcomputer" : "desktopcomputer" }
 
     /// "Awake · synced 2m ago", "Asleep since 11:02 PM".
-    fileprivate func status(now: Date) -> String {
+    func status(now: Date) -> String {
         let copy = Copy(now: now)
         switch state {
         case .sleeping: return "Asleep since \(copy.when(lastSeenAt))"

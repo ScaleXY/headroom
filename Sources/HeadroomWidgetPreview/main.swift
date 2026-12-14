@@ -175,7 +175,7 @@ func renderScreens() async {
         for range in ActivityRange.allCases { screen("activity-" + range.label.lowercased(), dark, MobileScreenPreview.activity(demo, range: range, mode: .all)) }
         screen("activity-new-24h", dark, MobileScreenPreview.activity(demo, range: .day, mode: .newOnly))
         screen("activity-selection", dark, MobileScreenPreview.activity(demo, range: .day, mode: .all, selection: 4..<8))
-        screen("pastweeks", dark, MobileScreenPreview.pastWeeks(demo))
+        screen("pastweeks", dark, MobileScreenPreview.pastWeeks(demo, dark: dark))
     }
     // Claude alone: no split on the summary card.
     let solo = await phoneModel(DemoRecords.records([Demo.claudeMockup(now: now)], now: now))

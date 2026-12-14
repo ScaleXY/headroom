@@ -127,17 +127,15 @@ struct RunPageView: View {
     private func statusLine(_ status: RunStatusModel) -> some View {
         let tone = p.run(card.hue)
         return Line(7) {
-            Group {
-                if card.live {
-                    Circle().fill(tone).square(7).shadow(color: card.settled ? .clear : tone, radius: 4)
-                } else {
-                    RunMark(card.glyph).drawn(tone, 11)
-                }
-            }
-            .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
+            onLine { if card.live { Circle().fill(tone).square(7).shadow(color: card.settled ? .clear : tone, radius: 4) } else { RunMark(card.glyph).drawn(tone, 11) } }
             p.said(status.key, status.detail.map { " · " + $0 } ?? "", tone).font(.subheadline).lineLimit(2)
         }
         .together()
+    }
+
+    /// A mark centered on its line's letters.
+    private func onLine(@ViewBuilder _ mark: () -> some View) -> some View {
+        Group(content: mark).alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
     }
 
     /// What the run is asking, at the top of its card, in the 5-hour panel's grammar: a rose wash, the
@@ -165,7 +163,7 @@ struct RunPageView: View {
 
     /// The percent with its unit raised and its label under; the facts beside it as a label · value grid.
     private func briefing(_ hero: RunHeroModel, facts: [RunFactModel]) -> some View {
-        HStack(alignment: .center, spacing: 12) {
+        HStack(spacing: 12) {
             Column(4) {
                 figure(hero, heroSize, unit: heroSize * 0.42, tracking: -1.5, spacing: 2).contentTransition(.numericText())
                 Text(counts(hero)).set(.footnote.digits, p.muted).lineLimit(2)
@@ -276,7 +274,7 @@ struct RunPageView: View {
     private func row(_ row: RunRowModel) -> some View {
         let summary = row.kind != .task
         return Line(7) {
-            RunMark(row.glyph).drawn(summary ? p.muted2 : row.glyph == .done ? p.muted : p.run(row.hue)).alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
+            onLine { RunMark(row.glyph).drawn(summary ? p.muted2 : row.glyph == .done ? p.muted : p.run(row.hue)) }
             Column(1) {
                 Line(6) {
                     Text(row.title).set(summary ? .footnote : .footnote.semibold, summary || row.quiet ? p.muted : p.ink).lineLimit(summary ? 2 : 1)
@@ -359,22 +357,16 @@ private struct RunLanesChart: View {
         var taken: [ClosedRange<CGFloat>] = [], said: Set<String> = []
         for kind in [RunLanesModel.Tick.Kind.now, .limit, .finish, .start, .plain] {
             for t in lanes.ticks where t.kind == kind && !(kind == .plain && said.contains(t.label)) {
-                let x = t.at.unit * size.width
-                if kind == .now {
-                    let label = ctx.resolve(Text("NOW").tracking(0.7).set(9.5, .heavy, p.cardSolid)), w = label.measure(in: size).width + 11
-                    let tag = CGRect(min(max(x - w / 2, 0), size.width - w), mid - 8, w, 16)
-                    ctx.fill(Path(roundedRect: tag, cornerRadius: 8), p.ink(0.92))
-                    ctx.draw(label, at: CGPoint(tag.midX, tag.midY))
-                    taken.append((tag.minX - 4)...(tag.maxX + 4))
-                    continue
-                }
-                let hour = kind == .plain || kind == .start, color = kind == .limit ? p.amber : hour ? p.muted2 : p.ink(0.85)
-                let label = ctx.resolve(Text(t.label).set(.number(10, hour ? .semibold : .bold), color)), w = label.measure(in: size).width
-                let tries = kind == .start ? [0] : (hour ? [x - w / 2] : [x - w / 2, x - 1, x - w + 1]).map { min(max($0, 0), size.width - w) }
+                let x = t.at.unit * size.width, now = kind == .now, hour = kind == .plain || kind == .start
+                let label = ctx.resolve(now ? Text("NOW").tracking(0.7).set(9.5, .heavy, p.cardSolid)
+                    : Text(t.label).set(.number(10, hour ? .semibold : .bold), kind == .limit ? p.amber : hour ? p.muted2 : p.ink(0.85)))
+                let w = label.measure(in: size).width + (now ? 11 : 0), apart: CGFloat = now ? 4 : 3
+                let tries = kind == .start ? [0] : (now || hour ? [x - w / 2] : [x - w / 2, x - 1, x - w + 1]).map { min(max($0, 0), size.width - w) }
                 guard let left = tries.first(where: { l in !taken.contains { $0.overlaps((l - 3)...(l + w + 3)) } }) else { continue }
-                taken.append((left - 3)...(left + w + 3))
+                taken.append((left - apart)...(left + w + apart))
                 said.insert(t.label)
-                ctx.draw(label, at: CGPoint(left, mid), anchor: .leading)
+                if now { ctx.fill(Path(roundedRect: CGRect(left, mid - 8, w, 16), cornerRadius: 8), p.ink(0.92)) }
+                ctx.draw(label, at: CGPoint(left + w / 2, mid))
             }
         }
     }
