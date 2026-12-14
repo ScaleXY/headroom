@@ -111,7 +111,7 @@ public enum DemoRecords {
         }
     }
 
-    static func device(_ id: String, name: String, model: String, now: Date, current: [String: String],
+    public static func device(_ id: String, name: String, model: String, now: Date, current: [String: String],
                        runs: [RunSummaryPayload]? = nil) -> DeviceEnvelope {
         DeviceEnvelope(deviceID: id, updatedAt: now, lastSeenAt: now,
                        payload: DevicePayload(name: name, model: model, appVersion: "0.4.0", enabledProviders: [.claude, .codex],

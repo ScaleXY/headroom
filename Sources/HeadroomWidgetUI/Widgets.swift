@@ -110,8 +110,9 @@ public struct HeadroomWidgetView: View {
 }
 
 extension WidgetFeed {
-    /// The provider a one-provider widget shows: whichever needs watching most for what that widget draws.
-    public func focus(for kind: HeadroomWidgetKind) -> WidgetProvider? {
+    /// The provider a one-provider widget shows: the configured account (`WidgetProvider.key`) unless the widget can't
+    /// draw it, else whichever needs watching most for what that widget draws.
+    public func focus(for kind: HeadroomWidgetKind, account key: String? = nil) -> WidgetProvider? {
         // Activity charts token logs, which Gemini doesn't have.
         let shown = kind == .activity ? providers.filter(\.id.hasActivity) : providers
         func need(_ p: WidgetProvider) -> Double {
@@ -124,13 +125,7 @@ extension WidgetFeed {
                 return p.blockedUntil != nil ? 100 : p.week.map { Double($0.state.rawValue) * 2 + (1 - $0.left) } ?? -1
             }
         }
-        return shown.filter(\.hasReading).sorted { need($0) > need($1) }.first ?? shown.first
-    }
-
-    /// The configured account (`WidgetProvider.key`), unless this widget can't draw it; else `focus(for:)`.
-    public func focus(for kind: HeadroomWidgetKind, account key: String?) -> WidgetProvider? {
-        if let chosen = key.flatMap(account), kind != .activity || chosen.id.hasActivity { return chosen }
-        return focus(for: kind)
+        return shown.first { $0.key == key } ?? shown.filter(\.hasReading).max { need($0) < need($1) } ?? shown.first
     }
 }
 
@@ -146,7 +141,6 @@ struct WidgetContext {
     var limits: [LimitLine] { focus.otherLimits(copy) }
     var small: Bool { family == .systemSmall }
     var large: Bool { family == .systemLarge }
-    func at(_ family: WidgetFamily) -> WidgetContext { var c = self; c.family = family; return c }
 }
 
 /// Nothing to draw yet, or nothing this plan has.
@@ -299,17 +293,15 @@ extension WidgetContext {
 extension WidgetContext {
     @ViewBuilder
     var burn: some View {
-        let session = focus.session.map { BurnReading($0) }, week = focus.week.map { BurnReading($0) }
         if small {
-            // The busier of the two: the session while one runs, else the week.
-            if let r = session.flatMap({ $0.idle ? nil : $0 }) ?? week ?? session { burn(r) }
+            busier
         } else {
             VStack(spacing: large ? 8 : 6) {
                 header(large ? 18 : 15) { if stale { staleNote() } else { p.caps("Burn-o-meter") } }
                 HStack(spacing: large ? 12 : 10) {
-                    column(session)
+                    column(focus.session.map { BurnReading($0) })
                     Rectangle().fill(p.separator).frame(width: 1).padding(.vertical, large ? 12 : 8)
-                    column(week)
+                    column(focus.week.map { BurnReading($0) })
                 }
                 .fullHeight()
                 if large {
@@ -320,17 +312,22 @@ extension WidgetContext {
         }
     }
 
-    private func burn(_ r: BurnReading) -> some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 5) {
-                p.tile(focus.id, 14)
-                p.caps("Burn", 8.5, p.muted)
-                Spacer(minLength: 2)
-                // "5-HOUR" / "WEEK" in a quiet pill.
-                if stale { staleNote() } else { p.caps(r.label, 7.5, p.muted).inset(5, 2).plate(Capsule(), p.chipFill, edge: p.chipBorder) }
+    /// The busier of the two: the session while one runs, else the week.
+    @ViewBuilder
+    private var busier: some View {
+        let session = focus.session.map { BurnReading($0) }
+        if let r = session.flatMap({ $0.idle ? nil : $0 }) ?? focus.week.map({ BurnReading($0) }) ?? session {
+            VStack(spacing: 0) {
+                HStack(spacing: 5) {
+                    p.tile(focus.id, 14)
+                    p.caps("Burn", 8.5, p.muted)
+                    Spacer(minLength: 2)
+                    // "5-HOUR" / "WEEK" in a quiet pill.
+                    if stale { staleNote() } else { p.caps(r.label, 7.5, p.muted).inset(5, 2).plate(Capsule(), p.chipFill, edge: p.chipBorder) }
+                }
+                dial(r, safe(r)).padding(.top, 6).fullHeight()
+                status(r, size: 9.5)
             }
-            dial(r, safe(r)).padding(.top, 6).fullHeight()
-            status(r, size: 9.5)
         }
     }
 
@@ -541,8 +538,8 @@ extension WidgetContext {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             VStack(spacing: 10) {
-                if focus.session != nil { at(.systemMedium).session().fullHeight() }
-                at(.systemSmall).burn.fullHeight().padding(8).plate(14, p.groupFill)
+                if let s = focus.session { medium(s).fullHeight() }
+                busier.fullHeight().padding(8).plate(14, p.groupFill)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -554,7 +551,7 @@ extension WidgetContext {
 @MainActor
 extension WidgetContext {
     @ViewBuilder
-    func session(_ trackButton: AnyView? = nil) -> some View {
+    func session(_ trackButton: AnyView?) -> some View {
         if let s = focus.session {
             switch family {
             case .systemSmall: gauge(s)
@@ -690,7 +687,7 @@ extension WidgetContext {
         case .systemLarge:
             // 168 hours in four-hour bars: thin enough to read, wide enough to see.
             let hours = focus.hourly7d ?? focus.hourlyTokens
-            return (stride(from: 0, to: hours.count, by: 4).map { hours[$0..<min($0 + 4, hours.count)].reduce(0, +) }, "Last 7 days",
+            return (stride(from: 0, to: hours.count, by: 4).map { hours[$0...].prefix(4).reduce(0, +) }, "Last 7 days",
                     focus.daily30 == nil ? focus.cost24hUSD : days.suffix(7).reduce(0) { $0 + $1.costUSD })
         default: return (days.map(\.tokens), "Last 30 days", days.reduce(0) { $0 + $1.costUSD })
         }
