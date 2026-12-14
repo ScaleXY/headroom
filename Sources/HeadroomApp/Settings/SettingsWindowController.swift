@@ -81,40 +81,31 @@ final class SettingsView: SettingsCanvas, NSTextFieldDelegate {
 
         static let sidebar: [Section] = [.general, .menuBar, .card, .session, .notifications, .runs, .sync, .advanced, .updates]
 
-        /// The tile is a gradient, top to bottom: the pacing colors where they fit, quiet graphite elsewhere.
-        typealias Page = (name: String, symbol: String, tile: (UInt32, UInt32), copy: (title: String, body: String))
+        typealias Page = (name: String, symbol: String, tile: (UInt32, UInt32), title: String, body: String)
 
-        var page: Page {
-            switch self {
-            case .general:
-                ("General", "gearshape.fill", (0x9A9CA5, 0x5F626B),
-                 ("The essentials.", "Which tools Headroom watches, how it looks, and how it starts."))
-            case .menuBar:
-                ("Menu Bar", "menubar.rectangle", (0x64A8FF, 0x2270F0),
-                 ("Shape your menu bar.", "Five cells per tool: blue means room to spare, white means on track, amber and rose mean slow down."))
-            case .card:
-                ("Limits card", "chart.xyaxis.line", (0x9B95FF, 0x5B52E6),
-                 ("Your Limits card.", "The week's meter and graph, with each 5-hour session underneath. Keep what you read, hide what you don't."))
-            case .session:
-                ("5-Hour Session", "timer", (0xFFCB55, 0xE99200),
-                 ("Never get cut off\nmid-session.", "Pick when the session starts warning. From there it turns amber, counts down in the menu bar and can let you know."))
-            case .notifications:
-                ("Notifications", "bell.badge.fill", (0xFF6F86, 0xDD2448),
-                 ("Only what's worth a ping.", "Each alert fires once per session or week. Headroom never repeats itself."))
-            case .sync:
-                ("iPhone & Watch", "iphone", (0x5AC8FA, 0x1E88E5),
-                 ("Your headroom,\nin your pocket.", "These readings on iPhone, iPad and Apple Watch, with widgets, complications and a Live Activity."))
-            case .advanced:
-                ("Advanced", "terminal.fill", (0x6E7480, 0x33373F),
-                 ("Fine-tuning.", "Plan prices and your Google AI plan, the command-line tool, and where to find the CLIs."))
-            case .updates:
-                ("Updates", "arrow.down", (0x5ED88A, 0x1DA653),
-                 ("Always the latest.", "Headroom updates in place and reopens where it was. Your settings and history stay put."))
-            case .runs:
-                ("Runs", "list.bullet.indent", (0x5FD6C8, 0x149E8E),
-                 ("Keep an eye on\nlong agent runs.", "What your agents are running, how far along, what needs you and what failed."))
-            }
-        }
+        /// Each section's page, in the order of the cases. The tile is a gradient, top to bottom: the pacing
+        /// colors where they fit, quiet graphite elsewhere.
+        private static let pages: [Page] = [
+            ("General", "gearshape.fill", (0x9A9CA5, 0x5F626B),
+             "The essentials.", "Which tools Headroom watches, how it looks, and how it starts."),
+            ("Menu Bar", "menubar.rectangle", (0x64A8FF, 0x2270F0),
+             "Shape your menu bar.", "Five cells per tool: blue means room to spare, white means on track, amber and rose mean slow down."),
+            ("Limits card", "chart.xyaxis.line", (0x9B95FF, 0x5B52E6),
+             "Your Limits card.", "The week's meter and graph, with each 5-hour session underneath. Keep what you read, hide what you don't."),
+            ("5-Hour Session", "timer", (0xFFCB55, 0xE99200),
+             "Never get cut off\nmid-session.", "Pick when the session starts warning. From there it turns amber, counts down in the menu bar and can let you know."),
+            ("Notifications", "bell.badge.fill", (0xFF6F86, 0xDD2448),
+             "Only what's worth a ping.", "Each alert fires once per session or week. Headroom never repeats itself."),
+            ("iPhone & Watch", "iphone", (0x5AC8FA, 0x1E88E5),
+             "Your headroom,\nin your pocket.", "These readings on iPhone, iPad and Apple Watch, with widgets, complications and a Live Activity."),
+            ("Advanced", "terminal.fill", (0x6E7480, 0x33373F),
+             "Fine-tuning.", "Plan prices and your Google AI plan, the command-line tool, and where to find the CLIs."),
+            ("Updates", "arrow.down", (0x5ED88A, 0x1DA653),
+             "Always the latest.", "Headroom updates in place and reopens where it was. Your settings and history stay put."),
+            ("Runs", "list.bullet.indent", (0x5FD6C8, 0x149E8E),
+             "Keep an eye on\nlong agent runs.", "What your agents are running, how far along, what needs you and what failed."),
+        ]
+        var page: Page { Self.pages[rawValue] }
     }
 
     /// Runs splits in three: setting agents up, what to be told about, and how runs look.
@@ -211,11 +202,12 @@ final class SettingsView: SettingsCanvas, NSTextFieldDelegate {
     private static let cliTools = ["claude", "codex", "agy"]
 
     private func addFields() {
-        let top = headerBlocks(Section.advanced.page.copy).end + 26
+        let page = Section.advanced.page, top = headerBlocks(page.title, page.body).end + 26
         // Providers with a cost to set a plan price against. Antigravity keeps no token logs Headroom
         // can price, so Gemini gets a plan choice instead.
         for (i, p) in [Provider.claude, .codex].enumerated() {
-            fields.append(SettingsField(CGRect(x: x + w - 104, y: top + 18 + CGFloat(i) * 40, width: 104, height: 30), prefix: "$") { [settings, weak model] in
+            let well = CGRect(x: x + w - 104, y: top + 18 + CGFloat(i) * 40, width: 104, height: 30)
+            fields.append(SettingsField(well, prefix: "$") { [settings, weak model] in
                 let list = model?.faults[p]?.lastGood?.plan?.monthlyPriceUSD ?? 0
                 return (settings.planPriceOverride(p).map { String(format: "%.0f", $0) }, list > 0 ? "\(Int(list)) list" : "list price")
             } write: { [settings] text in
@@ -288,7 +280,8 @@ final class SettingsView: SettingsCanvas, NSTextFieldDelegate {
         surface(light: CGPoint(x: stage.minX, y: bounds.minY), radii: CGSize(width: 420, height: 260), (0.03, 0.85))
         drawSidebar()
         Stage(rect: stage, settings: settings, t: t, ctx: ctx).draw(section, updater: updater, runsPage: runsPage)
-        header("SETTINGS · \(section.page.name)", section.page.copy, gap: 26)
+        let page = section.page
+        header("SETTINGS · \(page.name)", page.title, page.body, gap: 26)
         rowStep = 48
         switch section {
         case .general: general()
@@ -355,8 +348,7 @@ final class SettingsView: SettingsCanvas, NSTextFieldDelegate {
     private func note(_ s: String, inset: CGFloat = 1) { text(s, F.sf(12, 500), t.muted2, x: x + inset, mid: y + 6) }
 
     private func panel(_ r: CGRect, _ radius: CGFloat) {
-        ctx.fill(rounded(r, radius), t.groupFill)
-        ctx.innerStroke(rounded(r, radius), t.groupBorder, width: 0.5)
+        ctx.box(r, radius, t.groupFill, stroke: t.groupBorder)
     }
 
     /// A quiet panel with an icon and a sentence.
@@ -504,7 +496,7 @@ final class SettingsView: SettingsCanvas, NSTextFieldDelegate {
         let synced = enabled && settings.syncEnabled
         toggle("Show runs from your other Macs",
                synced || !enabled ? "Macs on your iCloud that have sync turned on." : "Turn on sync under iPhone & Watch to see them.",
-               on: synced && settings.showOtherMacsRuns, enabled: synced) { [settings] in settings.showOtherMacsRuns.toggle() }
+               \.showOtherMacsRuns, offWithout: synced)
         y += 2
         hint("cursorarrow.click", "Click a run in the list to open its page. \u{2039} Runs, or Esc, goes back to the list.")
     }
@@ -547,14 +539,16 @@ final class SettingsView: SettingsCanvas, NSTextFieldDelegate {
                 tile(h == .claudeCode ? .claude : .codex, in: icon, shadow: false)
             } else {
                 ctx.fill(rounded(icon, 8), t.tint(0.08, 0.055))
-                symbol(row.kind == .instructions ? "text.badge.checkmark" : "arrow.uturn.backward", t.ink.fade(0.7), in: icon.insetBy(dx: 7.5, dy: 7.5))
+                symbol(row.kind == .instructions ? "text.badge.checkmark" : "arrow.uturn.backward", t.ink.fade(0.7),
+                       in: icon.insetBy(dx: 7.5, dy: 7.5))
             }
             text(row.title, F.sf(13, 600), x: tx, mid: r.minY + 10 + 8)
             dot(row.health == .good ? t.ok : row.health == .partial ? t.amber : t.muted2, x: tx + 3, mid: r.minY + 10 + 16 + 3 + 7.25)
             detail.draw(x: tx + 13, top: r.minY + 10 + 16 + 3, in: ctx)
         }
         if let title = row.button {
-            button(title, id: row.kind, right: r.maxX - 12, mid: r.midY, style: title == "Remove" ? .plain : .tinted, enabled: row.enabled, height: 26, act: act)
+            button(title, id: row.kind, right: r.maxX - 12, mid: r.midY, style: title == "Remove" ? .plain : .tinted, enabled: row.enabled,
+                   height: 26, act: act)
             return
         }
         if row.enabled {
@@ -583,7 +577,8 @@ final class SettingsView: SettingsCanvas, NSTextFieldDelegate {
         label("COMMAND LINE")
         let row = CGRect(x: x, y: y, width: w, height: 52)
         panel(row, 12)
-        button(cli?.installed == true ? "Reinstall" : "Install", id: "cli", right: row.maxX - 10, mid: row.midY, enabled: CLIInstaller.bundledCLI != nil) { [unowned self] in
+        button(cli?.installed == true ? "Reinstall" : "Install", id: "cli", right: row.maxX - 10, mid: row.midY,
+               enabled: CLIInstaller.bundledCLI != nil) { [unowned self] in
             CLIInstaller.install()
             refreshStatuses()
         }
@@ -605,7 +600,8 @@ final class SettingsView: SettingsCanvas, NSTextFieldDelegate {
             y += 40
         }
         y += 14
-        text((model?.pricingEngine.asOf).map { "API rates as of \($0)." } ?? "API rates bundled with this version.", F.sf(12, 500), t.muted, x: x, mid: y + 6)
+        text((model?.pricingEngine.asOf).map { "API rates as of \($0)." } ?? "API rates bundled with this version.", F.sf(12, 500), t.muted, x: x,
+             mid: y + 6)
         button("Edit prices…", right: x + w, mid: y + 6, style: .plain, height: 26, act: Self.revealPricing)
     }
 
@@ -634,7 +630,8 @@ final class SettingsView: SettingsCanvas, NSTextFieldDelegate {
         let card = heroCard(height: 76, lit: on, wash: (0.16, 0.08), edge: (0.5, 0.35)), icon = card.icon(16, 40)
         ctx.fillVertical(rounded(icon, 11), rgb(0x5AC8FA), rgb(0x1E88E5))
         symbol("iphone.gen3", .white, in: icon.insetBy(dx: 10, dy: 9))
-        let power = button(on ? "Turn Off" : "Turn On", id: "sync", right: card.maxX - 16, mid: card.midY, style: on ? .plain : .primary, height: 30) { [settings] in
+        let power = button(on ? "Turn Off" : "Turn On", id: "sync", right: card.maxX - 16, mid: card.midY, style: on ? .plain : .primary,
+                           height: 30) { [settings] in
             settings.syncEnabled.toggle()
         }
         let (status, color) = syncStatus()
@@ -666,9 +663,7 @@ final class SettingsView: SettingsCanvas, NSTextFieldDelegate {
         let names = settings.taskTracking && settings.syncTaskNames
         ctx.fill(CGRect(x: x + 1, y: y + 3, width: 1.5, height: 34), t.tint(0.10, 0.08))
         x += 14; w -= 14
-        toggle("Include the question being asked", "So the phone can say what a run needs from you.", on: names && settings.syncQuestionText, enabled: names) { [settings] in
-            settings.syncQuestionText.toggle()
-        }
+        toggle("Include the question being asked", "So the phone can say what a run needs from you.", \.syncQuestionText, offWithout: names)
         x -= 14; w += 14
         y += 8
         hint("lock.shield", Self.syncPromise)
@@ -732,7 +727,8 @@ final class SettingsView: SettingsCanvas, NSTextFieldDelegate {
             ctx.fill(CGRect(x: left, y: head.maxY, width: card.width - 32, height: 0.5), t.separator)
         } else {
             let checking = state == .checking
-            end = button(checking ? "Checking…" : "Check Now", id: "check", right: right, mid: head.midY, enabled: available && !checking) { [updater] in updater.checkNow() }.minX
+            end = button(checking ? "Checking…" : "Check Now", id: "check", right: right, mid: head.midY,
+                         enabled: available && !checking) { [updater] in updater.checkNow() }.minX
         }
         let (statuses, color) = updateStatus(state, available: available)
         heroText(AppUpdater.currentVersion.map { "Headroom \($0)" } ?? "Headroom", statuses, color, in: head, right: end)
@@ -755,13 +751,15 @@ final class SettingsView: SettingsCanvas, NSTextFieldDelegate {
 
         label("AUTOMATIC")
         let checks = updater.automaticChecks, hold = updater.holdUpdates
-        toggle("Check for updates", "Every hour, quietly in the background.", on: checks, enabled: available) { [updater] in updater.automaticChecks.toggle() }
+        toggle("Check for updates", "Every hour, quietly in the background.", on: checks,
+               enabled: available) { [updater] in updater.automaticChecks.toggle() }
         // Off by default: each update downloads, installs and reopens Headroom on its own.
         toggle("Wait for me to click Update", hold ? "Updates wait here and in the popover." : "Off: each update installs once downloaded.",
                on: hold, enabled: available && checks) { [updater] in updater.holdUpdates.toggle() }
         y += 14
         label("RELEASES")
-        segmented([false, true], { $0 ? "Stable and beta" : "Stable" }, selected: updater.betaUpdates, enabled: available) { [updater] in updater.betaUpdates = $0 }
+        segmented([false, true], { $0 ? "Stable and beta" : "Stable" }, selected: updater.betaUpdates,
+                  enabled: available) { [updater] in updater.betaUpdates = $0 }
         hint("checkmark.shield", "Each update is signed and notarized, and Headroom checks both before installing. Installed with Homebrew? It updates here too.")
     }
 
@@ -798,7 +796,8 @@ private final class SettingsField: NSTextField {
     private var read: () -> (value: String?, placeholder: String) = { (nil, "") }
     private(set) var write: (String) -> Void = { _ in }
 
-    convenience init(_ r: CGRect, prefix: String? = nil, read: @escaping () -> (value: String?, placeholder: String), write: @escaping (String) -> Void) {
+    convenience init(_ r: CGRect, prefix: String? = nil, read: @escaping () -> (value: String?, placeholder: String),
+                     write: @escaping (String) -> Void) {
         self.init(string: "")
         well = r
         self.prefix = prefix
@@ -820,6 +819,8 @@ private final class SettingsField: NSTextField {
     func sync() {
         let (value, placeholder) = read()
         stringValue = value ?? ""
-        placeholderAttributedString = NSAttributedString(string: placeholder, attributes: [.font: F.sf(12.5, 500, tabular: true), .foregroundColor: NSColor.tertiaryLabelColor])
+        placeholderAttributedString = NSAttributedString(string: placeholder, attributes: [
+            .font: F.sf(12.5, 500, tabular: true), .foregroundColor: NSColor.tertiaryLabelColor,
+        ])
     }
 }

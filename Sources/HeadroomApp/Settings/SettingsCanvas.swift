@@ -28,24 +28,26 @@ class SettingsCanvas: CanvasControlView {
     }
 
     /// A page's eyebrow, title and body; the controls begin under them.
-    func header(_ eyebrow: String, _ page: (title: String, body: String), gap: CGFloat) {
+    func header(_ eyebrow: String, _ title: String, _ body: String, gap: CGFloat) {
         text(eyebrow.uppercased(), F.mono(10, 600), t.muted, x: x, mid: 52, kern: 1.1)
-        let (title, body, end) = headerBlocks(page)
+        let (title, body, end) = headerBlocks(title, body)
         title.draw(x: x, top: 74, in: ctx)
         body.draw(x: x, top: end - body.height, in: ctx)
         y = end + gap
     }
 
-    func headerBlocks(_ page: (title: String, body: String)) -> (title: TextBlock, body: TextBlock, end: CGFloat) {
-        let title = TextBlock(page.title, F.sf(27, 700), t.ink, width: w, lineHeight: 32, kern: -0.6)
-        let body = TextBlock(page.body, F.sf(13.5), t.muted, width: w, lineHeight: 19.5)
+    func headerBlocks(_ title: String, _ body: String) -> (title: TextBlock, body: TextBlock, end: CGFloat) {
+        let title = TextBlock(title, F.sf(27, 700), t.ink, width: w, lineHeight: 32, kern: -0.6)
+        let body = TextBlock(body, F.sf(13.5), t.muted, width: w, lineHeight: 19.5)
         return (title, body, 74 + title.height + 10 + body.height)
     }
 
     // MARK: Controls for a setting
 
-    func toggle(_ title: String, _ detail: String, _ key: ReferenceWritableKeyPath<AppSettings, Bool>, enabled: Bool = true) {
-        toggle(title, detail, on: settings[keyPath: key], enabled: enabled) { [settings] in settings[keyPath: key].toggle() }
+    /// A switch for the setting at `key`; `offWithout` is what it needs to show as on at all.
+    func toggle(_ title: String, _ detail: String, _ key: ReferenceWritableKeyPath<AppSettings, Bool>, enabled: Bool = true,
+                offWithout needs: Bool = true) {
+        toggle(title, detail, on: needs && settings[keyPath: key], enabled: enabled && needs) { [settings] in settings[keyPath: key].toggle() }
     }
 
     /// Switches `kinds` together; the first says whether they're on.
@@ -57,7 +59,8 @@ class SettingsCanvas: CanvasControlView {
         }
     }
 
-    func segmented<V: Hashable>(_ options: [V], _ title: (V) -> String, _ key: ReferenceWritableKeyPath<AppSettings, V>, enabled: Bool = true, gap: CGFloat? = nil) {
+    func segmented<V: Hashable>(_ options: [V], _ title: (V) -> String, _ key: ReferenceWritableKeyPath<AppSettings, V>, enabled: Bool = true,
+                                gap: CGFloat? = nil) {
         segmented(options, title, selected: settings[keyPath: key], enabled: enabled, gap: gap) { [settings] in settings[keyPath: key] = $0 }
     }
 

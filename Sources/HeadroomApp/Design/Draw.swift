@@ -186,6 +186,13 @@ extension CGContext {
         clipped(to: path) { stroke(path, color, width: width * 2) }
     }
 
+    /// A rounded box: `fill`, over a shadow when one is given, with a line of `stroke` just inside its edge.
+    func box(_ rect: CGRect, _ radius: CGFloat, _ fill: NSColor, stroke: NSColor, _ width: CGFloat = 0.5, shadow: NSColor? = nil, blur: CGFloat = 0,
+             dy: CGFloat = 0) {
+        self.fill(rounded(rect, radius), fill, shadow: shadow, blur: blur, dy: dy)
+        innerStroke(rounded(rect, radius), stroke, width: width)
+    }
+
     /// A 1 pt light along the top edge of the `radius`-rounded `rect` (CSS `inset 0 1px 0`).
     func topHighlight(_ rect: CGRect, _ radius: CGFloat, _ color: NSColor) {
         let shape = rounded(rect, radius)
@@ -283,6 +290,11 @@ extension Painter {
     /// One run of text in `color` (ink unless told otherwise), its capitals centered on `mid`.
     func text(_ s: String, _ font: NSFont, _ color: NSColor? = nil, x: CGFloat, mid: CGFloat, _ align: NSTextAlignment = .left, kern: CGFloat = 0) {
         Text(s, font, color ?? t.ink, kern: kern).draw(x: x, capCenter: mid, align: align, in: ctx)
+    }
+
+    func text(_ s: String, _ font: NSFont, _ color: NSColor? = nil, x: CGFloat, baseline: CGFloat, _ align: NSTextAlignment = .left,
+              kern: CGFloat = 0) {
+        Text(s, font, color ?? t.ink, kern: kern).draw(x: x, baseline: baseline, align: align, in: ctx)
     }
 
     func symbol(_ name: String, _ color: NSColor, in rect: CGRect, weight: NSFont.Weight = .semibold) {

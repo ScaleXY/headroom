@@ -49,7 +49,8 @@ enum Glyph {
 
     static func calendar(in rect: CGRect, color: NSColor, ctx: CGContext) {
         let width = 1.5 * (rect.width / 16)
-        ctx.stroke(svg("M4.4 2.8h7.2a2.6 2.6 0 0 1 2.6 2.6v6.2a2.6 2.6 0 0 1-2.6 2.6H4.4a2.6 2.6 0 0 1-2.6-2.6V5.4a2.6 2.6 0 0 1 2.6-2.6z", rect), color, width: width)
+        ctx.stroke(svg("M4.4 2.8h7.2a2.6 2.6 0 0 1 2.6 2.6v6.2a2.6 2.6 0 0 1-2.6 2.6H4.4a2.6 2.6 0 0 1-2.6-2.6V5.4a2.6 2.6 0 0 1 2.6-2.6z", rect),
+                   color, width: width)
         ctx.stroke(svg("M1.8 6.6h12.4M5.2 1.4v2.8M10.8 1.4v2.8", rect), color, width: width, cap: .round)
     }
 
@@ -73,7 +74,8 @@ enum Glyph {
         p.addLines(between: corners)
         p.closeSubpath()
         ctx.stroke(p, color, width: 1.4 * k, join: .round)
-        ctx.stroke(ellipse(CGRect(x: rect.minX + (8 - 2.1) * k, y: rect.minY + (8 - 2.1) * k, width: 4.2 * k, height: 4.2 * k)), color, width: 1.4 * k)
+        ctx.stroke(ellipse(CGRect(x: rect.minX + (8 - 2.1) * k, y: rect.minY + (8 - 2.1) * k, width: 4.2 * k, height: 4.2 * k)), color,
+                   width: 1.4 * k)
     }
 
     /// Pause bars, 8×9 viewBox; rect height = h.

@@ -31,13 +31,13 @@ struct ShareCardRenderer: Painter {
         backdrop(Brand.of(s.provider).base)
         dateChip(s.spanLong, right: s.plan.map { planPill($0, s.provider, right: right, mid: 88) - 12 } ?? right)
         name(s.provider, x: 72, mid: 197, side: 42)
-        let big = F.sf(196, 750, tabular: true)
-        Text(NumberFormat.tokens(s.tokens), big, t.ink, kern: -10.8).draw(x: 64, baseline: baseline(top: 236, font: F.sf(196, 750), lineHeight: 168.6), in: ctx)
+        text(NumberFormat.tokens(s.tokens), F.sf(196, 750, tabular: true), x: 64,
+             baseline: baseline(top: 236, font: F.sf(196, 750), lineHeight: 168.6), kern: -10.8)
         line("\(s.newOnly ? "new tokens" : "tokens") in \(s.spanDuration)", F.sf(28, 500), 0.55, x: 72, top: 418)
         if let cost = s.cost {
-            let text = Text(cost, F.sf(40, 700, tabular: true), accent, kern: -0.8), base = baseline(top: 470, font: F.sf(40, 700))
-            text.draw(x: 72, baseline: base, in: ctx)
-            Text("at API rates", F.sf(24, 500), t.ink.alpha(0.5)).draw(x: 72 + text.width + 12, baseline: base, in: ctx)
+            let cost = Text(cost, F.sf(40, 700, tabular: true), accent, kern: -0.8), base = baseline(top: 470, font: F.sf(40, 700))
+            cost.draw(x: 72, baseline: base, in: ctx)
+            text("at API rates", F.sf(24, 500), t.ink.alpha(0.5), x: 72 + cost.width + 12, baseline: base)
         }
 
         let panel = CGRect(x: right - 470, y: 150, width: 470, height: 372), mid = panel.minY + 36
@@ -57,8 +57,8 @@ struct ShareCardRenderer: Painter {
             meter(pace, CGRect(x: x, y: 560, width: width, height: 40))
             line(pace.whatsLeft, F.sf(21, 600), 1, x: x, top: 560 + 40 + 12)
             if let used = s.allowanceUsed {
-                Text("≈ \(ShareBuilder.wholePercent(used)) used in \(s.spanDuration)", F.sf(21, 500), t.ink.alpha(0.5))
-                    .draw(x: right, baseline: baseline(top: 560 + 40 + 12, font: F.sf(21, 600)), align: .right, in: ctx)
+                text("≈ \(ShareBuilder.wholePercent(used)) used in \(s.spanDuration)", F.sf(21, 500), t.ink.alpha(0.5),
+                     x: right, baseline: baseline(top: 560 + 40 + 12, font: F.sf(21, 600)), .right)
             }
         }
         signature(x: 72, .left)
@@ -74,7 +74,8 @@ struct ShareCardRenderer: Painter {
             if height > 0 {
                 let radius = min(14, width / 2), shape = rounded(bar, radius)
                 ctx.fill(shape, base, shadow: base.alpha(0.25), blur: 30, dy: 10)
-                ctx.fillLinear(shape, [art.top, base, art.bottom], from: CGPoint(x: 0, y: bar.minY), to: CGPoint(x: 0, y: bar.maxY), locations: [0, 0.7, 1])
+                ctx.fillLinear(shape, [art.top, base, art.bottom], from: CGPoint(x: 0, y: bar.minY), to: CGPoint(x: 0, y: bar.maxY),
+                               locations: [0, 0.7, 1])
                 ctx.topHighlight(bar, radius, white(0.45))
             }
             if i % labelEvery == 0, i < s.barLabels.count { text(s.barLabels[i], F.sf(18, 600), t.ink.alpha(0.42), x: bar.midX, mid: labels, .center) }
@@ -94,7 +95,8 @@ struct ShareCardRenderer: Painter {
         ctx.clipped(to: rounded(rect, 6)) {
             if cached > 0 {
                 let r = part(cached)
-                ctx.fillLinear(rectangle(r), [brand.base.alpha(0.28), brand.base.alpha(0.5)], from: CGPoint(x: r.minX, y: 0), to: CGPoint(x: r.maxX, y: 0))
+                ctx.fillLinear(rectangle(r), [brand.base.alpha(0.28), brand.base.alpha(0.5)], from: CGPoint(x: r.minX, y: 0),
+                               to: CGPoint(x: r.maxX, y: 0))
             }
             ctx.fill(part(new), brand.newInput)
             ctx.fill(part(s.newOnly ? rect.maxX - x : out), brand.deep)
@@ -111,15 +113,17 @@ struct ShareCardRenderer: Painter {
         for (i, s) in shares.enumerated() {
             let r = CGRect(x: 72 + CGFloat(i) * (width + gap), y: 160, width: width, height: 451), x = r.minX + 36, mid = r.minY + 56
             glassPanel(r)
-            ctx.fillRadial(in: rounded(r, 30), center: r.origin, radii: CGSize(width: 420, height: 280), color: Brand.of(s.provider).base.alpha(0.3), fadeAt: 0.72)
+            ctx.fillRadial(in: rounded(r, 30), center: r.origin, radii: CGSize(width: 420, height: 280), color: Brand.of(s.provider).base.alpha(0.3),
+                           fadeAt: 0.72)
             name(s.provider, x: x, mid: mid, side: 44)
             if let plan = s.plan { planPill(plan, s.provider, right: r.maxX - 36, mid: mid) }
             if let p = s.pace {
                 let left = Text("\(p.percentLeft)", F.sf(120, 750, tabular: true), t.ink, kern: -6)
                 let base = baseline(top: r.minY + 112, font: F.sf(120, 750), lineHeight: 103)
                 left.draw(x: x - 4, baseline: base, in: ctx)
-                Text("%", F.sf(46, 650), t.ink.alpha(0.88)).draw(x: x - 4 + left.width + 10, baseline: base - 120 * 0.7 + 46 * 0.7 + 4, in: ctx)
-                Text("\(p.scope.map { "\($0) " } ?? "")left this \(p.period) · \(p.renewCaption)", F.sf(21, 500), t.ink.alpha(0.55)).draw(x: x, baseline: base + 40, in: ctx)
+                text("%", F.sf(46, 650), t.ink.alpha(0.88), x: x - 4 + left.width + 10, baseline: base - 120 * 0.7 + 46 * 0.7 + 4)
+                text("\(p.scope.map { "\($0) " } ?? "")left this \(p.period) · \(p.renewCaption)", F.sf(21, 500), t.ink.alpha(0.55), x: x,
+                     baseline: base + 40)
                 meter(p, CGRect(x: x, y: r.minY + 290, width: width - 72, height: 40))
                 ctx.withState {
                     ctx.translateBy(x: x, y: r.minY + 344)
@@ -128,10 +132,11 @@ struct ShareCardRenderer: Painter {
                 }
             }
             let total = ["\(NumberFormat.tokens(s.tokens)) tokens", s.cost].compactMap { $0 }.joined(separator: " · ")
-            Text(total, F.sf(24, 650, tabular: true), Self.art(s.provider).accent).draw(x: x, baseline: r.maxY - 36, in: ctx)
+            text(total, F.sf(24, 650, tabular: true), Self.art(s.provider).accent, x: x, baseline: r.maxY - 36)
         }
         signature(x: right, .right)
     }
+
     // MARK: Pieces
 
     private func backdrop(_ brand: NSColor) {
@@ -145,8 +150,7 @@ struct ShareCardRenderer: Painter {
 
     private func pill(_ width: CGFloat, _ height: CGFloat, right: CGFloat, mid: CGFloat, fill: NSColor, edge: NSColor) -> CGRect {
         let r = CGRect(x: right - width, y: mid - height / 2, width: width, height: height)
-        ctx.fill(rounded(r, 14), fill)
-        ctx.innerStroke(rounded(r, 14), edge)
+        ctx.box(r, 14, fill, stroke: edge, 1)
         return r
     }
 
@@ -172,7 +176,7 @@ struct ShareCardRenderer: Painter {
     }
 
     private func line(_ s: String, _ font: NSFont, _ alpha: CGFloat, x: CGFloat, top: CGFloat) {
-        Text(s, font, t.ink.alpha(alpha)).draw(x: x, baseline: baseline(top: top, font: font), in: ctx)
+        text(s, font, t.ink.alpha(alpha), x: x, baseline: baseline(top: top, font: font))
     }
 
     private func glassPanel(_ r: CGRect) {
@@ -187,6 +191,6 @@ struct ShareCardRenderer: Painter {
     }
 
     private func signature(x: CGFloat, _ align: NSTextAlignment) {
-        Text("local · read-only", F.sf(15, 600), t.ink.alpha(0.3), kern: 0.6).draw(x: x, baseline: 651, align: align, in: ctx)
+        text("local · read-only", F.sf(15, 600), t.ink.alpha(0.3), x: x, baseline: 651, align, kern: 0.6)
     }
 }

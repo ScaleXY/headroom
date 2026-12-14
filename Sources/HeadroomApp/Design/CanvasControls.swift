@@ -195,10 +195,10 @@ class CanvasControlView: NSView, Painter {
             ctx.glow(track, color: c.glow.fade(0.7), blur: 8, base: c.bottom)
             ctx.fillVertical(track, c.top, c.bottom)
         } else {
-            ctx.fill(track, t.tint(0.13, 0.11))
-            ctx.innerStroke(track, t.tint(0.06, 0.04), width: 0.5)
+            ctx.box(rect, 11, t.tint(0.13, 0.11), stroke: t.tint(0.06, 0.04))
         }
-        ctx.fill(ellipse(CGRect(x: on ? rect.maxX - 20 : rect.minX + 2, y: rect.minY + 2, width: 18, height: 18)), .white, shadow: black(0.3), blur: 3, dy: 1)
+        ctx.fill(ellipse(CGRect(x: on ? rect.maxX - 20 : rect.minX + 2, y: rect.minY + 2, width: 18, height: 18)), .white, shadow: black(0.3),
+                 blur: 3, dy: 1)
     }
 
     enum ButtonStyle { case primary, plain, tinted }
@@ -215,7 +215,8 @@ class CanvasControlView: NSView, Painter {
         func name(_ ink: NSColor) { text(title, font, ink, x: r.midX, mid: r.midY, .center) }
         switch style {
         case .primary:
-            let (top, bottom) = t.isDark ? (white(hover ? 1 : 0.97), rgb(hover ? 0xE2E4EA : 0xD3D6DD)) : (rgb(hover ? 0x3A3C42 : 0x2C2E33), rgb(0x16171B))
+            let (top, bottom) = t.isDark ? (white(hover ? 1 : 0.97), rgb(hover ? 0xE2E4EA : 0xD3D6DD))
+                : (rgb(hover ? 0x3A3C42 : 0x2C2E33), rgb(0x16171B))
             ctx.layer(alpha: enabled ? 1 : 0.35) {
                 ctx.fill(shape, bottom, shadow: black(t.isDark ? 0.4 : 0.18), blur: 10, dy: 3)
                 ctx.fillVertical(shape, top, bottom)
@@ -223,8 +224,8 @@ class CanvasControlView: NSView, Painter {
             }
         case .tinted:
             ctx.layer(alpha: enabled ? 1 : 0.4) {
-                ctx.fill(shape, t.isDark ? white(hover ? 0.13 : 0.09) : rgb(hover ? 0xFAFAFC : 0xFFFFFF), shadow: t.isDark ? nil : black(0.08), blur: 2, dy: 1)
-                ctx.innerStroke(shape, t.tint(0.08, 0.07), width: 0.5)
+                ctx.box(r, small ? 8.5 : 11, t.isDark ? white(hover ? 0.13 : 0.09) : rgb(hover ? 0xFAFAFC : 0xFFFFFF), stroke: t.tint(0.08, 0.07),
+                        shadow: t.isDark ? nil : black(0.08), blur: 2, dy: 1)
                 name(t.ink)
             }
         case .plain:

@@ -14,7 +14,8 @@ enum CLIInstaller {
 
     /// `status` says how it went.
     static func install() {
-        guard let cli = bundledCLI, (try? link(command, to: cli)) != nil, let man = Bundle.main.url(forResource: "headroom", withExtension: "1") else { return }
+        guard let cli = bundledCLI, (try? link(command, to: cli)) != nil,
+            let man = Bundle.main.url(forResource: "headroom", withExtension: "1") else { return }
         try? link(local.appendingPathComponent("share/man/man1/headroom.1"), to: man)
     }
 

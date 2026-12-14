@@ -56,10 +56,12 @@ extension Stage {
             let banner = CGRect(x: PopoverChrome.pad, y: y, width: width, height: UpdateBannerRenderer.height)
             if let ctx { UpdateBannerRenderer.draw(state, rect: banner, theme: t, ctx: ctx, out: nil) }
             return UpdateBannerRenderer.space
-                + PaceCardRenderer.draw(card, origin: CGPoint(x: PopoverChrome.pad, y: y + UpdateBannerRenderer.space), width: width, theme: t, ctx: ctx)
+                + PaceCardRenderer.draw(card, origin: CGPoint(x: PopoverChrome.pad, y: y + UpdateBannerRenderer.space), width: width, theme: t,
+                                        ctx: ctx)
         }
         fitted(popover.size, top: 40, bottom: 64) {
-            ctx.fill(rounded(CGRect(origin: .zero, size: popover.size), PopoverChrome.radius), t.windowFill, shadow: black(t.isDark ? 0.5 : 0.2), blur: 28, dy: 10)
+            ctx.fill(rounded(CGRect(origin: .zero, size: popover.size), PopoverChrome.radius), t.windowFill, shadow: black(t.isDark ? 0.5 : 0.2),
+                     blur: 28, dy: 10)
             popover.draw(ctx)
         }
         caption("IN THE POPOVER", rect.maxY - 44, line: "One click, and Headroom is back in seconds.", at: rect.maxY - 25)
@@ -91,7 +93,8 @@ extension Stage {
     private func notifications() {
         guard NotificationKind.allCases.contains(where: settings.notifies) else { return quiet("bell.slash", "All quiet", "Headroom won't send any alerts.") }
         alerts([
-            (settings.notifies(.sessionWarning), "Claude: 5-hour session 84% used", "16% left · resets 10:48 AM. At this rate it runs out around 10:41 AM."),
+            (settings.notifies(.sessionWarning), "Claude: 5-hour session 84% used",
+             "16% left · resets 10:48 AM. At this rate it runs out around 10:41 AM."),
             (settings.notifies(.sessionLimit), "Claude: 5-hour limit reached", "Back at 10:48 AM, in 48m."),
             (settings.notifies(.sessionReset), "Claude: 5-hour session is back", "A fresh session is ready. The full allowance is available again."),
             (settings.notifies(.weeklyTight), "Codex: getting tight this week", "Runs out Thursday 11:31 PM at today's rate."),
@@ -103,7 +106,8 @@ extension Stage {
     private func runs() {
         let top = rect.minY + 44
         alerts([
-            (settings.taskNotifies(.needsInput), RunWords.alertNeedsInput("Database upgrade"), "May I drop the unused audit table? Nothing has read it since March."),
+            (settings.taskNotifies(.needsInput), RunWords.alertNeedsInput("Database upgrade"),
+             "May I drop the unused audit table? Nothing has read it since March."),
             (settings.taskNotifies(.stopped), RunWords.alertTurnEnded("Contacts import", after: "24m"), "3 of 5 tasks done."),
             (settings.taskNotifies(.criticalFailed), RunWords.alertCriticalFailed("Ship the 2.3 release"), "Sign and notarize"),
             (settings.taskNotifies(.stale), RunWords.alertQuiet("Billing jobs"), "No agent activity for \(TaskAlerts.span(settings.runQuietAfter))."),
@@ -143,9 +147,8 @@ extension Stage {
         guard let image = lockScreen(size: screen) else { return }
         let k = min((rect.width - 60) / screen.width, (rect.height - 34 - 76) / screen.height)
         let phone = CGRect(x: rect.midX - screen.width * k / 2, y: rect.minY + 34, width: screen.width * k, height: screen.height * k)
-        let bezel = rounded(phone.insetBy(dx: -7 * k, dy: -7 * k), 50 * k)
-        ctx.fill(bezel, rgb(0x0B0B0D), shadow: black(t.isDark ? 0.55 : 0.25), blur: 30, dy: 12)
-        ctx.innerStroke(bezel, white(0.14), width: 1)
+        ctx.box(phone.insetBy(dx: -7 * k, dy: -7 * k), 50 * k, rgb(0x0B0B0D), stroke: white(0.14), 1, shadow: black(t.isDark ? 0.55 : 0.25),
+                blur: 30, dy: 12)
         ctx.clipped(to: rounded(phone, 44 * k)) { ctx.drawUpright(image, in: phone) }
         ctx.fill(rounded(CGRect(x: phone.midX - 46 * k, y: phone.minY + 11 * k, width: 92 * k, height: 27 * k), 13.5 * k), rgb(0x000000))
         caption("ON YOUR IPHONE", rect.maxY - 44, line: "Complications, widgets and a Live Activity.", at: rect.maxY - 25)
@@ -166,9 +169,8 @@ extension Stage {
 
     /// `headroom` in a Terminal window: what the command line tool prints.
     private func terminal() {
-        let win = CGRect(x: rect.minX + 16, y: rect.minY + 64, width: rect.width - 32, height: 236), shape = rounded(win, 12)
-        ctx.fill(shape, rgb(0x16171C, 0.97), shadow: black(t.isDark ? 0.5 : 0.22), blur: 22, dy: 8)
-        ctx.innerStroke(shape, white(0.10), width: 0.5)
+        let win = CGRect(x: rect.minX + 16, y: rect.minY + 64, width: rect.width - 32, height: 236)
+        ctx.box(win, 12, rgb(0x16171C, 0.97), stroke: white(0.10), shadow: black(t.isDark ? 0.5 : 0.22), blur: 22, dy: 8)
         ctx.trafficLights(at: CGPoint(x: win.minX + 12, y: win.minY + 11), side: 10, pitch: 16)
         text("zsh", F.sf(11, 600), white(0.45), x: win.midX, mid: win.minY + 16, .center)
         ctx.fill(CGRect(x: win.minX, y: win.minY + 31, width: win.width, height: 0.5), white(0.08))

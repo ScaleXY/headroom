@@ -49,7 +49,8 @@ struct ShareModel: Equatable {
 @MainActor
 enum ShareBuilder {
     /// Builds a share from an Activity card (selected span) and the provider's pace numbers.
-    static func make(activity: ActivityCardModel, pace: PaceCardModel?, mode: ActivityMode, includeCost: Bool, burnInSpan: Double?, durationText: String) -> ShareModel {
+    static func make(activity: ActivityCardModel, pace: PaceCardModel?, mode: ActivityMode, includeCost: Bool, burnInSpan: Double?,
+                     durationText: String) -> ShareModel {
         let selected = activity.bars[activity.selection], totals = activity.totals
         func tokens(_ t: TokenCounts) -> Int64 { mode == .all ? t.total : t.fresh }
         // Merge into at most 24 bars.
