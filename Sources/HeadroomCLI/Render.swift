@@ -1,163 +1,166 @@
 import Foundation
 import HeadroomKit
 
+/// How text is colored: ANSI escapes for a terminal and Claude Code's status line, tmux's own style codes, or not at all.
+enum Style {
+    case plain, ansi, tmux
+
+    init(colors: Bool) { self = colors ? .ansi : .plain }
+
+    func paint(_ s: String, _ hex: UInt32?) -> String {
+        guard let hex else { return s }
+        return switch self {
+        case .plain: s
+        case .ansi: "\u{1B}[38;2;\((hex >> 16) & 0xFF);\((hex >> 8) & 0xFF);\(hex & 0xFF)m\(s)\u{1B}[0m"
+        case .tmux: "#[fg=#\(String(hex, radix: 16, uppercase: true))]\(s)#[default]"
+        }
+    }
+
+    func bold(_ s: String) -> String { self == .ansi ? "\u{1B}[1m\(s)\u{1B}[0m" : s }
+    func dim(_ s: String) -> String { self == .ansi ? "\u{1B}[2m\(s)\u{1B}[0m" : s }
+
+    static let credit: UInt32 = 0x8CC2FF, muted: UInt32 = 0x8A90A2, blue: UInt32 = 0x6AA8FF, green: UInt32 = 0x5BD68A
+    static let amber: UInt32 = 0xFFC248, rose: UInt32 = 0xFF6982
+}
+
+extension PacingState {
+    var hex: UInt32? { [.plenty: Style.blue, .tight: Style.amber, .veryTight: Style.rose][self] }
+}
+
+extension SessionLevel {
+    var hex: UInt32? { self == .normal ? nil : self == .amber ? Style.amber : Style.rose }
+}
+
+extension WeeklySnapshot {
+    /// "🟦🟦🟦⬛⬛"
+    var emojiCells: String { (0..<5).map { $0 < cells ? pacingState.emojiCell : PacingState.emptyEmojiCell }.joined() }
+}
+
 /// `headroom` summary: one line per provider, then ↳ lines for the verdict, the 5-hour session
 /// warning (≥ 75%), blocks, faults and reset credits.
-enum Summary {
-    static func render(_ s: Snapshot, style: Style, now: Date, calendar: Calendar = .current, locale: Locale = .current) -> String {
-        var lines: [String] = []
-        let alive = SnapshotFile.writerIsAlive(s)
-        let shown = s.providers.sorted { $0.id < $1.id }
-        let nameWidth = (shown.map { $0.id.displayName.count }.max() ?? 6) + 2
-        for p in shown {
-            let name = p.id.displayName.padding(toLength: nameWidth, withPad: " ", startingAt: 0)
-            guard let w = p.weekly else {
-                var line = style.bold(name) + style.dim("no reading yet")
-                if let f = p.fault { line += "\n  ↳ " + style.paint("⚠ " + f.message, 0xFF6982) }
-                lines.append(line)
-                continue
-            }
-            let state = w.pacingState
-            let cells = (0..<5).map { $0 < w.cells ? state.emojiCell : PacingState.emptyEmojiCell }.joined()
-            let pct = "\(Int((w.left * 100).rounded()))%".leftPad(4)
-            var head = "\(style.bold(name))\(cells)  \(pct) · renews in \(TimeFormat.compact(w.resetsAt.timeIntervalSince(now)))"
-            if w.hourglass { head += " ⏳" }
-            if let label = w.label { head += style.dim(" (\(label))") }
-            lines.append(head)
+struct Summary {
+    var style: Style
+    var now: Date
+    var calendar = Calendar.current
+    var locale = Locale.current
 
-            if let b = p.blocked {
-                lines.append("  ↳ " + style.paint("⏸ " + blockedText(b, now: now, calendar: calendar, locale: locale), 0xFF6982))
-            } else {
-                lines.append("  ↳ " + style.paint(state.word, Style.hex(for: state)) + " · " + verdictDetail(w, now: now, calendar: calendar, locale: locale))
-            }
-            if let sess = p.session, sess.sessionLevel < .blocked, let line = sessionLine(sess, style: style, now: now, calendar: calendar, locale: locale) {
-                lines.append("  ↳ " + line)
-            }
-            if p.blocked == nil, let lead = p.lead, let label = lead.label {
-                // The model in use runs out before the week does.
-                lines.append("  ↳ " + style.paint("\(label) \(Int((lead.left * 100).rounded()))% left", Style.hex(for: lead.pacingState))
-                    + " · " + lead.verdict.primary.trimmingCharacters(in: CharacterSet(charactersIn: ".")))
-            }
-            for cap in p.caps where cap.used >= 1 && !(p.blocked?.by == "model_cap" && p.blocked?.detail == cap.label) {
-                var text = "\(cap.label) limit reached"
-                if let r = cap.resetsAt { text += " · resets \(TimeFormat.shortDayTime(r, now: now, calendar: calendar, locale: locale))" }
-                lines.append("  ↳ " + style.paint(text, 0xFF6982))
-            }
-            if let c = p.credits, c.available > 0 {
-                if c.expiringSoon > 0, let exp = c.nextExpiry {
-                    // Older snapshots lack the per-expiry count; fall back to the 7-day total.
-                    let n = min(c.nextExpiryCount ?? c.expiringSoon, c.expiringSoon)
-                    let noun = n == 1 ? "reset credit lapses" : "reset credits lapse"
-                    lines.append("  ↳ " + style.paint("⏳ \(n) \(noun) in \(TimeFormat.compact(exp.timeIntervalSince(now)))", Style.credit))
-                } else {
-                    lines.append("  ↳ " + style.dim("\(c.available) reset credit\(c.available == 1 ? "" : "s") available"))
-                }
-            }
-            if let f = p.fault {
-                let age = p.readingAt.map { " · reading \(TimeFormat.compact(now.timeIntervalSince($0))) old" } ?? ""
-                lines.append("  ↳ " + style.paint("⚠ " + f.message + age, 0xFF6982))
-            }
+    private func day(_ date: Date) -> String { TimeFormat.shortDayTime(date, now: now, calendar: calendar, locale: locale) }
+    private func clock(_ date: Date) -> String { TimeFormat.shortClock(date, calendar: calendar, locale: locale) }
+
+    func render(_ s: Snapshot) -> String {
+        let shown = s.providers.sorted { $0.id < $1.id }
+        let width = (shown.map(\.id.displayName.count).max() ?? 6) + 2
+        var lines = shown.flatMap { p in
+            let name = style.bold(p.id.displayName.pad(width))
+            return [name + (p.weekly.map(headline) ?? style.dim("no reading yet"))] + notes(p).map { "  ↳ " + $0 }
         }
-        if !alive {
-            lines.append(style.dim("(Headroom isn't running · snapshot \(TimeFormat.compact(now.timeIntervalSince(s.generatedAt))) old)"))
-        }
+        if !SnapshotFile.writerIsAlive(s) { lines.append(style.dim("(Headroom isn't running · snapshot \(s.generatedAt.age(now)) old)")) }
         return lines.joined(separator: "\n")
+    }
+
+    private func headline(_ w: WeeklySnapshot) -> String {
+        "\(w.emojiCells)  \(w.left.percent.leftPad(4)) · renews in \(now.age(w.resetsAt))" + (w.hourglass ? " ⏳" : "")
+            + (w.label.map { style.dim(" (\($0))") } ?? "")
+    }
+
+    private func notes(_ p: ProviderSnapshot) -> [String] {
+        guard let w = p.weekly else { return p.fault.map { [style.paint("⚠ " + $0.message, Style.rose)] } ?? [] }
+        var notes = [p.blocked.map { style.paint("⏸ " + blocked($0), Style.rose) } ?? "\(style.paint(w.pacingState.word, w.pacingState.hex)) · \(verdict(w))"]
+        if let session = p.session, session.sessionLevel < .blocked, let line = sessionLine(session) { notes.append(line) }
+        if p.blocked == nil, let lead = p.lead, let label = lead.label {
+            // The model in use runs out before the week does.
+            notes.append(style.paint("\(label) \(lead.left.percent) left", lead.pacingState.hex) + " · " + lead.verdict.primary.withoutPeriods)
+        }
+        for cap in p.caps where cap.used >= 1 && !(p.blocked?.by == "model_cap" && p.blocked?.detail == cap.label) {
+            notes.append(style.paint("\(cap.label) limit reached" + (cap.resetsAt.map { " · resets \(day($0))" } ?? ""), Style.rose))
+        }
+        if let c = p.credits, c.available > 0 {
+            if c.expiringSoon > 0, let expiry = c.nextExpiry {
+                // Older snapshots lack the per-expiry count; fall back to the 7-day total.
+                let n = min(c.nextExpiryCount ?? c.expiringSoon, c.expiringSoon)
+                notes.append(style.paint("⏳ \(n) \(n == 1 ? "reset credit lapses" : "reset credits lapse") in \(now.age(expiry))", Style.credit))
+            } else {
+                notes.append(style.dim("\(c.available) reset credit\(c.available == 1 ? "" : "s") available"))
+            }
+        }
+        if let f = p.fault { notes.append(style.paint("⚠ " + f.message + (p.readingAt.map { " · reading \($0.age(now)) old" } ?? ""), Style.rose)) }
+        return notes
     }
 
     /// The 5-hour session: a warning from the user's threshold, a heads-up when the recent pace
     /// runs it out before the reset, and a quiet line otherwise. Nothing while no session runs.
-    static func sessionLine(_ sess: SessionSnapshot, style: Style, now: Date, calendar: Calendar, locale: Locale) -> String? {
-        if sess.outlook == "idle" { return nil }
-        let left = "\(Int((sess.left * 100).rounded()))% left"
-        let resets = sess.resetsAt.map { " · resets \(TimeFormat.shortClock($0, calendar: calendar, locale: locale))" } ?? ""
-        var runsOut = ""
-        if let out = sess.runsOutAt {
-            runsOut = " · runs out ~\(TimeFormat.shortClock(out, calendar: calendar, locale: locale))"
-            if let r = sess.resetsAt { runsOut += ", \(TimeFormat.compact(r.timeIntervalSince(out))) early" }
-        }
-        if sess.sessionLevel >= .amber {
-            return style.paint("⚠ 5-hour session \(left)\(resets)\(runsOut)", Style.hex(for: sess.sessionLevel))
-        }
-        if !runsOut.isEmpty {
-            return style.paint("5-hour session \(left)\(runsOut)", 0xFFC248)
-        }
-        guard sess.outlook != nil else { return nil } // older apps: only the warning, as before
-        var text = "5-hour session \(left)\(resets)"
-        if let l = sess.leftAtReset, l >= 0.01 { text += " · ~\(Int((l * 100).rounded()))% spare at this rate" }
-        return style.dim(text)
+    func sessionLine(_ s: SessionSnapshot) -> String? {
+        if s.outlook == "idle" { return nil }
+        let left = "5-hour session \(s.left.percent) left"
+        let resets = s.resetsAt.map { " · resets \(clock($0))" } ?? ""
+        let runsOut = s.runsOutAt.map { out in " · runs out ~\(clock(out))" + (s.resetsAt.map { ", \(out.age($0)) early" } ?? "") }
+        if s.sessionLevel >= .amber { return style.paint("⚠ \(left)\(resets)\(runsOut ?? "")", s.sessionLevel.hex) }
+        if let runsOut { return style.paint(left + runsOut, Style.amber) }
+        guard s.outlook != nil else { return nil } // older apps: only the warning, as before
+        return style.dim(left + resets + (s.leftAtReset.map { $0 >= 0.01 ? " · ~\($0.percent) spare at this rate" : "" } ?? ""))
     }
 
-    static func verdictDetail(_ w: WeeklySnapshot, now: Date, calendar: Calendar, locale: Locale) -> String {
-        if w.left <= 0 {
-            return "limit reached · back \(TimeFormat.shortDayTime(w.resetsAt, now: now, calendar: calendar, locale: locale))"
-        }
-        if let runOut = w.runsOutAt, runOut < w.resetsAt {
-            let early = TimeFormat.compact(w.resetsAt.timeIntervalSince(runOut))
-            return "runs out \(TimeFormat.shortDayTime(runOut, now: now, calendar: calendar, locale: locale)), \(early) early"
-        }
+    private func verdict(_ w: WeeklySnapshot) -> String {
+        if w.left <= 0 { return "limit reached · back \(day(w.resetsAt))" }
+        if let out = w.runsOutAt, out < w.resetsAt { return "runs out \(day(out)), \(out.age(w.resetsAt)) early" }
         switch w.pacingState {
-        case .plenty:
-            if let u = w.unusedAtReset, u >= 0.005 { return "\(Int((u * 100).rounded()))% renews unused at this rate" }
-            return "spend it before it renews"
-        case .onPace:
-            return "lasts to renewal at this rate"
-        case .tight, .veryTight:
-            return w.verdict.primary.prefix(1).lowercased() + w.verdict.primary.dropFirst().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        case .plenty: return w.unusedAtReset.flatMap { $0 >= 0.005 ? "\($0.percent) renews unused at this rate" : nil } ?? "spend it before it renews"
+        case .onPace: return "lasts to renewal at this rate"
+        case .tight, .veryTight: return w.verdict.primary.prefix(1).lowercased() + String(w.verdict.primary.dropFirst()).withoutPeriods
         }
     }
 
-    static func blockedText(_ b: BlockedSnapshot, now: Date, calendar: Calendar, locale: Locale) -> String {
-        let what: String = switch b.by {
+    private func blocked(_ b: BlockedSnapshot) -> String {
+        let what = switch b.by {
         case "session": "5-hour limit reached"
         case "weekly": "weekly limit reached"
         case "model_cap": "\(b.detail ?? "model") limit reached"
         default: b.detail ?? "service outage"
         }
-        guard let until = b.until else { return what }
-        return "\(what) · back \(TimeFormat.shortDayTime(until, now: now, calendar: calendar, locale: locale)) (\(TimeFormat.compact(until.timeIntervalSince(now))))"
-    }
-}
-
-/// `headroom statusline`: one short line for prompts, tmux, SketchyBar or Claude Code.
-enum StatusLine {
-    enum Format: String { case claude, tmux, sketchybar, plain }
-
-    /// ANSI for Claude Code, style codes for tmux, nothing for the rest.
-    static func paint(_ text: String, _ hex: UInt32?, format: Format, colors: Bool) -> String {
-        guard colors, format == .claude || format == .tmux, let hex else { return text }
-        switch format {
-        case .tmux: return "#[fg=#\(String(hex, radix: 16, uppercase: true))]\(text)#[default]"
-        default: return Style(colors: true).paint(text, hex)
-        }
-    }
-
-    static func render(_ s: Snapshot, format: Format, only: Provider?, colors: Bool, now: Date) -> String {
-        func paint(_ text: String, _ hex: UInt32?) -> String { Self.paint(text, hex, format: format, colors: colors) }
-        var parts: [String] = []
-        for p in s.providers.sorted(by: { $0.id < $1.id }) where only == nil || only == p.id {
-            guard let w = p.weekly else {
-                if p.fault != nil { parts.append("\(p.id.displayName) ⚠") }
-                continue
-            }
-            let state = w.pacingState
-            let cells = (0..<5).map { $0 < w.cells ? state.emojiCell : PacingState.emptyEmojiCell }.joined()
-            var part = "\(p.id.displayName) \(cells) \(Int((w.left * 100).rounded()))%"
-            if let b = p.blocked {
-                let left = b.until.map { TimeFormat.compact($0.timeIntervalSince(now)) } ?? ""
-                part += " " + paint("⏸\(left)", 0xFF6982)
-            } else if let sess = p.session, sess.sessionLevel >= .amber, let r = sess.resetsAt {
-                part += " " + paint("⏱\(TimeFormat.compact(r.timeIntervalSince(now)))", Style.hex(for: sess.sessionLevel))
-            } else if w.hourglass {
-                part += " ⏳"
-            }
-            if p.fault != nil { part += " ⚠" }
-            parts.append(part)
-        }
-        if !SnapshotFile.writerIsAlive(s) && now.timeIntervalSince(s.generatedAt) > 3600 { parts.append("(stale)") }
-        return parts.isEmpty ? "Headroom: no data" : parts.joined(separator: "  ")
+        return what + (b.until.map { " · back \(day($0)) (\(now.age($0)))" } ?? "")
     }
 }
 
 extension String {
-    func leftPad(_ n: Int) -> String { count >= n ? self : String(repeating: " ", count: n - count) + self }
+    /// A verdict's sentence, to stand inside a line.
+    fileprivate var withoutPeriods: String { trimmingCharacters(in: CharacterSet(charactersIn: ".")) }
+}
+
+/// `headroom statusline`: one short line for prompts, tmux, SketchyBar or Claude Code.
+enum StatusLine {
+    static let formats: [String: Style] = ["claude": .ansi, "tmux": .tmux, "sketchybar": .plain, "plain": .plain]
+
+    static func run(_ args: [String], ctx: TaskContext) -> Int32 {
+        guard let s = ctx.snapshot else {
+            ctx.output("Headroom: no data")
+            return .noData
+        }
+        let format = args.value(of: "--format").flatMap { formats[$0] } ?? .ansi
+        // Status lines are read through pipes (Claude Code, tmux), so only NO_COLOR turns colors off.
+        let style = ctx.environment["NO_COLOR"]?.nonEmpty == nil ? format : .plain
+        var line = render(s, only: args.value(of: "--provider").flatMap(Provider.init(rawValue:)), style: style, now: ctx.now())
+        // Claude Code pipes its session JSON in; its `session_id` names the run when nothing else does.
+        let session = format == .ansi ? ctx.input.readObject()?["session_id"] as? String : nil
+        if let id = ctx.run(args.value(of: "--run"), session: session), let r = ctx.runs(only: id).runs.first, !r.nodes.isEmpty, r.isActive(now: ctx.now()) {
+            line += "  " + r.statusSegment(style)
+        }
+        ctx.output(line)
+        return .ok
+    }
+
+    static func render(_ s: Snapshot, only: Provider?, style: Style, now: Date) -> String {
+        var parts = s.providers.filter { only == nil || only == $0.id }.sorted { $0.id < $1.id }.compactMap { p -> String? in
+            let fault = p.fault == nil ? "" : " ⚠"
+            guard let w = p.weekly else { return p.fault.map { _ in p.id.displayName + fault } }
+            var mark = w.hourglass ? " ⏳" : ""
+            if let b = p.blocked {
+                mark = " " + style.paint("⏸" + (b.until.map(now.age) ?? ""), Style.rose)
+            } else if let session = p.session, session.sessionLevel >= .amber, let reset = session.resetsAt {
+                mark = " " + style.paint("⏱" + now.age(reset), session.sessionLevel.hex)
+            }
+            return "\(p.id.displayName) \(w.emojiCells) \(w.left.percent)\(mark)\(fault)"
+        }
+        if !SnapshotFile.writerIsAlive(s), now.timeIntervalSince(s.generatedAt) > 3600 { parts.append("(stale)") }
+        return parts.isEmpty ? "Headroom: no data" : parts.joined(separator: "  ")
+    }
 }

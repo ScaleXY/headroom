@@ -145,7 +145,7 @@ import Testing
         }
         // Field errors name the task; duplicates are refused; unknown keys are noted.
         func json(_ s: String) -> Any { try! JSONSerialization.jsonObject(with: Data(s.utf8)) }
-        #expect(throws: TaskOps.Failure.self) { try TaskOps.plan(json(#"{"tasks": [{"id": "api", "children": [{"id": "tests", "effort": "huge"}]}]}"#)) }
+        #expect(throws: Failure.self) { try TaskOps.plan(json(#"{"tasks": [{"id": "api", "children": [{"id": "tests", "effort": "huge"}]}]}"#)) }
         do { _ = try TaskOps.plan(json(#"{"tasks": [{"id": "api", "children": [{"id": "tests", "effort": "huge"}]}]}"#)) } catch {
             #expect(error.message == "plan: task api/tests: bad effort 'huge': use xs, s, m, l, xl or a positive number")
         }

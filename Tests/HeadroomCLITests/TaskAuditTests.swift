@@ -40,7 +40,7 @@ import HeadroomKit
     }
 
     @Test func aStepCountAtTheEdgeOfIntIsAnErrorNotATrap() {
-        #expect(throws: TaskOps.Failure.self) { try TaskOps.steps("9223372036854775807/3") }
+        #expect(throws: Failure.self) { try TaskOps.steps("9223372036854775807/3") }
         let h = Home()
         #expect(h.run(["task", "progress", "a", "--step", "9223372036854775807/3"]).0 == 64)
     }
