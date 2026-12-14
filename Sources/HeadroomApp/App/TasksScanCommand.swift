@@ -7,19 +7,15 @@ import HeadroomKit
 /// `HEADROOM_HOME` (or the usual folder), and prints counts only. No credentials, no network, no UI.
 enum TasksScanCommand {
     static func run(_ args: [String]) -> Int32 {
-        func value(_ flag: String) -> String? { args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
+        func root(_ flag: String) -> [URL]? { args.value(flag).map { [URL(fileURLWithPath: $0, isDirectory: true)] } }
         let standard = LogRoots.standard()
-        let roots = LogRoots(claude: value("--claude-root").map { [URL(fileURLWithPath: $0, isDirectory: true)] } ?? standard.claude,
-                             codex: value("--codex-root").map { [URL(fileURLWithPath: $0, isDirectory: true)] } ?? standard.codex)
-        guard let hours = Double(value("--since") ?? "24"), hours > 0 else {
+        let roots = LogRoots(claude: root("--claude-root") ?? standard.claude, codex: root("--codex-root") ?? standard.codex)
+        guard let hours = Double(args.value("--since") ?? "24"), hours > 0 else {
             print("usage: HeadroomApp tasks-scan [--claude-root DIR] [--codex-root DIR] [--since HOURS]")
             return 2
         }
         let home = SnapshotFile.directory
-        final class Box: @unchecked Sendable { var lines: [String] = [] }
-        let box = Box()
-        let done = DispatchSemaphore(value: 0)
-        Task.detached {
+        return runBlocking {
             let t0 = Date()
             let observer = TaskObserver(roots: roots, home: home)
             let report = await observer.scan(since: Date().addingTimeInterval(-hours * 3600))
@@ -31,19 +27,16 @@ enum TasksScanCommand {
             let result = await writer.refresh(hidden: await observer.boundChildren, providers: [])
             let s = await observer.summary()
             let kinds = TaskAttemptKind.allCases.map { "\($0.rawValue) \(s.attempts[$0] ?? 0)" }.joined(separator: ", ")
-            box.lines = [
-                "files read: \(report.filesRead) (\(report.bytes / 1_000_000) MB), events written: \(report.events)",
-                "runs: \(s.runs) observed, \(result.runs.count) \(appOwnsFeed ? "folded (tasks.json left to the running app)" : "in tasks.json")",
-                "attempts: \(kinds)",
-                "delegates bound to a child: \(s.delegatesBound) of \(s.delegates)",
-                "tagged attempts: \(s.tagged)",
-                String(format: "took %.2fs", Date().timeIntervalSince(t0)),
-            ]
-            done.signal()
+            print("""
+                files read: \(report.filesRead) (\(report.bytes / 1_000_000) MB), events written: \(report.events)
+                runs: \(s.runs) observed, \(result.runs.count) \(appOwnsFeed ? "folded (tasks.json left to the running app)" : "in tasks.json")
+                attempts: \(kinds)
+                delegates bound to a child: \(s.delegatesBound) of \(s.delegates)
+                tagged attempts: \(s.tagged)
+                took \(String(format: "%.2fs", Date().timeIntervalSince(t0)))
+                """)
+            return 0
         }
-        done.wait()
-        box.lines.forEach { print($0) }
-        return 0
     }
 
     /// Whether another live process (the app) wrote `tasks.json` and still runs.

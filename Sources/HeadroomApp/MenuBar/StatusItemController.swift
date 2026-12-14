@@ -127,7 +127,7 @@ final class StatusItemController: NSObject {
             MenuAction("Open Headroom") { if let b = self.item.button { self.popover.show(relativeTo: b) } },
             MenuAction("Refresh Now", key: "r") { self.model.refreshNow() },
             .separator(),
-            keepAwakeItem(), fans.hasFans ? fanControlItem() : nil,
+            keepAwakeItem(), FanControl.macHasFans ? fanControlItem() : nil,
             .separator(),
             MenuAction("Settings…", key: ",") { self.openSettings?() },
             MenuAction("Welcome Tour…") { self.openWelcome?() },

@@ -1,11 +1,5 @@
 import Foundation
 
-/// A fan's speed range, in rpm.
-public struct FanRange: Equatable, Sendable {
-    public var min: Double
-    public var max: Double
-}
-
 /// The fan curve: lowest speed at `minTemp`, full speed at `maxTemp`, a straight line between.
 /// Below `minTemp` the fans are macOS's again.
 public struct FanCurve: Equatable, Sendable {
@@ -22,7 +16,7 @@ public struct FanCurve: Equatable, Sendable {
     /// How far along the fan's range to run at this temperature, 0...1.
     public func level(at temperature: Double) -> Double {
         guard isValid else { return 1 }
-        return Swift.min(1, Swift.max(0, (temperature - minTemp) / (maxTemp - minTemp)))
+        return min(1, max(0, (temperature - minTemp) / (maxTemp - minTemp)))
     }
 }
 
@@ -34,9 +28,9 @@ public struct FanCurve: Equatable, Sendable {
 public struct FanGovernor: Sendable {
     public var curve: FanCurve
     /// Degrees below the min temperature before the fans go back to macOS.
-    public var releaseMargin: Double = 3
+    private static let releaseMargin: Double = 3
     /// The most the level may drop per tick.
-    public var maxFallPerTick: Double = 0.04
+    private static let maxFallPerTick: Double = 0.04
     /// The level last asked for; nil while macOS has the fans.
     public private(set) var level: Double?
 
@@ -47,12 +41,12 @@ public struct FanGovernor: Sendable {
         // No reading: don't guess, run flat out until one comes back.
         guard let temperature else { level = 1; return level }
         if level == nil, temperature < curve.minTemp { return nil }
-        if let level, level <= 0, temperature < curve.minTemp - releaseMargin {
+        if let level, level <= 0, temperature < curve.minTemp - Self.releaseMargin {
             self.level = nil
             return nil
         }
         let want = curve.level(at: temperature)
-        level = Swift.max(want, (level ?? want) - maxFallPerTick)
+        level = max(want, (level ?? want) - Self.maxFallPerTick)
         return level
     }
 }
@@ -69,39 +63,23 @@ public enum FanSensor: String, CaseIterable, Sendable {
 
     public static let `default` = FanSensor.chipAverage
 
-    public var title: String {
+    public var title: String { about.title }
+    public var help: String { about.help }
+
+    private var about: (title: String, help: String, prefixes: [String]) {
         switch self {
-        case .chipAverage: "CPU & GPU average"
-        case .cpuAverage: "CPU average"
-        case .gpuAverage: "GPU average"
-        case .hottest: "Hottest core"
+        case .chipAverage:
+            ("CPU & GPU average", "The average of every CPU and GPU core. Follows the whole chip and changes smoothly.", ["Tp", "Te", "Tg"])
+        case .cpuAverage: ("CPU average", "The average of the CPU cores. Suits builds, tests and agents running tools.", ["Tp", "Te"])
+        case .gpuAverage: ("GPU average", "The average of the GPU cores. Suits local models.", ["Tg"])
+        case .hottest: ("Hottest core", "The single hottest core. Reacts fastest, but jumps around with bursts of load.", ["Tp", "Te", "Tg"])
         }
     }
 
-    public var help: String {
-        switch self {
-        case .chipAverage: "The average of every CPU and GPU core. Follows the whole chip and changes smoothly."
-        case .cpuAverage: "The average of the CPU cores. Suits builds, tests and agents running tools."
-        case .gpuAverage: "The average of the GPU cores. Suits local models."
-        case .hottest: "The single hottest core. Reacts fastest, but jumps around with bursts of load."
-        }
-    }
-
-    static let cpuPrefixes = ["Tp", "Te"]
-    static let gpuPrefixes = ["Tg"]
-    static let allPrefixes = cpuPrefixes + gpuPrefixes
-
-    func includes(_ key: SMC.Key) -> Bool {
-        let prefixes = switch self {
-        case .cpuAverage: Self.cpuPrefixes
-        case .gpuAverage: Self.gpuPrefixes
-        case .chipAverage, .hottest: Self.allPrefixes
-        }
-        return prefixes.contains { key.description.hasPrefix($0) }
-    }
+    func includes(_ key: SMC.Key) -> Bool { about.prefixes.contains(where: key.description.hasPrefix) }
 
     /// Combines raw readings into this sensor's temperature, in °C.
-    public func temperature(_ readings: [SMC.Key: Double]) -> Double? {
+    func temperature(_ readings: [SMC.Key: Double]) -> Double? {
         // Unused sensors read 0; a few report garbage.
         let values = readings.filter { includes($0.key) && $0.value > 5 && $0.value < 130 }.map(\.value)
         guard !values.isEmpty else { return nil }
@@ -111,19 +89,13 @@ public enum FanSensor: String, CaseIterable, Sendable {
 
 /// The fans and chip temperatures on this Mac.
 public final class Thermals {
-    let smc: SMC
+    private let smc: SMC
     /// Every CPU and GPU die sensor, found once.
     private var sensors: [SMC.Key]?
 
-    public init(smc: SMC) { self.smc = smc }
-    public convenience init() throws(SMC.Failure) { self.init(smc: try SMC()) }
+    public init() throws(SMC.Failure) { smc = try SMC() }
 
-    public var fanCount: Int { (try? smc.number("FNum")).flatMap { $0 }.map { Int($0) } ?? 0 }
-
-    public func range(fan: Int) -> FanRange? {
-        guard let min = number("F\(fan)Mn"), let max = number("F\(fan)Mx"), max > min else { return nil }
-        return FanRange(min: min, max: max)
-    }
+    public var fanCount: Int { number("FNum").map { Int($0) } ?? 0 }
 
     /// Current speed in rpm.
     public func speed(fan: Int) -> Double? { number("F\(fan)Ac") }
@@ -131,17 +103,14 @@ public final class Thermals {
     public func temperature(_ sensor: FanSensor) -> Double? {
         // Kept only once the keys could be listed: a failed first try isn't "no sensors" for good.
         if sensors == nil, let keys = try? smc.allKeys() {
-            sensors = keys.filter { key in
-                FanSensor.allPrefixes.contains { key.description.hasPrefix($0) }
-                    && (try? smc.info(key))?.type.description == "flt "
-            }
+            sensors = keys.filter { FanSensor.hottest.includes($0) && (try? smc.info($0))?.type == "flt " }
         }
         var readings: [SMC.Key: Double] = [:]
         for key in sensors ?? [] where sensor.includes(key) { readings[key] = number(key) }
         return sensor.temperature(readings)
     }
 
-    private func number(_ key: SMC.Key) -> Double? { (try? smc.number(key)) ?? nil }
+    private func number(_ key: SMC.Key) -> Double? { try? smc.number(key) }
 }
 
 // MARK: Control (root only)
@@ -149,7 +118,7 @@ public final class Thermals {
 extension Thermals {
     /// Runs a fan at `level` (0...1) of its range, taking it from macOS if needed.
     public func run(fan: Int, level: Double) throws(SMC.Failure) {
-        guard let range = range(fan: fan) else { throw .badSize }
+        guard let lowest = number("F\(fan)Mn"), let highest = number("F\(fan)Mx"), highest > lowest else { throw .badSize }
         if number("F\(fan)Md") != 1 {
             // Apple Silicon before M4 hides manual mode behind the fan test flag, and thermalmonitord
             // takes a few seconds to let go once it's set: until then the mode write fails with 0x82.
@@ -159,7 +128,7 @@ extension Thermals {
                 try smc.setNumber("F\(fan)Md", 1)
             }
         }
-        try smc.setNumber("F\(fan)Tg", range.min + (range.max - range.min) * Swift.min(1, Swift.max(0, level)))
+        try smc.setNumber("F\(fan)Tg", lowest + (highest - lowest) * min(1, max(0, level)))
     }
 
     /// How long to keep asking for manual mode after setting `Ftst`.

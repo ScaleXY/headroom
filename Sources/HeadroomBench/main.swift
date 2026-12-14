@@ -35,11 +35,11 @@ case "reads":
     let n = Int(option("--count") ?? "3") ?? 3
     print(String(format: "start %.1f MB", footprintMB()))
     let resolver = CLIResolver()
-    let claude = ClaudeUsageClient(refresher: nil)
+    let claude = ClaudeUsageClient(refreshedBy: nil)
     let codex = CodexAppServerClient { await resolver.path(for: .codex) }
-    let status = StatusClient()
+    let status = StatusClient.live
     for i in 0..<n {
-        _ = try? await ClaudeCredentialReader().read()
+        _ = try? await ClaudeCredentialReader.live.read()
         print(String(format: "[%d] keychain %.1f MB", i, footprintMB()))
         let c = await claude.read()
         print(String(format: "[%d] claude %@ %.1f MB", i, c.fault == nil ? "ok" : "fault", footprintMB()))

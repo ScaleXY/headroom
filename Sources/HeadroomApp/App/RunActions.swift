@@ -10,23 +10,18 @@ enum RunActions {
     /// app). Without one, opens the run's folder in the default terminal, else in Finder.
     static func openSession(_ run: TaskRun) {
         let ws = NSWorkspace.shared
-        let running = ws.runningApplications.compactMap(\.bundleIdentifier)
-        let plan = RunHost.plan(host: run.host, cwd: run.cwd, running: running,
-                                installed: { ws.urlForApplication(withBundleIdentifier: $0) != nil },
-                                folderExists: isFolder)
-        switch plan {
-        case .activate(let id):
-            NSRunningApplication.runningApplications(withBundleIdentifier: id).first?.activate()
+        func app(_ id: String) -> URL? { ws.urlForApplication(withBundleIdentifier: id) }
+        func folder(_ path: String) -> URL { URL(fileURLWithPath: path, isDirectory: true) }
+        switch RunHost.plan(host: run.host, cwd: run.cwd, running: ws.runningApplications.compactMap(\.bundleIdentifier),
+                            installed: { app($0) != nil }, folderExists: isFolder) {
+        case .activate(let id): NSRunningApplication.runningApplications(withBundleIdentifier: id).first?.activate()
         case .launch(let id):
-            guard let url = ws.urlForApplication(withBundleIdentifier: id) else { return }
-            ws.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+            if let app = app(id) { ws.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration()) }
         case .openFolder(let path, let id):
-            guard let app = ws.urlForApplication(withBundleIdentifier: id) else { ws.open(URL(fileURLWithPath: path, isDirectory: true)); return }
-            ws.open([URL(fileURLWithPath: path, isDirectory: true)], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
-        case .reveal(let path):
-            ws.open(URL(fileURLWithPath: path, isDirectory: true))
-        case .nothing:
-            NSSound.beep()
+            guard let app = app(id) else { fallthrough }
+            ws.open([folder(path)], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
+        case .reveal(let path): ws.open(folder(path))
+        case .nothing: NSSound.beep()
         }
     }
 
@@ -42,9 +37,9 @@ enum RunActions {
         guard UUID(uuidString: run.id) != nil else { return nil }
         let command: String
         switch TaskLimits.provider(named: run.harness) {
-        case .claude?: command = "claude --resume \(run.id)"
-        case .codex?: command = "codex resume \(run.id)"
-        case .gemini?, nil: return nil
+        case .claude: command = "claude --resume \(run.id)"
+        case .codex: command = "codex resume \(run.id)"
+        case .gemini, nil: return nil
         }
         guard let cwd = run.cwd, !cwd.isEmpty else { return command }
         return "cd \(shellQuote(cwd)) && \(command)"
@@ -57,28 +52,23 @@ enum RunActions {
 
     static func copyResumeCommand(_ run: TaskRun) {
         guard let command = resumeCommand(run) else { NSSound.beep(); return }
-        let pb = NSPasteboard.general
-        pb.clearContents()
-        pb.setString(command, forType: .string)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(command, forType: .string)
     }
 
     /// Writes `run.hide` to the run's journal as the user.
-    static func hide(_ runID: String, hidden: Bool = true) {
-        record(.hide(hidden), run: runID)
-    }
+    static func hide(_ runID: String) { record(.hide(true), run: runID) }
 
     /// Closes the run: `run.abandon` in its journal, as the user (the event keeps its old name on disk).
-    static func close(_ runID: String) {
-        record(.abandon(reason: nil), run: runID)
-    }
+    static func close(_ runID: String) { record(.abandon(reason: nil), run: runID) }
 
     /// Appends the event and tells the tracker to fold again. False when the id isn't a run id or
     /// the journal can't be written.
     @discardableResult
-    nonisolated static func record(_ op: TaskEvent.Op, run: String, home: URL = SnapshotFile.directory, at: Date = Date(), notify: Bool = true) -> Bool {
+    nonisolated static func record(_ op: TaskEvent.Op, run: String, home: URL = SnapshotFile.directory, notify: Bool = true) -> Bool {
         guard TaskRunID.sanitize(run) == run else { return false }
         do {
-            try TaskJournal.append([TaskEvent(at: at, run: run, source: .user, op: op)], stream: .journal, home: home)
+            try TaskJournal.append([TaskEvent(at: Date(), run: run, source: .user, op: op)], stream: .journal, home: home)
         } catch {
             return false
         }
@@ -129,6 +119,8 @@ enum RunHost {
         "codex": ["com.openai.codex"],
     ]
 
+    private static let editors = termPrograms["vscode"]! + termPrograms["zed"]!
+
     /// The apps `host` may mean, most likely first. `tmux` and `screen` say nothing about the
     /// terminal around them: any terminal will do.
     static func candidates(_ host: String?) -> [String] {
@@ -147,16 +139,11 @@ enum RunHost {
         if let id = options.first(where: running.contains) { return .activate(id) }
         if let id = options.first(where: installed) {
             // The session isn't there any more: start the app where the run worked, if it can take a folder.
-            if let folder, terminals.contains(id) || isEditor(id) { return .openFolder(folder, app: id) }
+            if let folder, terminals.contains(id) || editors.contains(id) { return .openFolder(folder, app: id) }
             return .launch(id)
         }
         guard let folder else { return .nothing }
         let term = terminals.first(where: running.contains) ?? (installed(terminal) ? terminal : nil)
         return term.map { .openFolder(folder, app: $0) } ?? .reveal(folder)
-    }
-
-    static func isEditor(_ id: String) -> Bool {
-        ["com.microsoft.VSCode", "com.todesktop.230313mzl4w4u92", "com.exafunction.windsurf", "com.microsoft.VSCodeInsiders", "com.vscodium",
-         "dev.zed.Zed", "dev.zed.Zed-Preview"].contains(id)
     }
 }

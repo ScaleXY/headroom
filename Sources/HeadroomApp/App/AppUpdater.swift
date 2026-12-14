@@ -28,12 +28,7 @@ final class AppUpdater: NSObject {
         }
 
         /// An update the popover should offer.
-        var offersUpdate: Bool {
-            switch self {
-            case .available, .downloading, .installing, .ready: true
-            default: false
-            }
-        }
+        var offersUpdate: Bool { version != nil }
     }
 
     /// The full version, beta suffix included (CFBundleShortVersionString drops it).
@@ -57,17 +52,12 @@ final class AppUpdater: NSObject {
     private var expectedBytes: UInt64 = 0
     private var receivedBytes: UInt64 = 0
 
-    init(settings: AppSettings) {
+    /// `preview` is for drawn previews: a fixed state, Sparkle never started.
+    init(settings: AppSettings, preview: State? = nil) {
         self.settings = settings
         super.init()
-    }
-
-    /// Drawn previews: a fixed state, Sparkle never started.
-    init(settings: AppSettings, preview: State) {
-        self.settings = settings
-        super.init()
+        guard let preview else { return }
         state = preview
-        previewing = true
         // A check a while ago, as a running copy shows it: the longest status the card has to fit.
         previewLastCheck = Date().addingTimeInterval(-5 * 3600)
     }
@@ -89,9 +79,8 @@ final class AppUpdater: NSObject {
         }
     }
 
-    private var previewing = false
     private var previewLastCheck: Date?
-    var isAvailable: Bool { updater != nil || previewing }
+    var isAvailable: Bool { updater != nil || previewLastCheck != nil }
     var lastCheck: Date? { updater?.lastUpdateCheckDate ?? previewLastCheck }
 
     var automaticChecks: Bool {
@@ -120,7 +109,7 @@ final class AppUpdater: NSObject {
         set {
             settings.betaUpdates = newValue
             // A pending offer may be from the other channel: drop it, and the next check looks again.
-            if !newValue, foundReply != nil { foundReply?(.dismiss); foundReply = nil; state = .idle }
+            if !newValue, let reply = foundReply { reply(.dismiss); foundReply = nil; state = .idle }
             onChange?()
         }
     }
@@ -138,13 +127,18 @@ final class AppUpdater: NSObject {
     func installAndRelaunch() {
         if let installNow {
             self.installNow = nil
-            if let v = state.version { state = .installing(v) }
+            advance(State.installing)
             installNow()
         } else if let reply = foundReply {
             foundReply = nil
-            if case .ready(let v) = state { state = .installing(v) } else if let v = state.version { state = .downloading(v, progress: nil) }
+            if case .ready = state { advance(State.installing) } else { advance { .downloading($0, progress: nil) } }
             reply(.install)
         }
+    }
+
+    /// Moves the update in hand, if any, to its next state.
+    private func advance(_ next: (String) -> State) {
+        if let version = state.version { state = next(version) }
     }
 
     /// Later: hide the banner until the next version (Settings keeps the button).
@@ -182,18 +176,9 @@ extension AppUpdater: SPUUserDriver {
             reply(.install)
             return
         }
-        switch s.stage {
-        case .installing:
-            // Already on its way; a restart finishes it.
-            installNow = { reply(.install) }
-            state = .ready(version)
-        case .downloaded:
-            foundReply = reply
-            state = .ready(version)
-        default:
-            foundReply = reply
-            state = .available(version)
-        }
+        // Already on its way: a restart finishes it.
+        if s.stage == .installing { installNow = { reply(.install) } } else { foundReply = reply }
+        state = s.stage == .notDownloaded ? .available(version) : .ready(version)
     }
 
     func showUpdateReleaseNotes(with downloadData: SPUDownloadData) {}
@@ -205,7 +190,8 @@ extension AppUpdater: SPUUserDriver {
     }
 
     func showUpdaterError(_ error: any Error, acknowledgement: @escaping () -> Void) {
-        state = .failed(Self.describe(error))
+        let e = error as NSError
+        state = .failed(e.domain == NSURLErrorDomain ? "Couldn't reach the update server." : e.localizedDescription)
         acknowledgement()
     }
 
@@ -213,7 +199,7 @@ extension AppUpdater: SPUUserDriver {
         cancelDownload = cancellation
         expectedBytes = 0
         receivedBytes = 0
-        if let v = state.version { state = .downloading(v, progress: nil) }
+        advance { .downloading($0, progress: nil) }
     }
 
     func showDownloadDidReceiveExpectedContentLength(_ expectedContentLength: UInt64) {
@@ -223,13 +209,13 @@ extension AppUpdater: SPUUserDriver {
 
     func showDownloadDidReceiveData(ofLength length: UInt64) {
         receivedBytes += length
-        guard let v = state.version, expectedBytes > 0 else { return }
-        state = .downloading(v, progress: min(1, Double(receivedBytes) / Double(expectedBytes)))
+        guard expectedBytes > 0 else { return }
+        advance { .downloading($0, progress: min(1, Double(receivedBytes) / Double(expectedBytes))) }
     }
 
     func showDownloadDidStartExtractingUpdate() {
         cancelDownload = nil
-        if let v = state.version { state = .installing(v) }
+        advance(State.installing)
     }
 
     func showExtractionReceivedProgress(_ progress: Double) {}
@@ -240,7 +226,7 @@ extension AppUpdater: SPUUserDriver {
     }
 
     func showInstallingUpdate(withApplicationTerminated applicationTerminated: Bool, retryTerminatingApplication: @escaping () -> Void) {
-        if let v = state.version { state = .installing(v) }
+        advance(State.installing)
     }
 
     func showUpdateInstalledAndRelaunched(_ relaunched: Bool, acknowledgement: @escaping () -> Void) {
@@ -261,12 +247,6 @@ extension AppUpdater: SPUUserDriver {
         default: state = .idle
         }
     }
-
-    private static func describe(_ error: any Error) -> String {
-        let e = error as NSError
-        if e.domain == NSURLErrorDomain { return "Couldn't reach the update server." }
-        return e.localizedDescription
-    }
 }
 
 // MARK: - Sparkle's delegate
@@ -281,13 +261,13 @@ extension AppUpdater: SPUUpdaterDelegate {
     /// A background download finished. Not held, it installs and Headroom reopens now; held (turned
     /// on after it downloaded), it waits for Update & Restart, or installs on quit.
     func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem, immediateInstallationBlock immediateInstallHandler: @escaping () -> Void) -> Bool {
-        if !settings.holdUpdates {
+        if settings.holdUpdates {
+            installNow = immediateInstallHandler
+            state = .ready(item.displayVersionString)
+        } else {
             state = .installing(item.displayVersionString)
             immediateInstallHandler()
-            return true
         }
-        installNow = immediateInstallHandler
-        state = .ready(item.displayVersionString)
         return true
     }
 }

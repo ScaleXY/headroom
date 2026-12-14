@@ -4,7 +4,7 @@ import HeadroomKit
 
 /// What runs are read against: each provider's limits as the snapshot states them, and what each
 /// is spending on this Mac right now. Built by the model when its readings change, not per fold.
-struct TaskLimitInputs: Sendable, Equatable {
+struct TaskLimitInputs {
     var providers: [ProviderSnapshot] = []
     var spend: [Provider: ProviderSpend] = [:]
 }
@@ -15,8 +15,6 @@ struct TaskLimitInputs: Sendable, Equatable {
 /// by polling. Idle (no timer, no work) when nothing is live.
 @MainActor
 final class TaskTracker {
-    static let tick: TimeInterval = 60
-
     private(set) var runs: [TaskRun] = []
     /// Called on the main actor when `runs` changed.
     var onChange: (() -> Void)?
@@ -51,12 +49,11 @@ final class TaskTracker {
         journalObserver = RefreshObserver(name: TaskJournal.notification) { [weak self] in
             Task { @MainActor in self?.refresh() }
         }
-        let observer = observer
-        Task {
-            let t0 = Date()
+        let t0 = Date()
+        observe { observer in
             let report = await observer.scan(since: Date().addingTimeInterval(-TaskObserver.firstLook))
             diag.notice("tasks scan files=\(report.filesRead) bytes=\(report.bytes) events=\(report.events) \(Date().timeIntervalSince(t0), format: .fixed(precision: 2))s")
-            refresh()
+            return true
         }
     }
 
@@ -65,7 +62,6 @@ final class TaskTracker {
 
     func stop() {
         stopped = true
-        let observer = observer
         Task { await observer.flush() }
         journalObserver = nil
         timer?.invalidate()
@@ -77,20 +73,20 @@ final class TaskTracker {
 
     /// Paths the log watcher reported.
     func transcriptsChanged(_ paths: [String]) {
-        let observer = observer
-        Task {
-            let report = await observer.ingest(paths: paths)
-            if report.events > 0 { refresh() }
-        }
+        observe { await $0.ingest(paths: paths).events > 0 }
     }
 
     /// FSEvents dropped events: look at everything changed in the last day.
     func rescan() {
-        let observer = observer
-        Task {
-            _ = await observer.scan(since: Date().addingTimeInterval(-TaskObserver.firstLook))
-            refresh()
+        observe {
+            _ = await $0.scan(since: Date().addingTimeInterval(-TaskObserver.firstLook))
+            return true
         }
+    }
+
+    /// Has the observer look, then folds again when `look` says there's something to fold.
+    private func observe(_ look: @escaping @Sendable (TaskObserver) async -> Bool) {
+        Task { if await look(observer) { refresh() } }
     }
 
     /// Limits changed: only matters while something is live.
@@ -105,13 +101,10 @@ final class TaskTracker {
         busy = true
         let inputs = limits()
         let staleAfter = settings.runQuietAfter
-        let observer = observer, writer = writer
         Task {
-            let hidden = await observer.boundChildren
-            let result = await writer.refresh(hidden: hidden, providers: inputs.providers, spend: inputs.spend, staleAfter: staleAfter,
-                                              calendar: Display.calendar, locale: Display.locale)
-            let polling = await observer.needsPolling
-            finish(result.runs, polling: polling)
+            let result = await writer.refresh(hidden: await observer.boundChildren, providers: inputs.providers, spend: inputs.spend,
+                                              staleAfter: staleAfter, calendar: Display.calendar, locale: Display.locale)
+            finish(result.runs, polling: await observer.needsPolling)
         }
     }
 
@@ -123,49 +116,27 @@ final class TaskTracker {
             runs = new
             onChange?()
         }
-        let settings = settings
-        for a in alerts.evaluate(new, now: Date(), quietAfter: settings.runQuietAfter, enabled: { settings.taskNotifies($0) }) { notifier.post(a) }
+        for a in alerts.evaluate(new, now: Date(), quietAfter: settings.runQuietAfter, enabled: settings.taskNotifies) { notifier.post(a) }
         // Past an hour of quiet a run is stale and nothing about it moves with the clock.
         let live = new.contains { !$0.state.isTerminal && Date().timeIntervalSince($0.updatedAt) < 3600 }
-        arm(live || polling)
+        if !live, !polling {
+            timer?.invalidate()
+            timer = nil
+        } else if timer == nil {
+            timer = .onMain(every: 60, tolerance: 15) { [weak self] in
+                self?.observe { _ = await $0.poll(); return true }
+            }
+        }
         armSettle(new)
         if again { again = false; refresh() }
     }
 
     /// The next moment a run settles with nothing else happening: one fold just after it.
     private func armSettle(_ runs: [TaskRun]) {
-        let now = Date()
-        let next = runs.filter { !$0.isSettled && !$0.hidden }.compactMap { r -> Date? in
-            if r.yourTurn { return r.updatedAt.addingTimeInterval(TaskFold.leftAfterTurn) }
-            return r.state == .running ? r.updatedAt.addingTimeInterval(TaskFold.defaultAbandonAfter) : nil
-        }.filter { $0 > now }.min()
+        let next = runs.filter { !$0.isSettled && !$0.hidden && ($0.yourTurn || $0.state == .running) }
+            .map { $0.updatedAt.addingTimeInterval($0.yourTurn ? TaskFold.leftAfterTurn : TaskFold.defaultAbandonAfter).timeIntervalSinceNow }
+            .filter { $0 > 0 }.min()
         settleTimer?.invalidate()
-        settleTimer = nil
-        guard let next else { return }
-        let t = Timer(fire: next.addingTimeInterval(30), interval: 0, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refresh() }
-        }
-        t.tolerance = 60
-        RunLoop.main.add(t, forMode: .common)
-        settleTimer = t
-    }
-
-    private func arm(_ needed: Bool) {
-        guard needed else { timer?.invalidate(); timer = nil; return }
-        guard timer == nil else { return }
-        let t = Timer(timeInterval: Self.tick, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.ticked() }
-        }
-        t.tolerance = 15
-        RunLoop.main.add(t, forMode: .common)
-        timer = t
-    }
-
-    private func ticked() {
-        let observer = observer
-        Task {
-            _ = await observer.poll()
-            refresh()
-        }
+        settleTimer = next.map { .onMain(every: $0 + 30, repeats: false, tolerance: 60) { [weak self] in self?.refresh() } }
     }
 }

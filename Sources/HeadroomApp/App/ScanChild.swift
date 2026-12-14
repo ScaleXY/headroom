@@ -8,28 +8,12 @@ import HeadroomKit
 enum ScanChild {
     /// Child side. Returns the exit status.
     static func run(input: String, output: String) -> Int32 {
-        let state = PlistStore<IngestState>(url: URL(fileURLWithPath: input)).load()
-        let engine = PricingEngine.standard()
-        let pricer: EventPricer = { event in
-            let c = engine.price(event)
-            return EventPrice(cost: ClassCost(input: c.input, cacheWrite: c.cacheWrite, cacheRead: c.cacheRead, output: c.output), priced: c.priced)
-        }
-        let done = DispatchSemaphore(value: 0)
-        nonisolated(unsafe) var status: Int32 = 1
-        Task.detached(priority: .utility) {
-            let ingestor = LogIngestor(pricer: pricer, state: state)
+        runBlocking(priority: .utility) {
+            let ingestor = LogIngestor(pricer: AppModel.pricer(.standard()), state: PlistStore<IngestState>(url: URL(fileURLWithPath: input)).load())
             _ = await ingestor.scanAll()
-            let exported = await ingestor.exportState()
-            do {
-                try PlistStore<IngestState>(url: URL(fileURLWithPath: output)).save(exported)
-                status = 0
-            } catch {
-                status = 1
-            }
-            done.signal()
+            do { try PlistStore<IngestState>(url: URL(fileURLWithPath: output)).save(await ingestor.exportState()) } catch { return 1 }
+            return 0
         }
-        done.wait()
-        return status
     }
 
     /// Parent side: the child scans from `stateURL` and writes the result back to it atomically.
@@ -55,6 +39,18 @@ enum ScanChild {
         _ = rename(output.path, stateURL.path)
         return state
     }
+}
+
+/// Runs a command line switch's work to its exit status, off the main thread.
+func runBlocking(priority: TaskPriority? = nil, _ work: @escaping @Sendable () async -> Int32) -> Int32 {
+    let done = DispatchSemaphore(value: 0)
+    nonisolated(unsafe) var status: Int32 = 1
+    Task.detached(priority: priority) {
+        status = await work()
+        done.signal()
+    }
+    done.wait()
+    return status
 }
 
 /// Returns freed malloc pages (including malloc's cache of freed large blocks) to the system

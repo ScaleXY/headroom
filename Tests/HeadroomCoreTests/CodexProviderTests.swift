@@ -164,14 +164,17 @@ func happyChannel(account: String = "codex/openai-free-account-read.json", limit
 
     @Test func passiveLogLimits() throws {
         let json = #"{"limit_id":"codex","limit_name":null,"primary":{"used_percent":34.0,"window_minutes":300,"resets_at":1792504200},"secondary":{"used_percent":61.5,"window_minutes":10080,"resets_at":1792846800},"credits":{"has_credits":false,"unlimited":false,"balance":null},"individual_limit":null,"spend_control_reached":null,"plan_type":"plus","rate_limit_reached_type":null}"#
-        let p = try JSONDecoder().decode(CodexPassiveRateLimits.self, from: Data(json.utf8))
-        let r = p.reading(at: now)
+        var state = CodexFileState(provider: "openai")
+        let parsed = parseCodex([#"{"timestamp":"2026-10-18T04:00:00Z","type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":\#(json)}}"#],
+                                state: &state)
+        guard case .limits(let p) = try #require(parsed.first) else { Issue.record("expected limits"); return }
+        let r = try #require(p.reading(accountKey: nil))
         #expect(r.source == .passiveLog)
         #expect(r.session?.used == 0.34)
         #expect(r.weekly?.used == 0.615)
         #expect(r.weekly?.duration == 604_800)
         #expect(r.plan?.pill == "PLUS")
-        #expect(r.fetchedAt == now)
+        #expect(r.fetchedAt == date("2026-10-18T04:00:00Z"))
     }
 }
 
@@ -197,7 +200,6 @@ func happyChannel(account: String = "codex/openai-free-account-read.json", limit
         #expect(!launch.arguments.contains("--disable"))
         #expect(channel.sentMethods == ["initialize", "initialized", "account/read", "account/rateLimits/read"])
         #expect(channel.closed)
-        #expect(await client.lastLaunchMode == .spawn)
     }
 
     @Test func reusesRunningDaemonThroughProxy() async throws {

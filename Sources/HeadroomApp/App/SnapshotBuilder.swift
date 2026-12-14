@@ -6,14 +6,10 @@ import HeadroomKit
 @MainActor
 struct SnapshotBuilder {
     var now: Date
-    var calendar: Calendar = Display.calendar
-    var locale: Locale = Display.locale
 
     func build(model: AppModel) -> Snapshot {
-        var presenter = model.presenter(now: now)
-        presenter.calendar = calendar
-        presenter.locale = locale
-        let providers = model.paceInputs().map { input -> ProviderSnapshot in
+        let presenter = model.presenter(now: now)
+        let providers = model.paceInputs().map { input in
             var p = provider(input, presenter: presenter, outage: model.majorOutages[input.provider])
             if input.provider != .gemini {
                 let day = model.buckets.totals(input.provider, from: now.addingTimeInterval(-86400), to: now)
@@ -25,10 +21,11 @@ struct SnapshotBuilder {
         return Snapshot(generatedAt: now, appVersion: version, appPID: getpid(), providers: providers)
     }
 
-    func provider(_ input: PaceInput, presenter: Presenter, outage: String?) -> ProviderSnapshot {
+    private func provider(_ input: PaceInput, presenter: Presenter, outage: String?) -> ProviderSnapshot {
         var out = ProviderSnapshot(id: input.provider)
         out.fault = input.fault.map { FaultSnapshot(code: $0.code, message: $0.message(for: input.provider, lastGood: nil)) }
         guard let r = input.reading else { return out }
+        let stack = input.stack(now: now, policy: presenter.policy)
         out.plan = r.plan?.pill
         out.readingAt = r.fetchedAt
         out.source = r.source.rawValue
@@ -38,16 +35,17 @@ struct SnapshotBuilder {
                                           outlook: SessionSnapshot.outlookCode(f.outlook), runsOutAt: f.runsOutAt,
                                           leftAtReset: f.leftAtReset.map { ($0 * 1000).rounded() / 1000 })
         }
-        out.caps = r.modelCaps.filter { $0.id != (r.weekly == nil ? input.stack(now: now, policy: presenter.policy)?.lead.window.id ?? r.headline?.id : nil) }
-            .map { CapSnapshot(label: $0.label ?? "Model", used: $0.used, resetsAt: $0.resetsAt, active: $0.isActive) }
+        // On a plan without an all-models week, the leading model's limit is `weekly` itself.
+        let shown = r.weekly == nil ? stack?.lead.window.id ?? r.headline?.id : nil
+        out.caps = r.modelCaps.filter { $0.id != shown }.map { CapSnapshot(label: $0.label ?? "Model", used: $0.used, resetsAt: $0.resetsAt, active: $0.isActive) }
         if r.totalResetCredits > 0 {
+            func count(_ lapses: (Date) -> Bool) -> Int { r.resetCredits.filter { $0.expiresAt.map(lapses) ?? false }.reduce(0) { $0 + $1.count } }
             let horizon = now.addingTimeInterval(PacingPolicy.standard.creditExpiryHighlight)
-            let dated = r.resetCredits.compactMap(\.expiresAt).filter { $0 > now }.sorted()
-            let soon = r.resetCredits.filter { ($0.expiresAt.map { $0 > now && $0 <= horizon }) ?? false }.reduce(0) { $0 + $1.count }
-            let atNext = r.resetCredits.filter { $0.expiresAt != nil && $0.expiresAt == dated.first }.reduce(0) { $0 + $1.count }
-            out.credits = CreditsSnapshot(available: r.totalResetCredits, nextExpiry: dated.first, nextExpiryCount: atNext, expiringSoon: soon)
+            let next = r.resetCredits.compactMap(\.expiresAt).filter { $0 > now }.min()
+            out.credits = CreditsSnapshot(available: r.totalResetCredits, nextExpiry: next, nextExpiryCount: count { $0 == next },
+                                          expiringSoon: count { $0 > now && $0 <= horizon })
         }
-        if let stack = input.stack(now: now, policy: presenter.policy) {
+        if let stack {
             func window(_ e: LimitStack.Entry, _ v: Verdict) -> WeeklySnapshot {
                 let a = e.analysis
                 return WeeklySnapshot(
@@ -60,22 +58,21 @@ struct SnapshotBuilder {
             }
             // `weekly` stays the all-models week when there is one; a model's limit that leads comes beside it.
             let week = stack.broad ?? stack.lead
-            out.weekly = window(week, VerdictWriter.verdict(for: week.analysis, window: week.window, now: now, calendar: calendar, locale: locale, state: week.state))
+            out.weekly = window(week, VerdictWriter.verdict(for: week.analysis, window: week.window, now: now, calendar: presenter.calendar,
+                                                            locale: presenter.locale, state: week.state))
             if stack.broad != nil, stack.lead.isScoped {
                 var alone = stack
                 alone.session = nil
-                out.lead = window(stack.lead, VerdictWriter.verdict(for: alone, now: now, calendar: calendar, locale: locale))
+                out.lead = window(stack.lead, VerdictWriter.verdict(for: alone, now: now, calendar: presenter.calendar, locale: presenter.locale))
             }
-            if let mb = presenter.menuBar(input, majorOutage: outage) {
-                if case .blocked(let reason, let until) = UrgencyResolver.headline(mb.urgency) {
-                    let (by, detail): (String, String?) = switch reason {
-                    case .session: ("session", nil)
-                    case .weekly: ("weekly", nil)
-                    case .modelCap(let name): ("model_cap", name)
-                    case .outage(let d): ("outage", d)
-                    }
-                    out.blocked = BlockedSnapshot(by: by, detail: detail, until: until)
+            if let bar = presenter.menuBar(input, majorOutage: outage), case .blocked(let reason, let until) = UrgencyResolver.headline(bar.urgency) {
+                let (by, detail): (String, String?) = switch reason {
+                case .session: ("session", nil)
+                case .weekly: ("weekly", nil)
+                case .modelCap(let name): ("model_cap", name)
+                case .outage(let d): ("outage", d)
                 }
+                out.blocked = BlockedSnapshot(by: by, detail: detail, until: until)
             }
         }
         if let micros = input.weekCostMicros {

@@ -1,24 +1,17 @@
 import AppKit
 
 let arguments = Array(CommandLine.arguments.dropFirst())
-if arguments.first == "--scan-logs", arguments.count == 3 {
-    exit(ScanChild.run(input: arguments[1], output: arguments[2]))
-}
-if arguments.first == "tasks-scan" {
-    exit(TasksScanCommand.run(arguments))
-}
-if arguments.first == "--init-cloudkit-schema" {
-    exit(SchemaCommand.run())
-}
-if arguments.contains("--render") {
-    let code = MainActor.assumeIsolated { RenderCommand.run(arguments) }
-    exit(code)
+switch arguments.first {
+case "--scan-logs" where arguments.count == 3: exit(ScanChild.run(input: arguments[1], output: arguments[2]))
+case "tasks-scan": exit(TasksScanCommand.run(arguments))
+case "--init-cloudkit-schema": exit(SchemaCommand.run())
+default: break
 }
 
 MainActor.assumeIsolated {
-    let app = NSApplication.shared
+    if arguments.contains("--render") { exit(RenderCommand.run(arguments)) }
     let delegate = AppDelegate()
-    app.delegate = delegate
-    app.setActivationPolicy(.accessory)
-    withExtendedLifetime(delegate) { app.run() }
+    NSApplication.shared.delegate = delegate
+    NSApplication.shared.setActivationPolicy(.accessory)
+    withExtendedLifetime(delegate) { NSApplication.shared.run() }
 }
