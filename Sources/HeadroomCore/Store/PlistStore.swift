@@ -1,5 +1,18 @@
 import Foundation
 
+/// Writes `data` atomically (a `.<name>.<pid>.tmp` beside it, then a rename), so readers never see a partial file.
+public func writeAtomically(_ data: Data, to url: URL, as name: String, mode: mode_t) throws {
+    let folder = url.deletingLastPathComponent()
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    let tmp = folder.appendingPathComponent(".\(name).\(getpid()).tmp")
+    try data.write(to: tmp)
+    chmod(tmp.path, mode)
+    if rename(tmp.path, url.path) != 0 {
+        try? FileManager.default.removeItem(at: tmp)
+        throw CocoaError(.fileWriteUnknown)
+    }
+}
+
 /// Atomic binary-plist persistence for one Codable value (PLAN §4.2: `state.plist`).
 public struct PlistStore<Value: Codable & Sendable>: Sendable {
     public let url: URL
@@ -14,8 +27,8 @@ public struct PlistStore<Value: Codable & Sendable>: Sendable {
             .appendingPathComponent("Headroom", isDirectory: true)
     }
 
-    public static func standard(named name: String = "state.plist") -> PlistStore<Value> {
-        PlistStore(url: standardDirectory().appendingPathComponent(name))
+    public static func standard(named name: String) -> Self {
+        Self(url: standardDirectory().appendingPathComponent(name))
     }
 
     public func load() -> Value? {
@@ -49,11 +62,8 @@ public actor DebouncedSaver {
 
     public func schedule() {
         guard pending == nil else { return }
-        let delay = delay
-        pending = Task { [weak self] in
-            try? await Task.sleep(for: delay)
-            guard !Task.isCancelled else { return }
-            await self?.fire()
+        pending = Task { [weak self, delay] in
+            if (try? await Task.sleep(for: delay)) != nil { await self?.fire() }
         }
     }
 
@@ -65,6 +75,7 @@ public actor DebouncedSaver {
 
     public var isPending: Bool { pending != nil }
 
+    /// Not `flush()`: cancelling the task this runs in would cancel the save with it.
     private func fire() async {
         pending = nil
         await save()

@@ -11,8 +11,6 @@ public actor CodexAppServerClient {
     let clock: any ProviderClock
     let timeout: Duration
 
-    public private(set) var lastLaunchMode: CodexLaunch.Mode?
-
     public init(
         factory: any CodexChannelFactory = ProcessChannelFactory(),
         daemon: any CodexDaemonProbe = UnixSocketDaemonProbe(),
@@ -28,104 +26,68 @@ public actor CodexAppServerClient {
     }
 
     public func read() async -> ProviderReadOutcome {
-        guard let codex = await locateCodex() else { return .failure(.cliMissing) }
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("headroom-codex", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-
+        guard let codex = await locateCodex(), let folder = try? scratchDirectory("headroom-codex") else { return .failure(.cliMissing) }
         if daemon.isDaemonListening() {
-            let outcome = await session(.proxy(codex: codex, workingDirectory: dir.path))
-            if outcome.reading != nil || !Self.isTransportFailure(outcome.fault) { return outcome }
+            let outcome = await session(.proxy(codex: codex, workingDirectory: folder))
+            // The proxy may have lost its server: only then ask one of Headroom's own.
+            guard case .failed? = outcome.fault else { return outcome }
         }
-        return await session(.spawn(codex: codex, workingDirectory: dir.path))
-    }
-
-    static func isTransportFailure(_ fault: Fault?) -> Bool {
-        if case .failed = fault { return true }
-        return false
+        return await session(.spawn(codex: codex, workingDirectory: folder))
     }
 
     private func session(_ launch: CodexLaunch) async -> ProviderReadOutcome {
-        lastLaunchMode = launch.mode
-        let channel: any JSONLineChannel
-        do {
-            channel = try await factory.open(launch)
-        } catch {
-            return .failure(.cliMissing)
-        }
-        let limit = timeout
-        let clock = self.clock
-        let result = await withTaskGroup(of: ProviderReadOutcome?.self) { group in
+        guard let channel = try? await factory.open(launch) else { return .failure(.cliMissing) }
+        let result = await withTaskGroup(of: ProviderReadOutcome?.self) { [clock, timeout] group in
             group.addTask { await Self.exchange(channel, clock: clock) }
             group.addTask {
-                do { try await Task.sleep(for: limit) } catch { return nil }
+                do { try await Task.sleep(for: timeout) } catch { return nil }
                 // Unblocks a pending read so the exchange task finishes and the group can return.
                 await channel.close()
                 return nil
             }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
+            defer { group.cancelAll() }
+            return await group.next() ?? nil
         }
         await channel.close()
-        return result ?? .failure(.failed(reason: "Codex didn't answer within \(Self.spoken(limit))."))
+        return result ?? .failure(.failed(reason: "Codex didn't answer within \(Self.spoken(timeout))."))
     }
 
     /// "10 seconds", or "150 ms" under a second: the limit this read actually had.
     static func spoken(_ d: Duration) -> String {
-        let s = Double(d.components.seconds) + Double(d.components.attoseconds) / 1e18
+        let s = d / .seconds(1)
         if s < 1 { return "\(Int((s * 1000).rounded())) ms" }
         let n = Int(s.rounded())
         return n == 1 ? "1 second" : "\(n) seconds"
     }
 
-    static func exchange(_ channel: any JSONLineChannel, clock: any ProviderClock) async -> ProviderReadOutcome {
+    private static func exchange(_ channel: any JSONLineChannel, clock: any ProviderClock) async -> ProviderReadOutcome {
+        /// Reads lines until the response with `id`, skipping notifications and server requests.
+        func request(_ method: CodexMethod, id: Int) async throws -> [String: Any] {
+            try await channel.send(CodexRequest.encode(method, id: id))
+            while let line = try await channel.nextLine() {
+                if let reply = jsonObject(line), reply["method"] == nil, (reply["id"] as? NSNumber)?.intValue == id { return reply }
+            }
+            throw ProviderFailure(.failed(reason: "Codex app-server " + (method == .initialize ? "didn't start." : "closed early.")))
+        }
         do {
-            try await channel.send(CodexRequest.encode(.initialize, id: 1))
-            guard try await response(channel, id: 1) != nil else {
-                return .failure(.failed(reason: "Codex app-server didn't start."))
-            }
+            _ = try await request(.initialize, id: 1)
             try await channel.send(CodexRequest.encode(.initialized))
-            try await channel.send(CodexRequest.encode(.accountRead, id: 2))
-            guard let accountMsg = try await response(channel, id: 2) else {
-                return .failure(.failed(reason: "Codex app-server closed early."))
-            }
-            var email: String?
-            if let result = accountMsg["result"] as? [String: Any] {
-                if let fault = CodexRateLimitParser.account(result).fault { return .failure(fault) }
-                email = CodexRateLimitParser.email(result)
-            } else if accountMsg["error"] != nil {
-                return .failure(.signedOut)
-            }
-            try await channel.send(CodexRequest.encode(.rateLimitsRead, id: 3))
-            guard let limitsMsg = try await response(channel, id: 3) else {
-                return .failure(.failed(reason: "Codex app-server closed early."))
-            }
-            if let result = limitsMsg["result"] as? [String: Any] {
-                do {
-                    var reading = try CodexRateLimitParser.rateLimits(result, fetchedAt: clock.now)
-                    reading.accountEmail = email
-                    return .success(reading)
-                } catch {
-                    return .failure(error.fault)
-                }
-            }
-            let message = ((limitsMsg["error"] as? [String: Any])?["message"] as? String ?? "").lowercased()
-            if message.contains("auth") || message.contains("login") || message.contains("401") {
-                return .failure(.signedOut)
-            }
-            return .failure(.failed(reason: "Codex couldn't read rate limits."))
-        } catch {
-            return .failure(.failed(reason: "Lost the connection to Codex app-server."))
-        }
-    }
+            let login = try await request(.accountRead, id: 2)
+            let account = login["result"] as? [String: Any]
+            if account == nil, login["error"] != nil { return .failure(.signedOut) }
+            if let fault = account.flatMap({ CodexRateLimitParser.account($0).fault }) { return .failure(fault) }
 
-    /// Reads lines until the response with `id`, skipping notifications and server requests.
-    static func response(_ channel: any JSONLineChannel, id: Int) async throws -> [String: Any]? {
-        while let line = try await channel.nextLine() {
-            guard let msg = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { continue }
-            if msg["method"] != nil { continue }
-            if (msg["id"] as? NSNumber)?.intValue == id { return msg }
+            let limits = try await request(.rateLimitsRead, id: 3)
+            if let result = limits["result"] as? [String: Any] {
+                var reading = try CodexRateLimitParser.rateLimits(result, fetchedAt: clock.now)
+                reading.accountEmail = account.flatMap(CodexRateLimitParser.email)
+                return .success(reading)
+            }
+            let message = ((limits["error"] as? [String: Any])?["message"] as? String ?? "").lowercased()
+            let signedOut = ["auth", "login", "401"].contains(where: message.contains)
+            return .failure(signedOut ? .signedOut : .failed(reason: "Codex couldn't read rate limits."))
+        } catch {
+            return .failure((error as? ProviderFailure)?.fault ?? .failed(reason: "Lost the connection to Codex app-server."))
         }
-        return nil
     }
 }

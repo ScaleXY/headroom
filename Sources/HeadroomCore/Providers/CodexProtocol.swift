@@ -1,77 +1,39 @@
 import Foundation
 import HeadroomKit
+import Synchronization
 
 /// The complete set of app-server requests Headroom can send (PLAN §5.2, §10). There is no
 /// case, and no code path, for redeeming a reset credit, refreshing tokens, logging in or out,
 /// or starting a thread or turn.
 public enum CodexMethod: String, CaseIterable, Sendable, Hashable {
-    case initialize = "initialize"
+    case initialize
     case accountRead = "account/read"
     case rateLimitsRead = "account/rateLimits/read"
 }
 
 /// The only notification Headroom sends.
 public enum CodexNotification: String, CaseIterable, Sendable, Hashable {
-    case initialized = "initialized"
+    case initialized
 }
 
-/// Encodes allowlisted requests. Params are fixed types: `account/read` always says
-/// `refreshToken: false`, and the rate-limits params have no `supportsLunaReserve` field.
+/// Encodes allowlisted requests. Their params are constants: `account/read` always says
+/// `refreshToken: false` (`true` would make the server refresh tokens), and the rate-limits
+/// params have no `supportsLunaReserve` field.
 public enum CodexRequest {
-    struct ClientInfo: Encodable {
-        let name = "headroom"
-        let title = "Headroom"
-        let version: String
-    }
-
-    struct Capabilities: Encodable {
-        let experimentalApi = false
-    }
-
-    struct InitializeParams: Encodable {
-        let clientInfo: ClientInfo
-        let capabilities = Capabilities()
-    }
-
-    struct AccountReadParams: Encodable {
-        /// `true` would make the server refresh tokens. Headroom never sets it.
-        let refreshToken = false
-    }
-
-    struct RateLimitsParams: Encodable {
-        let excludeResetCreditDetails = false
-    }
-
-    struct Envelope<P: Encodable>: Encodable {
-        let id: Int
-        let method: String
-        let params: P
-    }
-
-    struct NotificationEnvelope: Encodable {
-        let method: String
-    }
-
-    public static func encode(_ method: CodexMethod, id: Int, clientVersion: String = "1.0") -> Data {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let data: Data?
-        switch method {
+    public static func encode(_ method: CodexMethod, id: Int) -> Data {
+        let params: [String: Any] = switch method {
         case .initialize:
-            data = try? encoder.encode(Envelope(id: id, method: method.rawValue,
-                                                params: InitializeParams(clientInfo: ClientInfo(version: clientVersion))))
-        case .accountRead:
-            data = try? encoder.encode(Envelope(id: id, method: method.rawValue, params: AccountReadParams()))
-        case .rateLimitsRead:
-            data = try? encoder.encode(Envelope(id: id, method: method.rawValue, params: RateLimitsParams()))
+            ["clientInfo": ["name": "headroom", "title": "Headroom", "version": "1.0"], "capabilities": ["experimentalApi": false]]
+        case .accountRead: ["refreshToken": false]
+        case .rateLimitsRead: ["excludeResetCreditDetails": false]
         }
-        return (data ?? Data()) + Data([0x0A])
+        return line(["id": id, "method": method.rawValue, "params": params])
     }
 
-    public static func encode(_ notification: CodexNotification) -> Data {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return ((try? encoder.encode(NotificationEnvelope(method: notification.rawValue))) ?? Data()) + Data([0x0A])
+    public static func encode(_ notification: CodexNotification) -> Data { line(["method": notification.rawValue]) }
+
+    private static func line(_ message: [String: Any]) -> Data {
+        ((try? JSONSerialization.data(withJSONObject: message, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data()) + Data([0x0A])
     }
 }
 
@@ -94,21 +56,13 @@ public struct CodexLaunch: Sendable, Hashable {
     /// feature names a future Codex drops; `--disable <unknown>` would make the server exit.
     /// `model_provider = "openai"` makes the read describe the ChatGPT login in `auth.json`.
     public static let isolationOverrides: [String] = [
-        "-c", "features.plugins=false",
-        "-c", "features.remote_plugin=false",
-        "-c", "features.apps=false",
-        "-c", "features.plugin_sharing=false",
-        "-c", "features.hooks=false",
-        "-c", "features.daemon_auto_start=false",
-        "-c", "features.in_app_updates=false",
-        "-c", "mcp_servers={}",
-        "-c", "analytics.enabled=false",
-        "-c", #"model_provider="openai""#,
-    ]
+        "features.plugins=false", "features.remote_plugin=false", "features.apps=false", "features.plugin_sharing=false",
+        "features.hooks=false", "features.daemon_auto_start=false", "features.in_app_updates=false",
+        "mcp_servers={}", "analytics.enabled=false", #"model_provider="openai""#,
+    ].flatMap { ["-c", $0] }
 
     public static func spawn(codex: String, workingDirectory: String?) -> CodexLaunch {
-        CodexLaunch(mode: .spawn, executable: codex, arguments: ["app-server"] + isolationOverrides,
-                    workingDirectory: workingDirectory)
+        CodexLaunch(mode: .spawn, executable: codex, arguments: ["app-server"] + isolationOverrides, workingDirectory: workingDirectory)
     }
 
     public static func proxy(codex: String, workingDirectory: String?) -> CodexLaunch {
@@ -136,30 +90,24 @@ public protocol CodexDaemonProbe: Sendable {
 
 /// Connects to `~/.codex/app-server-control/app-server-control.sock` and hangs up immediately.
 public struct UnixSocketDaemonProbe: CodexDaemonProbe {
-    public let socketPath: String
+    let socketPath: String
 
     public init(home: String = NSHomeDirectory()) {
         socketPath = home + "/.codex/app-server-control/app-server-control.sock"
     }
 
     public func isDaemonListening() -> Bool {
-        guard FileManager.default.fileExists(atPath: socketPath) else { return false }
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return false }
         defer { Darwin.close(fd) }
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)
-        let bytes = Array(socketPath.utf8)
-        guard bytes.count < MemoryLayout.size(ofValue: addr.sun_path) else { return false }
-        withUnsafeMutableBytes(of: &addr.sun_path) { raw in
-            raw.copyBytes(from: bytes)
-            raw[bytes.count] = 0
+        // The rest of `sun_path` is zeros, so a path shorter than it is terminated.
+        guard socketPath.utf8.count < MemoryLayout.size(ofValue: addr.sun_path) else { return false }
+        withUnsafeMutableBytes(of: &addr.sun_path) { $0.copyBytes(from: socketPath.utf8) }
+        return withUnsafeBytes(of: &addr) { raw in
+            connect(fd, raw.baseAddress!.assumingMemoryBound(to: sockaddr.self), socklen_t(raw.count)) == 0
         }
-        let len = socklen_t(MemoryLayout<sockaddr_un>.size)
-        let result = withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, len) }
-        }
-        return result == 0
     }
 }
 
@@ -172,33 +120,39 @@ public struct ProcessChannelFactory: CodexChannelFactory {
     }
 }
 
-final class ProcessLineChannel: JSONLineChannel, @unchecked Sendable {
+final class ProcessLineChannel: JSONLineChannel {
     private let process = Process()
     private let input = Pipe()
     private let output = Pipe()
-    private let lock = NSLock()
-    private var buffer = Data()
-    private var lines: [Data] = []
-    private var eof = false
-    private var waiter: CheckedContinuation<Data?, Never>?
-    private var closed = false
+    /// The server's lines, ending when it closes its output or `close()` is called.
+    private let lines = AsyncStream.makeStream(of: Data.self)
+    private let closed = Atomic(false)
 
     init(_ launch: CodexLaunch) throws {
         process.executableURL = URL(fileURLWithPath: launch.executable)
         process.arguments = launch.arguments
         if let dir = launch.workingDirectory { process.currentDirectoryURL = URL(fileURLWithPath: dir) }
-        var env = ProcessInfo.processInfo.environment
-        env["NO_COLOR"] = "1"
-        env["RUST_LOG"] = "error"
-        process.environment = env
+        process.environment = ProcessInfo.processInfo.environment.merging(["NO_COLOR": "1", "RUST_LOG": "error"]) { $1 }
         process.standardInput = input
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
         // A write to a server that has exited must throw (EPIPE), not end Headroom with SIGPIPE.
         _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
-        output.fileHandleForReading.readabilityHandler = { [weak self] handle in
+        let partial = Mutex(Data())
+        output.fileHandleForReading.readabilityHandler = { [lines = lines.continuation] handle in
             let data = handle.availableData
-            self?.ingest(data)
+            if data.isEmpty {
+                handle.readabilityHandler = nil
+                return lines.finish()
+            }
+            partial.withLock { buffer in
+                buffer.append(data)
+                while let newline = buffer.firstIndex(of: 0x0A) {
+                    let line = Data(buffer[..<newline])
+                    buffer.removeSubrange(...newline)
+                    if !line.isEmpty { lines.yield(line) }
+                }
+            }
         }
         do {
             try process.run()
@@ -208,69 +162,27 @@ final class ProcessLineChannel: JSONLineChannel, @unchecked Sendable {
         }
     }
 
-    private func ingest(_ data: Data) {
-        lock.lock()
-        if data.isEmpty {
-            eof = true
-        } else {
-            buffer.append(data)
-            while let nl = buffer.firstIndex(of: 0x0A) {
-                let line = buffer[buffer.startIndex..<nl]
-                buffer.removeSubrange(buffer.startIndex...nl)
-                if !line.isEmpty { lines.append(Data(line)) }
-            }
-        }
-        var resume: (CheckedContinuation<Data?, Never>, Data?)?
-        if let w = waiter {
-            if !lines.isEmpty {
-                resume = (w, lines.removeFirst())
-                waiter = nil
-            } else if eof {
-                resume = (w, nil)
-                waiter = nil
-            }
-        }
-        if eof { output.fileHandleForReading.readabilityHandler = nil }
-        lock.unlock()
-        if let (w, line) = resume { w.resume(returning: line) }
-    }
-
     func send(_ line: Data) async throws {
         try input.fileHandleForWriting.write(contentsOf: line)
     }
 
     func nextLine() async throws -> Data? {
-        await withCheckedContinuation { (c: CheckedContinuation<Data?, Never>) in
-            lock.lock()
-            if !lines.isEmpty {
-                let l = lines.removeFirst()
-                lock.unlock()
-                c.resume(returning: l)
-            } else if eof || closed {
-                lock.unlock()
-                c.resume(returning: nil)
-            } else {
-                waiter = c
-                lock.unlock()
-            }
-        }
+        for await line in lines.stream { return line }
+        return nil
     }
 
     func close() async {
-        let (already, w) = lock.withLock { () -> (Bool, CheckedContinuation<Data?, Never>?) in
-            let state = (closed, waiter)
-            closed = true
-            waiter = nil
-            return state
-        }
-        w?.resume(returning: nil)
-        guard !already else { return }
+        lines.continuation.finish()
+        guard !closed.exchange(true, ordering: .relaxed) else { return }
         try? input.fileHandleForWriting.close()
-        let pid = process.processIdentifier
-        for _ in 0..<10 where process.isRunning { try? await Task.sleep(for: .milliseconds(100)) }
+        await exits(within: 10)
         if process.isRunning { process.terminate() }
-        for _ in 0..<15 where process.isRunning { try? await Task.sleep(for: .milliseconds(100)) }
-        if process.isRunning { kill(pid, SIGKILL) }
+        await exits(within: 15)
+        if process.isRunning { kill(process.processIdentifier, SIGKILL) }
         output.fileHandleForReading.readabilityHandler = nil
+    }
+
+    private func exits(within tenths: Int) async {
+        for _ in 0..<tenths where process.isRunning { try? await Task.sleep(for: .milliseconds(100)) }
     }
 }

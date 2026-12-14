@@ -1,10 +1,8 @@
 import Foundation
 import HeadroomKit
 
-public enum CLITool: String, Sendable, Hashable, CaseIterable {
-    case claude
-    case codex
-    case agy
+public enum CLITool: String, Sendable {
+    case claude, codex, agy
 }
 
 /// Finds provider CLI executables (PLAN §5.5): a user override first, then the login
@@ -24,30 +22,17 @@ public struct CLILocator: Sendable {
         self.isExecutable = isExecutable
     }
 
-    public func knownDirectories() -> [String] {
-        [home + "/.local/bin", home + "/.bun/bin", "/opt/homebrew/bin", "/usr/local/bin", home + "/.npm-global/bin"]
-    }
-
     public func locate(_ tool: CLITool, override: String? = nil) async -> String? {
         if let override = override?.trimmingCharacters(in: .whitespaces), !override.isEmpty {
             let expanded = override.hasPrefix("~") ? home + override.dropFirst() : override
             return isExecutable(expanded) ? expanded : nil
         }
         // `tool.rawValue` is a fixed identifier, never user input.
-        if let result = try? await runner.run("/bin/zsh", arguments: ["-lc", "command -v \(tool.rawValue)"],
-                                              currentDirectory: nil, timeout: 5),
-           result.status == 0
-        {
-            let path = String(decoding: result.stdout, as: UTF8.self)
-                .split(whereSeparator: \.isNewline).first.map(String.init)?
-                .trimmingCharacters(in: .whitespaces) ?? ""
-            if path.hasPrefix("/"), isExecutable(path) { return path }
-        }
-        for dir in knownDirectories() {
-            let candidate = dir + "/" + tool.rawValue
-            if isExecutable(candidate) { return candidate }
-        }
-        return nil
+        let shell = try? await runner.run("/bin/zsh", arguments: ["-lc", "command -v \(tool.rawValue)"], currentDirectory: nil, timeout: 5)
+        let answer = shell?.status == 0 ? String(decoding: shell!.stdout, as: UTF8.self).split(whereSeparator: \.isNewline).first : nil
+        let known = [home + "/.local/bin", home + "/.bun/bin", "/opt/homebrew/bin", "/usr/local/bin", home + "/.npm-global/bin"]
+        return ([answer?.trimmingCharacters(in: .whitespaces) ?? ""] + known.map { $0 + "/" + tool.rawValue })
+            .first { $0.hasPrefix("/") && isExecutable($0) }
     }
 }
 
@@ -69,8 +54,6 @@ public actor CLIResolver {
         overrides[tool] = path
         cache[tool] = nil
     }
-
-    public func invalidate() { cache.removeAll() }
 
     public func path(for tool: CLITool) async -> String? {
         if let hit = cache[tool], clock.now.timeIntervalSince(hit.at) < Self.ttl { return hit.path }

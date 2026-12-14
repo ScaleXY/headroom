@@ -3,7 +3,7 @@ import HeadroomKit
 
 /// The four fields Headroom copies out of Claude Code's Keychain item. The refresh token is not
 /// one of them: there is no field for it, so it can never be stored (PLAN §10).
-public struct ClaudeCredentials: Sendable, Hashable, CustomStringConvertible, CustomDebugStringConvertible {
+public struct ClaudeCredentials: Sendable, CustomStringConvertible, CustomDebugStringConvertible {
     public let accessToken: String
     public let expiresAt: Date?
     public let subscriptionType: String?
@@ -70,49 +70,33 @@ public struct ClaudeCredentialReader: ClaudeCredentialSource {
 
     /// Copies `accessToken`, `expiresAt`, `subscriptionType` and `rateLimitTier`; nothing else.
     static func parse(_ raw: Data) throws(ProviderFailure) -> ClaudeCredentials {
-        guard let root = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any],
-              let oauth = root["claudeAiOauth"] as? [String: Any],
-              let token = oauth["accessToken"] as? String, !token.isEmpty
+        guard let oauth = jsonObject(raw)?["claudeAiOauth"] as? [String: Any], let token = nonEmpty(oauth["accessToken"])
         else { throw ProviderFailure(.signedOut) }
-        let expires: Date? = (oauth["expiresAt"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) }
         return ClaudeCredentials(
             accessToken: token,
-            expiresAt: expires,
+            expiresAt: (oauth["expiresAt"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) },
             subscriptionType: oauth["subscriptionType"] as? String,
             rateLimitTier: oauth["rateLimitTier"] as? String
         )
     }
 }
 
-/// Account identity for keying state: a hash of `~/.claude.json` organization + account UUIDs.
+/// The signed-in account in `~/.claude.json`: a hash of its organization + account UUIDs for keying
+/// state, and its email for labelling synced accounts.
 public enum ClaudeAccountKey {
-    public static func read(configPath: String = NSHomeDirectory() + "/.claude.json") -> String? {
-        guard let data = FileManager.default.contents(atPath: configPath) else { return nil }
-        return parse(data)
-    }
+    public static func read() -> String? { config().flatMap(parse) }
+    public static func email() -> String? { config().flatMap(parseEmail) }
+
+    private static func config() -> Data? { FileManager.default.contents(atPath: NSHomeDirectory() + "/.claude.json") }
+    private static func account(_ data: Data) -> [String: Any]? { jsonObject(data)?["oauthAccount"] as? [String: Any] }
 
     static func parse(_ data: Data) -> String? {
-        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let account = root["oauthAccount"] as? [String: Any]
-        else { return nil }
-        let org = account["organizationUuid"] as? String ?? ""
-        let user = account["accountUuid"] as? String ?? ""
-        guard !(org.isEmpty && user.isEmpty) else { return nil }
-        return AccountKey.make(prefix: "claude", parts: [org, user])
+        let account = account(data)
+        let ids = ["organizationUuid", "accountUuid"].map { account?[$0] as? String ?? "" }
+        return ids == ["", ""] ? nil : AccountKey.make(prefix: "claude", parts: ids)
     }
 
-    /// The signed-in account's email (`oauthAccount.emailAddress`), for labelling synced accounts.
-    public static func email(configPath: String = NSHomeDirectory() + "/.claude.json") -> String? {
-        guard let data = FileManager.default.contents(atPath: configPath) else { return nil }
-        return parseEmail(data)
-    }
-
-    static func parseEmail(_ data: Data) -> String? {
-        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let account = root["oauthAccount"] as? [String: Any],
-              let email = account["emailAddress"] as? String, !email.isEmpty else { return nil }
-        return email
-    }
+    static func parseEmail(_ data: Data) -> String? { nonEmpty(account(data)?["emailAddress"]) }
 }
 
 /// The exact, only `claude` invocation Headroom makes (PLAN §5.1). `/usage` is a local command:
@@ -130,13 +114,11 @@ public enum ClaudeUsageCommand {
 /// Runs `claude -p /usage …` at most every 30 minutes while the popover is open and every
 /// 2 hours otherwise, because it starts Claude Code itself (~500 MB for a few seconds).
 public actor ClaudeRefresher {
-    public static let openInterval: TimeInterval = 30 * 60
-    public static let closedInterval: TimeInterval = 2 * 3600
-
     let runner: any ProcessRunning
     let locateClaude: @Sendable () async -> String?
     let clock: any ProviderClock
-    private(set) var lastRun: Date?
+    /// When `claude -p /usage` last ran (persisted so the throttle survives restarts).
+    public private(set) var lastRun: Date?
 
     public init(
         runner: any ProcessRunning = SystemProcessRunner(),
@@ -150,9 +132,6 @@ public actor ClaudeRefresher {
         self.locateClaude = locateClaude
     }
 
-    /// When `claude -p /usage` last ran (persisted so the throttle survives restarts).
-    public var lastRunDate: Date? { lastRun }
-
     public enum Outcome: Sendable, Hashable {
         case ran(output: String)
         case throttled
@@ -161,9 +140,7 @@ public actor ClaudeRefresher {
     }
 
     public func canRun(popoverOpen: Bool) -> Bool {
-        guard let lastRun else { return true }
-        let interval = popoverOpen ? Self.openInterval : Self.closedInterval
-        return clock.now.timeIntervalSince(lastRun) >= interval
+        lastRun.map { clock.now.timeIntervalSince($0) >= (popoverOpen ? 30 * 60 : 2 * 3600) } ?? true
     }
 
     public func refreshIfAllowed(popoverOpen: Bool) async -> Outcome {
@@ -172,10 +149,8 @@ public actor ClaudeRefresher {
         // Locating suspends: another caller may have started the run meanwhile.
         guard canRun(popoverOpen: popoverOpen) else { return .throttled }
         lastRun = clock.now
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("headroom-usage", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        guard let result = try? await runner.run(claude, arguments: ClaudeUsageCommand.arguments,
-                                                 currentDirectory: dir.path, timeout: 60),
+        guard let folder = try? scratchDirectory("headroom-usage"),
+              let result = try? await runner.run(claude, arguments: ClaudeUsageCommand.arguments, currentDirectory: folder, timeout: 60),
               result.status == 0, !result.timedOut
         else { return .failed }
         return .ran(output: String(decoding: result.stdout, as: UTF8.self))

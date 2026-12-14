@@ -2,12 +2,9 @@ import Foundation
 import HeadroomKit
 
 /// Service health from the provider's public status page (PLAN §5.4). Optional; no identifiers sent.
-public struct ServiceStatus: Codable, Sendable, Hashable {
-    public enum Level: Int, Codable, Sendable, Hashable, Comparable {
-        case operational = 0
-        case degraded = 1
-        case partialOutage = 2
-        case majorOutage = 3
+public struct ServiceStatus: Sendable, Hashable {
+    public enum Level: Int, Sendable, Comparable {
+        case operational, degraded, partialOutage, majorOutage
 
         public static func < (a: Level, b: Level) -> Bool { a.rawValue < b.rawValue }
     }
@@ -24,72 +21,39 @@ public struct ServiceStatus: Codable, Sendable, Hashable {
 }
 
 public enum StatusPage {
-    private static let claudeURL = URL(string: "https://status.claude.com/api/v2/summary.json")
-    private static let codexURL = URL(string: "https://status.openai.com/api/v2/summary.json")
-
     public static func url(for provider: Provider) -> URL? {
         switch provider {
-        case .claude: claudeURL
-        case .codex: codexURL
+        case .claude: URL(string: "https://status.claude.com/api/v2/summary.json")
+        case .codex: URL(string: "https://status.openai.com/api/v2/summary.json")
         case .gemini: nil
         }
     }
 
+    /// The statuses a component can have, then the page indicator's.
+    private static let levels: [String: ServiceStatus.Level] = [
+        "degraded_performance": .degraded, "partial_outage": .partialOutage, "major_outage": .majorOutage,
+        "minor": .degraded, "major": .partialOutage, "critical": .majorOutage,
+    ]
+
     /// Parses a Statuspage-compatible `summary.json`. Claude: the "Claude Code" component.
     /// Codex: components whose name contains "Codex". Falls back to the page indicator.
     public static func parse(_ data: Data, provider: Provider, checkedAt: Date) -> ServiceStatus? {
-        guard let host = url(for: provider)?.host,
-              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
-        let subjects: (component: String, page: String)
-        let matchesName: (String) -> Bool
-        switch provider {
-        case .claude:
-            subjects = ("Claude Code", "Claude")
-            matchesName = { $0 == "claude code" }
-        case .codex:
-            subjects = ("Codex", "OpenAI")
-            matchesName = { $0.contains("codex") }
-        case .gemini: return nil
+        guard let host = url(for: provider)?.host, let root = jsonObject(data) else { return nil }
+        let isClaude = provider == .claude
+        let components = (root["components"] as? [[String: Any]] ?? []).filter {
+            let name = ($0["name"] as? String ?? "").lowercased()
+            return isClaude ? name == "claude code" : name.contains("codex")
         }
-        let components = root["components"] as? [[String: Any]] ?? []
-        let matches = components.filter { c in
-            matchesName((c["name"] as? String ?? "").lowercased())
-        }
-        let level: ServiceStatus.Level
-        let subject: String
-        if !matches.isEmpty {
-            level = matches.map { componentLevel($0["status"] as? String) }.max() ?? .operational
-            subject = subjects.component
-        } else {
-            let indicator = (root["status"] as? [String: Any])?["indicator"] as? String
-            level = indicatorLevel(indicator)
-            subject = subjects.page
-        }
-        let description: String? = switch level {
+        let subject = components.isEmpty ? (isClaude ? "Claude" : "OpenAI") : (isClaude ? "Claude Code" : "Codex")
+        let words = components.isEmpty ? [(root["status"] as? [String: Any])?["indicator"]] : components.map { $0["status"] }
+        let level = words.compactMap { ($0 as? String).flatMap { levels[$0] } }.max() ?? .operational
+        let trouble: String? = switch level {
         case .operational: nil
-        case .degraded: "\(subject) degraded performance (\(host))"
-        case .partialOutage: "\(subject) partial outage (\(host))"
-        case .majorOutage: "\(subject) major outage (\(host))"
+        case .degraded: "degraded performance"
+        case .partialOutage: "partial outage"
+        case .majorOutage: "major outage"
         }
-        return ServiceStatus(level: level, description: description, checkedAt: checkedAt)
-    }
-
-    static func componentLevel(_ s: String?) -> ServiceStatus.Level {
-        switch s {
-        case "degraded_performance": .degraded
-        case "partial_outage": .partialOutage
-        case "major_outage": .majorOutage
-        default: .operational
-        }
-    }
-
-    static func indicatorLevel(_ s: String?) -> ServiceStatus.Level {
-        switch s {
-        case "minor": .degraded
-        case "major": .partialOutage
-        case "critical": .majorOutage
-        default: .operational
-        }
+        return ServiceStatus(level: level, description: trouble.map { "\(subject) \($0) (\(host))" }, checkedAt: checkedAt)
     }
 }
 

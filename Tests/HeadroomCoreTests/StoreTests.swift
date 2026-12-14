@@ -3,6 +3,11 @@ import HeadroomKit
 import Testing
 @testable import HeadroomCore
 
+extension LedgerCodec {
+    static func encode(_ entries: [Contribution]) -> Data { encode(ContributionTable(entries)) }
+    static func decode(_ data: Data) -> [Contribution] { Array(decodeTable(data).values) }
+}
+
 @Suite("Store")
 struct StoreTests {
     @Test func ledgerCodecRoundTrips() {
