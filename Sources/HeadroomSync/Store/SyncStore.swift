@@ -63,8 +63,12 @@ public actor SyncStore: ModelActor, SyncReading {
         var out = SyncRecords()
         for (r, p) in try load(FetchDescriptor<DeviceRecord>(), DevicePayload.self, into: &out) { out.devices.append(envelope(r, p)) }
         for (r, p) in try load(FetchDescriptor<AccountLiveRecord>(), AccountLivePayload.self, into: &out) { out.live.append(envelope(r, p)) }
-        for (r, p) in try load(FetchDescriptor<AccountArchiveRecord>(), AccountArchivePayload.self, into: &out) { out.archives.append(envelope(r, p)) }
-        for (r, p) in try load(FetchDescriptor<ActivityDayRecord>(), ActivityDayPayload.self, into: &out) { out.activity.append(envelope(r, p, day: r.day)) }
+        for (r, p) in try load(FetchDescriptor<AccountArchiveRecord>(), AccountArchivePayload.self, into: &out) {
+            out.archives.append(envelope(r, p))
+        }
+        for (r, p) in try load(FetchDescriptor<ActivityDayRecord>(), ActivityDayPayload.self, into: &out) {
+            out.activity.append(envelope(r, p, day: r.day))
+        }
         return out
     }
 
@@ -96,7 +100,8 @@ public actor SyncStore: ModelActor, SyncReading {
     }
 
     private func envelope<R: AccountRecord, P>(_ r: R, _ p: P, day: Int? = nil) -> Envelope<P> {
-        Envelope(deviceID: r.deviceID, provider: Provider(rawValue: r.provider), accountKey: r.accountKey, day: day, updatedAt: r.updatedAt, payload: p)
+        Envelope(deviceID: r.deviceID, provider: Provider(rawValue: r.provider), accountKey: r.accountKey, day: day, updatedAt: r.updatedAt,
+                 payload: p)
     }
 
     /// Other Macs' names, runs and activity from `day` on. Local days are read to identify mirrors.
@@ -151,7 +156,8 @@ public actor SyncStore: ModelActor, SyncReading {
 
     public func upsertLive(deviceID: String, provider: Provider, accountKey: String, payload: AccountLivePayload, now: Date = Date()) throws {
         let p = provider.rawValue
-        let found = FetchDescriptor<AccountLiveRecord>(predicate: #Predicate { $0.deviceID == deviceID && $0.provider == p && $0.accountKey == accountKey })
+        let found = FetchDescriptor<AccountLiveRecord>(
+            predicate: #Predicate { $0.deviceID == deviceID && $0.provider == p && $0.accountKey == accountKey })
         try write(modelContext.fetch(found), payload, now: now) { AccountLiveRecord(deviceID: deviceID, provider: p, accountKey: accountKey) }
             .readingAt = payload.reading?.fetchedAt
         try modelContext.save()
@@ -159,7 +165,8 @@ public actor SyncStore: ModelActor, SyncReading {
 
     public func upsertArchive(deviceID: String, provider: Provider, accountKey: String, payload: AccountArchivePayload, now: Date = Date()) throws {
         let p = provider.rawValue
-        let found = FetchDescriptor<AccountArchiveRecord>(predicate: #Predicate { $0.deviceID == deviceID && $0.provider == p && $0.accountKey == accountKey })
+        let found = FetchDescriptor<AccountArchiveRecord>(
+            predicate: #Predicate { $0.deviceID == deviceID && $0.provider == p && $0.accountKey == accountKey })
         _ = try write(modelContext.fetch(found), payload, now: now) { AccountArchiveRecord(deviceID: deviceID, provider: p, accountKey: accountKey) }
         try modelContext.save()
     }
@@ -168,7 +175,9 @@ public actor SyncStore: ModelActor, SyncReading {
         let p = provider.rawValue, day = payload.day
         let found = FetchDescriptor<ActivityDayRecord>(
             predicate: #Predicate { $0.deviceID == deviceID && $0.provider == p && $0.accountKey == accountKey && $0.day == day })
-        _ = try write(modelContext.fetch(found), payload, now: now) { ActivityDayRecord(deviceID: deviceID, provider: p, accountKey: accountKey, day: day) }
+        _ = try write(modelContext.fetch(found), payload, now: now) {
+            ActivityDayRecord(deviceID: deviceID, provider: p, accountKey: accountKey, day: day)
+        }
         try modelContext.save()
     }
 
@@ -258,7 +267,8 @@ public actor SyncStore: ModelActor, SyncReading {
             try add(r, e.payload, e.updatedAt)
         }
         for e in records.archives {
-            try add(AccountArchiveRecord(deviceID: e.deviceID, provider: e.provider?.rawValue ?? "", accountKey: e.accountKey), e.payload, e.updatedAt)
+            try add(AccountArchiveRecord(deviceID: e.deviceID, provider: e.provider?.rawValue ?? "", accountKey: e.accountKey), e.payload,
+                    e.updatedAt)
         }
         for e in records.activity {
             try add(ActivityDayRecord(deviceID: e.deviceID, provider: e.provider?.rawValue ?? "", accountKey: e.accountKey, day: e.payload.day),

@@ -512,7 +512,8 @@ extension RunsPresenter {
             note.append("needs about \(NumberFormat.tokens(need)) more tokens, the window has room for \(NumberFormat.tokens(room))")
         }
         // Already paused: the window ran out before now, so there's no time to give for it.
-        return RunTimelineModel(pause: pauseAt > now ? shortClock(pause) : nil, resume: shortClock(resume), finish: finish.map { "~" + shortClock($0) }, note: note.isEmpty ? nil : note.joined(separator: " · "))
+        return RunTimelineModel(pause: pauseAt > now ? shortClock(pause) : nil, resume: shortClock(resume), finish: finish.map { "~" + shortClock($0) },
+                                note: note.isEmpty ? nil : note.joined(separator: " · "))
     }
 
     /// How long, how much, how it went and where the time went, once a run is finished.

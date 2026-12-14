@@ -43,7 +43,7 @@ public struct RunQuestionModel: Sendable, Hashable {
     public var options: [String] = []
 }
 
-/// A live run against its provider's 5-hour window: working, paused at the limit, working again.
+/// A live run against its provider's 5-hour window: when it pauses at the limit, picks up again and is done.
 public struct RunTimelineModel: Sendable, Hashable {
     /// When the window empties ("2:10 PM"); nil once it has.
     public var pause: String?
@@ -383,8 +383,8 @@ public struct RunsPresenter: Sendable {
         let timeline = finished ? nil : self.timeline(r)
         // A run given up on while it waited keeps its state, but asks nothing any more.
         let asking = r.needsInput && !r.abandoned
-        var card = RunCardModel(id: r.id, title: displayTitle(r, sayStart: sayStart),
-                            subtitle: subtitle(r, place: Self.place(repo: r.repo, project: r.project, branch: r.branch).filter { $0 != baseTitle(r) }), stateText: stateText(r), glyph: glyph,
+        let place = Self.place(repo: r.repo, project: r.project, branch: r.branch).filter { $0 != baseTitle(r) }
+        var card = RunCardModel(id: r.id, title: displayTitle(r, sayStart: sayStart), subtitle: subtitle(r, place: place), stateText: stateText(r), glyph: glyph,
                             tone: tone, live: !finished, declared: declared, needsInput: asking,
                             provider: TaskLimits.provider(named: r.harness), bar: declared ? r.progress : nil,
                             headline: declared ? "\(shownPercent(r))%" : Self.agentsHeadline(done, total),
