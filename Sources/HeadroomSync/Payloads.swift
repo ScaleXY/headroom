@@ -147,15 +147,10 @@ public struct AccountLivePayload: Codable, Sendable, Hashable {
     public var isCurrent: Bool
     /// The account's email, when the provider exposes it.
     public var email: String?
+}
 
-    public init(reading: LimitReading?, fault: Fault?, faultAt: Date?, shownState: PacingState?, headlineID: String?, earlyResetAt: Date?,
-                sessionHitsThisWindow: Int, planThisWindow: String?, windows: [WindowPayload], session: WindowPayload?, isCurrent: Bool,
-                email: String?, shownStates: [String: PacingState]? = nil) {
-        self.reading = reading; self.fault = fault; self.faultAt = faultAt; self.shownState = shownState; self.shownStates = shownStates; self.headlineID = headlineID
-        self.earlyResetAt = earlyResetAt; self.sessionHitsThisWindow = sessionHitsThisWindow; self.planThisWindow = planThisWindow
-        self.windows = windows; self.session = session; self.isCurrent = isCurrent; self.email = email
-    }
-
+// Decoding sits in an extension so the memberwise initializer stays.
+extension AccountLivePayload {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         v = c.lenient(.v, PayloadVersion.current)
@@ -180,9 +175,9 @@ public struct AccountArchivePayload: Codable, Sendable, Hashable {
     public var v = PayloadVersion.current
     public var weeks: [WeekRecord]
     public var sessions: [SessionRecord]
+}
 
-    public init(weeks: [WeekRecord], sessions: [SessionRecord]) { self.weeks = weeks; self.sessions = sessions }
-
+extension AccountArchivePayload {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         v = c.lenient(.v, PayloadVersion.current)
