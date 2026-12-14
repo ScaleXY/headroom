@@ -30,7 +30,7 @@ struct AgentSetupState: Equatable, Sendable {
     /// Headroom.app; nil when there's neither.
     var binary: String?
 
-    static func read(_ c: AgentSetupContext, bundledCLI: String?) -> AgentSetupState {
+    @MainActor static func read(_ c: AgentSetupContext = .current, bundledCLI: String? = CLIInstaller.bundledCLI?.path) -> AgentSetupState {
         let harnesses = AgentHarness.allCases.map { h in
             let settings = HookInstaller.settingsURL(h, userHome: c.userHome, environment: c.environment)
             return Harness(harness: h, present: FileManager.default.fileExists(atPath: settings.deletingLastPathComponent().path),

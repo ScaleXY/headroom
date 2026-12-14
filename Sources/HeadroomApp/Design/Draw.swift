@@ -75,30 +75,24 @@ struct Text {
 
     /// Typographic width (excludes the trailing kern CSS doesn't add either).
     var width: CGFloat {
-        let line = CTLineCreateWithAttributedString(string)
-        return CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+        CTLineGetTypographicBounds(CTLineCreateWithAttributedString(string), nil, nil, nil)
     }
 
-    /// (Asking an empty string for an attribute raises.)
-    var font: NSFont { string.length > 0 ? string.attribute(.font, at: 0, effectiveRange: nil) as? NSFont ?? .systemFont(ofSize: 12) : .systemFont(ofSize: 12) }
-
     /// Cap height of the first run's font, for optical vertical centering.
-    var capHeight: CGFloat { font.capHeight }
+    /// (Asking an empty string for an attribute raises.)
+    var capHeight: CGFloat {
+        let font = string.length > 0 ? string.attribute(.font, at: 0, effectiveRange: nil) as? NSFont : nil
+        return (font ?? .systemFont(ofSize: 12)).capHeight
+    }
 
     /// Draws with the baseline at `y` in a flipped (top-left origin) context.
     func draw(x: CGFloat, baseline y: CGFloat, align: NSTextAlignment = .left, in ctx: CGContext) {
         let line = CTLineCreateWithAttributedString(string)
-        var ascent: CGFloat = 0, descent: CGFloat = 0, leading: CGFloat = 0
-        let w = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
-        let originX: CGFloat = switch align {
-        case .right: x - w
-        case .center: x - w / 2
-        default: x
-        }
+        let w = align == .left ? 0 : CTLineGetTypographicBounds(line, nil, nil, nil)
         ctx.saveGState()
         // Core Text draws in an unflipped space; flip locally around the baseline.
         ctx.textMatrix = .identity
-        ctx.translateBy(x: originX, y: y)
+        ctx.translateBy(x: align == .center ? x - w / 2 : x - w, y: y)
         ctx.scaleBy(x: 1, y: -1)
         ctx.textPosition = .zero
         CTLineDraw(line, ctx)
@@ -114,7 +108,19 @@ struct Text {
 // MARK: - Geometry
 
 extension CGRect {
-    func inset(_ d: CGFloat) -> CGRect { insetBy(dx: d, dy: d) }
+    init(center c: CGPoint, side: CGFloat) { self.init(x: c.x - side / 2, y: c.y - side / 2, width: side, height: side) }
+
+    /// The square of `side` that starts `inset` from the left edge, centered vertically: a row's icon.
+    func icon(_ inset: CGFloat, _ side: CGFloat) -> CGRect { CGRect(x: minX + inset, y: midY - side / 2, width: side, height: side) }
+}
+
+func rectangle(_ r: CGRect) -> CGPath { CGPath(rect: r, transform: nil) }
+func ellipse(_ r: CGRect) -> CGPath { CGPath(ellipseIn: r, transform: nil) }
+
+func line(_ points: CGPoint...) -> CGPath {
+    let p = CGMutablePath()
+    p.addLines(between: points)
+    return p
 }
 
 func rounded(_ r: CGRect, _ radius: CGFloat) -> CGPath {
@@ -125,77 +131,75 @@ func rounded(_ r: CGRect, _ radius: CGFloat) -> CGPath {
 /// Rounded rect with separate left/right corner radii (meter end segments).
 func rounded(_ r: CGRect, left: CGFloat, right: CGFloat) -> CGPath {
     let l = min(left, r.height / 2, r.width / 2), rr = min(right, r.height / 2, r.width / 2)
-    let p = CGMutablePath()
-    p.move(to: CGPoint(x: r.minX + l, y: r.minY))
-    p.addLine(to: CGPoint(x: r.maxX - rr, y: r.minY))
-    p.addArc(tangent1End: CGPoint(x: r.maxX, y: r.minY), tangent2End: CGPoint(x: r.maxX, y: r.minY + rr), radius: rr)
-    p.addLine(to: CGPoint(x: r.maxX, y: r.maxY - rr))
-    p.addArc(tangent1End: CGPoint(x: r.maxX, y: r.maxY), tangent2End: CGPoint(x: r.maxX - rr, y: r.maxY), radius: rr)
-    p.addLine(to: CGPoint(x: r.minX + l, y: r.maxY))
-    p.addArc(tangent1End: CGPoint(x: r.minX, y: r.maxY), tangent2End: CGPoint(x: r.minX, y: r.maxY - l), radius: l)
-    p.addLine(to: CGPoint(x: r.minX, y: r.minY + l))
-    p.addArc(tangent1End: CGPoint(x: r.minX, y: r.minY), tangent2End: CGPoint(x: r.minX + l, y: r.minY), radius: l)
-    p.closeSubpath()
-    return p
+    return rounded(r, topLeft: l, topRight: rr, bottomRight: rr, bottomLeft: l)
 }
 
 /// Rounded rect with only the top corners rounded.
 func roundedTop(_ r: CGRect, _ radius: CGFloat) -> CGPath {
     let rad = min(radius, r.width / 2, r.height)
+    return rounded(r, topLeft: rad, topRight: rad, bottomRight: 0, bottomLeft: 0)
+}
+
+private func rounded(_ r: CGRect, topLeft: CGFloat, topRight: CGFloat, bottomRight: CGFloat, bottomLeft: CGFloat) -> CGPath {
+    let tl = r.origin, tr = CGPoint(x: r.maxX, y: r.minY), br = CGPoint(x: r.maxX, y: r.maxY), bl = CGPoint(x: r.minX, y: r.maxY)
     let p = CGMutablePath()
-    p.move(to: CGPoint(x: r.minX, y: r.maxY))
-    p.addLine(to: CGPoint(x: r.minX, y: r.minY + rad))
-    p.addArc(tangent1End: CGPoint(x: r.minX, y: r.minY), tangent2End: CGPoint(x: r.minX + rad, y: r.minY), radius: rad)
-    p.addLine(to: CGPoint(x: r.maxX - rad, y: r.minY))
-    p.addArc(tangent1End: CGPoint(x: r.maxX, y: r.minY), tangent2End: CGPoint(x: r.maxX, y: r.minY + rad), radius: rad)
-    p.addLine(to: CGPoint(x: r.maxX, y: r.maxY))
+    p.move(to: CGPoint(x: r.minX + topLeft, y: r.minY))
+    p.addArc(tangent1End: tr, tangent2End: br, radius: topRight)
+    p.addArc(tangent1End: br, tangent2End: bl, radius: bottomRight)
+    p.addArc(tangent1End: bl, tangent2End: tl, radius: bottomLeft)
+    p.addArc(tangent1End: tl, tangent2End: tr, radius: topLeft)
+    p.closeSubpath()
     return p
 }
 
 // MARK: - Painting
 
 extension CGContext {
-    func fill(_ path: CGPath, _ color: NSColor) {
-        saveGState()
-        addPath(path)
-        setFillColor(color.cgColor)
-        fillPath()
-        restoreGState()
+    /// Fills `path`, over a drop shadow (CSS `box-shadow: 0 dy blur shadow`) when one is given.
+    func fill(_ path: CGPath, _ color: NSColor, shadow: NSColor? = nil, blur: CGFloat = 0, dy: CGFloat = 0) {
+        withState {
+            // Flipped view: shadow offsets are in base space (y up), so negate.
+            if let shadow { setShadow(offset: CGSize(width: 0, height: -dy), blur: blur, color: shadow.cgColor) }
+            addPath(path)
+            setFillColor(color.cgColor)
+            fillPath()
+        }
     }
 
+    func fill(_ rect: CGRect, _ color: NSColor) { fill(rectangle(rect), color) }
+
     func stroke(_ path: CGPath, _ color: NSColor, width: CGFloat, dash: [CGFloat]? = nil, cap: CGLineCap = .butt, join: CGLineJoin = .miter) {
-        saveGState()
-        addPath(path)
-        setStrokeColor(color.cgColor)
-        setLineWidth(width)
-        setLineCap(cap)
-        setLineJoin(join)
-        if let dash { setLineDash(phase: 0, lengths: dash) }
-        strokePath()
-        restoreGState()
+        withState {
+            addPath(path)
+            setStrokeColor(color.cgColor)
+            setLineWidth(width)
+            setLineCap(cap)
+            setLineJoin(join)
+            if let dash { setLineDash(phase: 0, lengths: dash) }
+            strokePath()
+        }
     }
 
     /// Strokes a hairline just inside the path's edge (CSS `inset 0 0 0 1px`).
     func innerStroke(_ path: CGPath, _ color: NSColor, width: CGFloat = 1) {
-        saveGState()
-        addPath(path)
-        clip()
-        addPath(path)
-        setStrokeColor(color.cgColor)
-        setLineWidth(width * 2)
-        strokePath()
-        restoreGState()
+        clipped(to: path) { stroke(path, color, width: width * 2) }
+    }
+
+    /// A 1 pt light along the top edge of the `radius`-rounded `rect` (CSS `inset 0 1px 0`).
+    func topHighlight(_ rect: CGRect, _ radius: CGFloat, _ color: NSColor) {
+        let shape = rounded(rect, radius)
+        clipped(to: shape) {
+            addPath(shape)
+            addPath(rounded(rect.offsetBy(dx: 0, dy: 1), radius))
+            setFillColor(color.cgColor)
+            fillPath(using: .evenOdd)
+        }
     }
 
     /// Linear gradient fill clipped to `path`. Points are in user space.
     func fillLinear(_ path: CGPath, _ colors: [NSColor], from a: CGPoint, to b: CGPoint, locations: [CGFloat]? = nil) {
-        saveGState()
-        addPath(path)
-        clip()
-        if let g = gradient(colors, locations) {
-            drawLinearGradient(g, start: a, end: b, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
-        }
-        restoreGState()
+        guard let g = gradient(colors, locations) else { return }
+        clipped(to: path) { drawLinearGradient(g, start: a, end: b, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]) }
     }
 
     /// Vertical gradient over the path's bounding box.
@@ -206,43 +210,30 @@ extension CGContext {
 
     /// Elliptical radial wash (CSS `radial-gradient(w h at x y, color, transparent stop)`).
     func fillRadial(in clipPath: CGPath, center: CGPoint, radii: CGSize, color: NSColor, fadeAt: CGFloat = 1) {
-        saveGState()
-        addPath(clipPath)
-        clip()
-        translateBy(x: center.x, y: center.y)
-        scaleBy(x: 1, y: radii.height / max(radii.width, 0.001))
-        if let g = gradient([color, color.withAlphaComponent(0)], [0, fadeAt]) {
+        guard let g = gradient([color, color.alpha(0)], [0, fadeAt]) else { return }
+        clipped(to: clipPath) {
+            translateBy(x: center.x, y: center.y)
+            scaleBy(x: 1, y: radii.height / max(radii.width, 0.001))
             drawRadialGradient(g, startCenter: .zero, startRadius: 0, endCenter: .zero, endRadius: radii.width, options: [])
         }
-        restoreGState()
     }
 
     /// Fills `path` with `base` and a soft outer glow (CSS `box-shadow: 0 0 blur color`).
     /// Draw the real (gradient) fill on top afterwards; the zero offset keeps this correct
     /// regardless of the backing scale.
     func glow(_ path: CGPath, color: NSColor, blur: CGFloat, base: NSColor) {
-        saveGState()
-        setShadow(offset: .zero, blur: blur, color: color.cgColor)
-        addPath(path)
-        setFillColor(base.cgColor)
-        fillPath()
-        restoreGState()
+        fill(path, base, shadow: color, blur: blur)
     }
 
     /// Strokes `path` with a blurred halo (chart line glow copy).
     func glowStroke(_ path: CGPath, color: NSColor, width: CGFloat, blur: CGFloat) {
-        saveGState()
-        setShadow(offset: .zero, blur: blur, color: color.cgColor)
-        addPath(path)
-        setStrokeColor(color.cgColor)
-        setLineWidth(width)
-        setLineCap(.round)
-        setLineJoin(.round)
-        strokePath()
-        restoreGState()
+        withState {
+            setShadow(offset: .zero, blur: blur, color: color.cgColor)
+            stroke(path, color, width: width, cap: .round, join: .round)
+        }
     }
 
-    func gradient(_ colors: [NSColor], _ locations: [CGFloat]?) -> CGGradient? {
+    private func gradient(_ colors: [NSColor], _ locations: [CGFloat]?) -> CGGradient? {
         CGGradient(
             colorsSpace: CGColorSpace(name: CGColorSpace.sRGB),
             colors: colors.map { $0.usingColorSpace(.sRGB)?.cgColor ?? $0.cgColor } as CFArray,
@@ -255,6 +246,34 @@ extension CGContext {
         body()
         restoreGState()
     }
+
+    func clipped(to path: CGPath, _ body: () -> Void) {
+        withState { addPath(path); clip(); body() }
+    }
+
+    /// Draws `body` as one layer at `alpha`, so what overlaps inside it doesn't show through.
+    func layer(alpha: CGFloat, _ body: () -> Void) {
+        withState {
+            setAlpha(alpha)
+            beginTransparencyLayer(auxiliaryInfo: nil)
+            body()
+            endTransparencyLayer()
+        }
+    }
+
+    /// An image, the right way up in a flipped (top-left origin) context.
+    func drawUpright(_ image: CGImage, in rect: CGRect) {
+        withState {
+            translateBy(x: rect.minX, y: rect.maxY)
+            scaleBy(x: 1, y: -1)
+            draw(image, in: CGRect(origin: .zero, size: rect.size))
+        }
+    }
+
+    /// One run of text, its capitals centered on `mid`.
+    func text(_ s: String, _ font: NSFont, _ color: NSColor, x: CGFloat, mid: CGFloat, _ align: NSTextAlignment = .left, kern: CGFloat = 0) {
+        Text(s, font, color, kern: kern).draw(x: x, capCenter: mid, align: align, in: self)
+    }
 }
 
 extension NSColor {
@@ -265,9 +284,6 @@ extension NSColor {
         let c = usingColorSpace(.sRGB) ?? self
         return c.withAlphaComponent(c.alphaComponent * f)
     }
-
-    /// CSS `color-mix(in srgb, self p%, transparent)`.
-    func mixTransparent(_ p: CGFloat) -> NSColor { fade(p) }
 }
 
 /// Catmull-Rom smoothing to cubic Béziers (the mockup's `smooth()`).
