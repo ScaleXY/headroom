@@ -22,20 +22,18 @@ enum HookCommand {
     static func agentKey(_ id: String) -> String { "agent:" + (id.hasPrefix("agent-") ? String(id.dropFirst(6)) : id) }
 
     static func run(_ args: [String], ctx: TaskContext) -> Int32 {
-        let ok = HeadroomCLI.Exit.ok.rawValue
         let a = try? Args(args, valued: ["--harness", "--run"], flags: ["--enforce"])
         guard let data = ctx.input.readPiped(timeout: 2000), let payload = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let name = payload["hook_event_name"] as? String else { return ok }
+              let name = payload["hook_event_name"] as? String else { return .ok }
         let now = ctx.now()
         HookInstaller.recordHeartbeat(AgentHarness(rawValue: a?["--harness"] ?? "") ?? .claudeCode, at: now, store: ctx.home)
         // The same order as every `headroom task` command, so both name the same run.
-        guard let run = RunResolver.resolve(flag: a?["--run"], environment: ctx.environment, session: payload["session_id"] as? String, home: ctx.home) else { return ok }
+        guard let run = RunResolver.resolve(flag: a?["--run"], environment: ctx.environment, session: payload["session_id"] as? String, home: ctx.home) else { return .ok }
         if name == "SessionStart" {
             if let text = sessionStart(payload, run: run, ctx: ctx, now: now) {
-                let out: [String: Any] = ["hookSpecificOutput": ["hookEventName": "SessionStart", "additionalContext": text]]
-                if let json = try? JSONSerialization.data(withJSONObject: out, options: [.sortedKeys, .withoutEscapingSlashes]) { ctx.output(String(decoding: json, as: UTF8.self)) }
+                jsonText(["hookSpecificOutput": ["hookEventName": "SessionStart", "additionalContext": text]]).map(ctx.output)
             }
-            return ok
+            return .ok
         }
         let agent = (payload["agent_id"] as? String).flatMap { $0.isEmpty ? nil : agentKey($0) }
         let agentType = (payload["agent_type"] as? String).flatMap { $0.isEmpty ? nil : $0 }
@@ -44,19 +42,19 @@ enum HookCommand {
         var blocking: String?
         switch name {
         case "Notification":
-            guard let type = payload["notification_type"] as? String, inputNotifications.contains(type) else { return ok }
+            guard let type = payload["notification_type"] as? String, inputNotifications.contains(type) else { return .ok }
             ops = [.wait(task: nil, attempt: agent, reason: .input, note: TaskText.clean(payload["message"] as? String, limit: 160) ?? type)]
         case "PermissionRequest":
             ops = [.wait(task: nil, attempt: agent, reason: .input, note: TaskText.clean(payload["tool_name"] as? String, limit: 80).map { "permission for \($0)" } ?? "permission")]
         case "UserPromptSubmit":
             ops = [.resume]
         case "SubagentStart":
-            guard let agent else { return ok }
+            guard let agent else { return .ok }
             // No title: the observer's (the agent's description) is better, and the fold falls back to the type.
             ops = [.attempt(.init(key: agent, kind: .agent, agentType: agentType))]
         case "SubagentStop":
             // The harness's own helpers (prompt suggestions, /btw) stop with no agent type.
-            guard let agent, agentType != nil else { return ok }
+            guard let agent, agentType != nil else { return .ok }
             ops = [.attemptEnd(attempt: agent, outcome: .ok)]
         case "Stop":
             // Work still running in the background (agents, shells) is a fine reason to stop.
@@ -68,11 +66,11 @@ enum HookCommand {
         case "SessionEnd":
             ops = [.end]
         default:
-            return ok
+            return .ok
         }
         // Lifecycle noise alone doesn't start a run: only agents, or a run already declared, do.
         let creates = ops.contains { if case .attempt = $0 { true } else { false } }
-        guard exists || creates else { return ok }
+        guard exists || creates else { return .ok }
         var events = ops.map { TaskEvent(at: now, run: run, source: .hook, op: $0) }
         let cwd = (payload["cwd"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         let host = RunResolver.host(environment: ctx.environment)
@@ -89,11 +87,8 @@ enum HookCommand {
             }
         }
         try? ctx.append(events)
-        if let reason = blocking {
-            let out = try? JSONSerialization.data(withJSONObject: ["decision": "block", "reason": reason], options: [.sortedKeys, .withoutEscapingSlashes])
-            ctx.output(out.map { String(decoding: $0, as: UTF8.self) } ?? "")
-        }
-        return ok
+        if let reason = blocking { ctx.output(jsonText(["decision": "block", "reason": reason]) ?? "") }
+        return .ok
     }
 
     /// The reason to send the agent back, when declared tasks are still running with nobody on
@@ -173,20 +168,20 @@ enum HooksCommand {
     static func run(_ args: [String], ctx: TaskContext, executable: String? = nil) -> Int32 {
         if args.first == "--help" || args.first == "-h" {
             ctx.output(help)
-            return HeadroomCLI.Exit.ok.rawValue
+            return .ok
         }
         let a: Args
         do { a = try Args(args, valued: ["--settings"], flags: ["--project", "--codex", "--enforce", "--instructions", "--help", "-h"]) } catch {
             ctx.error("headroom hooks: \(error.message)")
-            return HeadroomCLI.Exit.usage.rawValue
+            return .usage
         }
         if a.has("--help") || a.has("-h") {
             ctx.output(help)
-            return HeadroomCLI.Exit.ok.rawValue
+            return .ok
         }
         guard a.positional.count == 1, let verb = a.positional.first, ["install", "uninstall", "status"].contains(verb) else {
             ctx.output(help)
-            return HeadroomCLI.Exit.usage.rawValue
+            return .usage
         }
         let env = ctx.environment
         let userHome = URL(fileURLWithPath: env["HOME"] ?? NSHomeDirectory(), isDirectory: true)
@@ -198,15 +193,14 @@ enum HooksCommand {
         switch verb {
         case "status":
             ctx.output(status(harness, settings: url, userHome: userHome, ctx: ctx, flag: flag))
-            return HeadroomCLI.Exit.ok.rawValue
+            return .ok
         case "install":
             let binary = executable ?? HookInstaller.defaultBinary(userHome: userHome) ?? ownPath()
             do {
                 ctx.output(try HookInstaller.install(harness, enforce: a.has("--enforce"), binary: binary, settings: url))
                 if a.has("--instructions") { ctx.output(try AgentInstructions.add(harness, userHome: userHome, environment: env)) }
             } catch {
-                ctx.error("headroom hooks: \(error.message)")
-                return HeadroomCLI.Exit.failure.rawValue
+                return failed(error, ctx)
             }
             ctx.output(ctx.style.dim("  runs: \(HookInstaller.hookCommand(binary: binary, enforce: a.has("--enforce"), harness: harness))"))
             if harness == .codex { ctx.output(ctx.style.dim("  Codex runs new hooks only once you trust them: open /hooks in Codex.")) }
@@ -215,11 +209,15 @@ enum HooksCommand {
                 ctx.output(try HookInstaller.uninstall(harness, settings: url))
                 if a.has("--instructions") { ctx.output(try AgentInstructions.remove(harness, userHome: userHome, environment: env)) }
             } catch {
-                ctx.error("headroom hooks: \(error.message)")
-                return HeadroomCLI.Exit.failure.rawValue
+                return failed(error, ctx)
             }
         }
-        return HeadroomCLI.Exit.ok.rawValue
+        return .ok
+    }
+
+    static func failed(_ error: HookInstaller.Failure, _ ctx: TaskContext) -> Int32 {
+        ctx.error("headroom hooks: \(error.message)")
+        return .failure
     }
 
     /// Wherever this binary really lives.

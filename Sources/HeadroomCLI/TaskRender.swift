@@ -148,7 +148,7 @@ enum TaskRender {
     }
 
     /// One line for `wait --run`: title, state, percent.
-    static func summary(_ r: TaskRun, style: Style) -> String {
+    static func summary(_ r: TaskRun) -> String {
         "\(TaskText.display(r.bestTitle ?? r.project ?? r.id, limit: TaskText.titleLimit)) · \(stateWord(r)) · \(Int((r.progress.done * 100).rounded(.down)))%"
     }
 

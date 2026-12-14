@@ -29,11 +29,11 @@ public enum HeadroomCLI {
         let freeText = ["task", "hooks"].contains(args.first ?? "")
         if args.first == "help" || (!freeText && (args.contains("--help") || args.contains("-h"))) {
             output(usage)
-            return Exit.ok.rawValue
+            return .ok
         }
         if args.first == "--version" || (!freeText && args.contains("--version")) {
             output("headroom \(version)")
-            return Exit.ok.rawValue
+            return .ok
         }
         let json = args.contains("--json")
         let ctx = TaskContext(home: home, environment: environment, now: now, output: output, style: style, input: input, snapshotURL: snapshotURL)
@@ -60,17 +60,17 @@ public enum HeadroomCLI {
             if args.contains("--refresh") { Refresh.request(url: snapshotURL, now: now) }
             guard let snapshot = SnapshotFile.read(from: snapshotURL) else {
                 output(json ? #"{"error":"no_snapshot","message":"Headroom has not written a snapshot yet. Is the app running?"}"# : "No Headroom data yet. Open Headroom.app (it writes \(snapshotURL.path)).")
-                return Exit.noData.rawValue
+                return .noData
             }
             if json {
                 output(jsonOutput(snapshot, now: now()))
             } else {
                 output(Summary.render(snapshot, style: style, now: now()))
             }
-            return Exit.ok.rawValue
+            return .ok
         default:
             output(usage)
-            return Exit.usage.rawValue
+            return .usage
         }
     }
 
@@ -98,35 +98,35 @@ public enum HeadroomCLI {
         guard let data = try? encoder.encode(s), var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return "{}" }
         object["stale"] = !SnapshotFile.writerIsAlive(s)
         object["age_seconds"] = Int(now.timeIntervalSince(s.generatedAt))
-        guard let out = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) else { return "{}" }
-        return String(decoding: out, as: UTF8.self)
+        return jsonText(object, pretty: true) ?? "{}"
     }
 
     // MARK: statusline
 
     static func statusline(_ args: [String], style: Style, output: (String) -> Void, url: URL, now: Date, tasks: TaskContext) -> Int32 {
-        // `--flag VALUE` or `--flag=VALUE`, as `wait` takes them.
-        func value(_ flag: String) -> String? {
-            if let inline = args.first(where: { $0.hasPrefix(flag + "=") }) { return String(inline.dropFirst(flag.count + 1)) }
-            return args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
-        }
-        let format = StatusLine.Format(rawValue: value("--format") ?? "claude") ?? .claude
-        let only = value("--provider").flatMap(Provider.init(rawValue:))
+        let format = StatusLine.Format(rawValue: args.value(of: "--format") ?? "claude") ?? .claude
+        let only = args.value(of: "--provider").flatMap(Provider.init(rawValue:))
         guard let s = SnapshotFile.read(from: url) else {
             output("Headroom: no data")
-            return Exit.noData.rawValue
+            return .noData
         }
         var line = StatusLine.render(s, format: format, only: only, colors: style.colors, now: now)
         // Claude Code pipes its session JSON in; its `session_id` names the run when nothing else does.
         let piped = format == .claude ? tasks.input.readPiped() : nil
         let session = piped.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }?["session_id"] as? String
-        if let run = RunResolver.resolve(flag: value("--run"), environment: tasks.environment, session: session, home: tasks.home),
+        if let run = RunResolver.resolve(flag: args.value(of: "--run"), environment: tasks.environment, session: session, home: tasks.home),
            let r = TaskStore(home: tasks.home).run(run, now: now), !r.nodes.isEmpty, r.isActive(now: now) {
             line += "  " + TaskRender.statusSegment(r, format: format, colors: style.colors)
         }
         output(line)
-        return Exit.ok.rawValue
+        return .ok
     }
+}
+
+/// The exit codes as every command returns them: `return .usage`.
+extension Int32 {
+    static let ok = HeadroomCLI.Exit.ok.rawValue, failure = HeadroomCLI.Exit.failure.rawValue, usage = HeadroomCLI.Exit.usage.rawValue
+    static let timeout = HeadroomCLI.Exit.timeout.rawValue, noData = HeadroomCLI.Exit.noData.rawValue
 }
 
 /// ANSI styling; honors NO_COLOR and plain pipes.

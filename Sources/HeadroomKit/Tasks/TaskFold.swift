@@ -342,13 +342,13 @@ struct RunBuilder {
         switch e.op {
         case .meta(let t, let p, let h, let host, let cwd, let sessionTitle, let repo, let branch):
             if let t = TaskText.title(t) { title = t; titleAt = e.at }
-            if let p = TaskText.title(p) { project = p }
-            if let h = TaskText.title(h) { harness = h }
-            if let host = TaskText.clean(host, limit: 400) { self.host = host }
-            if let cwd = TaskText.clean(cwd, limit: 2048) { self.cwd = cwd }
-            if let sessionTitle = TaskText.title(sessionTitle) { self.sessionTitle = sessionTitle }
-            if let repo = TaskText.clean(repo, limit: 400) { self.repo = repo }
-            if let branch = TaskText.clean(branch, limit: 400) { self.branch = branch }
+            project = TaskText.title(p) ?? project
+            harness = TaskText.title(h) ?? harness
+            self.host = TaskText.clean(host, limit: 400) ?? self.host
+            self.cwd = TaskText.clean(cwd, limit: 2048) ?? self.cwd
+            self.sessionTitle = TaskText.title(sessionTitle) ?? self.sessionTitle
+            self.repo = TaskText.clean(repo, limit: 400) ?? self.repo
+            self.branch = TaskText.clean(branch, limit: 400) ?? self.branch
         case .add(let spec):
             let existed = tasks[spec.id] != nil
             if byAgent || byPerson, TaskPath.isValid(spec.id), tasks[TaskPath.components(spec.id)[0]] == nil, planFinished() {
@@ -574,10 +574,12 @@ struct RunBuilder {
 
     /// Opens or closes the spans waiting for input and for a limit.
     mutating func noteWaits(at: Date) {
-        let input = runWait?.reason == .input || waitCounts[TaskWaitReason.input.urgency] > 0
-        let limit = runWait?.reason == .limit || waitCounts[TaskWaitReason.limit.urgency] > 0
-        if input, inputOpen == nil { inputOpen = at } else if !input, let s = inputOpen { inputSpans.append(Span(start: s, end: at)); inputOpen = nil }
-        if limit, limitOpen == nil { limitOpen = at } else if !limit, let s = limitOpen { limitSpans.append(Span(start: s, end: at)); limitOpen = nil }
+        func note(_ waiting: Bool, _ open: inout Date?, _ spans: inout [Span]) {
+            if waiting, open == nil { open = at } else if !waiting, let s = open { spans.append(Span(start: s, end: at)); open = nil }
+        }
+        func waiting(_ reason: TaskWaitReason) -> Bool { runWait?.reason == reason || waitCounts[reason.urgency] > 0 }
+        note(waiting(.input), &inputOpen, &inputSpans)
+        note(waiting(.limit), &limitOpen, &limitSpans)
     }
 
     /// Something happened on `path`; `work` when it was work on it (not declaring or closing a
@@ -671,10 +673,11 @@ struct RunBuilder {
             activity(onAttempt: spec.key, at: at)
             return
         }
+        let fresh = TaskAttempt(key: spec.key, kind: spec.kind, agentType: spec.agentType, model: spec.model, provider: spec.provider,
+                                title: title, parentKey: spec.parentKey, startedAt: at)
         if spec.kind == .session {
             // The orchestrator: tracked for activity and tokens, never a task of its own.
-            attempts[spec.key] = Att(attempt: TaskAttempt(key: spec.key, kind: .session, agentType: spec.agentType, model: spec.model, provider: spec.provider,
-                                                          title: title, parentKey: spec.parentKey, startedAt: at), task: "")
+            attempts[spec.key] = Att(attempt: fresh, task: "")
             touchRun(at)
             orchestratorActive(at: at)
             return
@@ -696,8 +699,7 @@ struct RunBuilder {
                 insert(r)
             }
         }
-        attempts[spec.key] = Att(attempt: TaskAttempt(key: spec.key, kind: spec.kind, agentType: spec.agentType, model: spec.model, provider: spec.provider,
-                                                      title: title, parentKey: spec.parentKey, startedAt: at), task: task)
+        attempts[spec.key] = Att(attempt: fresh, task: task)
         attach(spec.key, to: task, at: at)
     }
 
@@ -834,8 +836,7 @@ struct RunBuilder {
         let why = TaskText.note(reason) ?? "Abandoned"
         for id in order {
             let r = tasks[id]!
-            let (state, _, _, _) = leafState(r, r.attemptKeys.compactMap { attempts[$0]?.attempt }, gone: false)
-            guard !state.isTerminal else { continue }
+            guard !leafState(r, r.attemptKeys.compactMap { attempts[$0]?.attempt }, gone: false).0.isTerminal else { continue }
             setMark(id, .terminal(.cancelled), at: at)
             tasks[id]!.note = why
         }
@@ -965,16 +966,15 @@ struct RunBuilder {
             let active = atts.filter(\.isActive)
             let summary = TaskAttemptsSummary(count: atts.count, active: active.count, retries: r.retries, last: atts.max { $0.startedAt < $1.startedAt })
 
-            var node = TaskNode(id: id, title: r.title, parent: parent, depth: depth, state: .planned, waitReason: nil, stale: false, progress: .zero,
-                                effort: r.effort, importance: r.importance, declared: r.declared, confirmed: true, leaf: parts.isEmpty, counted: true,
-                                steps: r.steps, fraction: r.fraction, note: r.note, waitNote: r.waitNote, evidence: r.evidence, failure: r.failure,
-                                attempts: summary, tokens: tokens, startedAt: r.startedAt, endedAt: nil, lastActivityAt: lastActive,
-                                workingSeconds: Spans.measure(spans))
+            var node = TaskNode(id: id, title: r.title, parent: parent, depth: depth, state: .planned, effort: r.effort, importance: r.importance,
+                                declared: r.declared, leaf: parts.isEmpty, steps: r.steps, fraction: r.fraction, note: r.note, waitNote: r.waitNote,
+                                evidence: r.evidence, failure: r.failure, attempts: summary, tokens: tokens, startedAt: r.startedAt,
+                                lastActivityAt: lastActive, workingSeconds: Spans.measure(spans))
             var calc = Calc(node: node, kids: kids, parts: parts.map(\.node.id), spans: spans, liveAt: liveAt)
             let lost: Set<TaskState> = [.failed, .cancelled, .partial]
             if parts.isEmpty {
-                let (state, reason, confirmed, ended) = leafState(r, atts, gone: gone)
-                node.state = state; node.waitReason = reason; node.confirmed = confirmed; node.endedAt = ended
+                (node.state, node.waitReason, node.confirmed, node.endedAt) = leafState(r, atts, gone: gone)
+                let state = node.state
                 let replaced = state == .failed && replacement(of: r) != nil
                 if replaced { node.replacedBy = r.replacedBy }
                 // Skipped and cancelled work was set aside on purpose (the plan changed): it leaves the
@@ -994,12 +994,11 @@ struct RunBuilder {
                 if !planned || inEarlier, r.ownerAttempt != nil, !atts.isEmpty {
                     // An undeclared agent that spawned agents is one unit of work beside them.
                     var own = node
-                    let (state, reason, confirmed, ended) = leafState(r, atts, gone: gone)
-                    own.state = state; own.waitReason = reason; own.confirmed = confirmed; own.endedAt = ended
+                    (own.state, own.waitReason, own.confirmed, own.endedAt) = leafState(r, atts, gone: gone)
                     own.effort = TaskEffort.defaultWeight; own.leaf = true
-                    own.counted = state != .skipped
+                    own.counted = own.state != .skipped
                     own.tokens = ownTokens
-                    if own.counted, state == .done { ownDone = 1 }
+                    if own.state == .done { ownDone = 1 }
                     states.append(own)
                     calc.own = Own(node: own, working: Spans.measure(Spans.normalized(r.stretches)))
                 }
@@ -1013,7 +1012,7 @@ struct RunBuilder {
                 node.effort = r.effortSet || sum <= 0 ? r.effort : sum
                 node.counted = !weighed.isEmpty && !(r.importance == .optional && lost.contains(node.state))
                 calc.doneLeaves = parts.reduce(ownDone) { $0 + $1.doneLeaves }
-                calc.critical = parts.reduce(TaskMustHaves(done: 0, total: 0)) { TaskMustHaves(done: $0.done + $1.critical.done, total: $0.total + $1.critical.total) }
+                calc.critical = mustHaves(parts)
             }
             if isHelper(id, inEarlier: inEarlier) { node.counted = false }
             node.stale = node.state == .running && now.timeIntervalSince(calc.liveAt) > staleAfter
@@ -1079,8 +1078,7 @@ struct RunBuilder {
         }
         if !pastJobs.isEmpty { uncount(TaskFold.sessionID) }
 
-        var root = TaskNode(id: "", title: title ?? id, parent: nil, depth: -1, state: .planned, waitReason: nil, stale: false, progress: .zero,
-                            effort: 1, importance: .normal, declared: true, confirmed: true, leaf: top.isEmpty, counted: true, attempts: TaskAttemptsSummary(),
+        var root = TaskNode(id: "", title: title ?? id, depth: -1, state: .planned, effort: 1, leaf: top.isEmpty,
                             tokens: attempts.values.reduce(Int64(0)) { $0 + $1.attempt.tokens }, share: 1,
                             workingSeconds: Spans.measure(Spans.normalized(runStretches)))
         if !top.isEmpty {
@@ -1089,7 +1087,7 @@ struct RunBuilder {
         }
         var rootCalc = Calc(node: root, liveAt: lastActivity)
         rootCalc.doneLeaves = top.reduce(0) { $0 + $1.doneLeaves }
-        rootCalc.critical = top.reduce(TaskMustHaves(done: 0, total: 0)) { TaskMustHaves(done: $0.done + $1.critical.done, total: $0.total + $1.critical.total) }
+        rootCalc.critical = mustHaves(top)
 
         // Display order: depth first, children in the order they appeared.
         var nodes: [TaskNode] = []
@@ -1100,6 +1098,10 @@ struct RunBuilder {
         }
         for r in rootIDs { walk(r) }
         return Derived(root: rootCalc, nodes: nodes)
+    }
+
+    func mustHaves(_ calcs: [Calc]) -> TaskMustHaves {
+        TaskMustHaves(done: calcs.reduce(0) { $0 + $1.critical.done }, total: calcs.reduce(0) { $0 + $1.critical.total })
     }
 
     func leafState(_ r: Rec, _ atts: [TaskAttempt], gone: Bool) -> (TaskState, TaskWaitReason?, Bool, Date?) {
@@ -1278,8 +1280,10 @@ struct RunBuilder {
         // Where the time went: waiting on a person first, then on a limit, then working, then idle.
         let live = !state.isTerminal && state != .stopped
         let end = live ? max(now, updatedAt) : updatedAt
-        let input = Spans.clip(Spans.normalized(inputSpans + (inputOpen.map { [Span(start: $0, end: end)] } ?? [])), from: startedAt, to: end)
-        let limit = Spans.clip(Spans.normalized(limitSpans + (limitOpen.map { [Span(start: $0, end: end)] } ?? [])), from: startedAt, to: end)
+        func waited(_ closed: [Span], _ open: Date?) -> [Span] {
+            Spans.clip(Spans.normalized(closed + (open.map { [Span(start: $0, end: end)] } ?? [])), from: startedAt, to: end)
+        }
+        let input = waited(inputSpans, inputOpen), limit = waited(limitSpans, limitOpen)
         let work = Spans.clip(Spans.normalized(runStretches), from: startedAt, to: end)
         let working = Spans.subtract(work, Spans.normalized(input + limit))
         var time = TaskTimeSplit(working: Spans.measure(working), waitingInput: Spans.measure(input),

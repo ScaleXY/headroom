@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 @testable import HeadroomCLI
-import HeadroomKit
+@testable import HeadroomKit
 
 /// A temporary Headroom home and a fixed clock.
 final class Home: @unchecked Sendable {

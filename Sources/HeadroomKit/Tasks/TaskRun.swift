@@ -5,33 +5,33 @@ public struct TaskNode: Codable, Sendable, Hashable, Identifiable {
     public var id: String
     public var title: String
     public var parent: String?
-    public var depth: Int
+    public var depth = 0
     public var state: TaskState
     public var waitReason: TaskWaitReason?
     /// Running with no activity anywhere beneath it for longer than the fold's threshold. An
     /// overlay on `state`, not a state.
-    public var stale: Bool
-    public var progress: TaskProgress
-    public var effort: Double
-    public var importance: TaskImportance
+    public var stale = false
+    public var progress = TaskProgress.zero
+    public var effort = TaskEffort.defaultWeight
+    public var importance = TaskImportance.normal
     /// The agent named this task; false for implicit groups and for agents nobody declared.
-    public var declared: Bool
+    public var declared = true
     /// False when the state was inferred from the agents on it ending, not declared.
-    public var confirmed: Bool
+    public var confirmed = true
     /// Has no children that count, so its own steps, fraction and attempts make its progress.
-    public var leaf: Bool
+    public var leaf = true
     /// Counts in its parent's progress (skipped tasks, failed optional ones and helper agents under
     /// a declared task don't).
-    public var counted: Bool
+    public var counted = true
     public var steps: TaskSteps?
     public var fraction: Double?
     public var note: String?
     public var waitNote: String?
     public var evidence: String?
     public var failure: String?
-    public var attempts: TaskAttemptsSummary
+    public var attempts = TaskAttemptsSummary()
     /// Tokens spent on this task, its helpers and its children.
-    public var tokens: Int64
+    public var tokens: Int64 = 0
     public var startedAt: Date?
     public var endedAt: Date?
     public var lastActivityAt: Date?
@@ -39,26 +39,13 @@ public struct TaskNode: Codable, Sendable, Hashable, Identifiable {
     /// tasks: counted leaves' shares sum to 1. 0 for nodes that don't count. In a run with no plan,
     /// an agent that spawned others is a group that also counts as one unit of its own: that part
     /// is its share less its children's.
-    public var share: Double
+    public var share = 0.0
     /// Seconds of work on this task (its own and its children's activity, gaps excluded).
-    public var workingSeconds: Double
+    public var workingSeconds = 0.0
     /// A failed task another one took over from (`task.fail --instead`, or a failure whose reason
     /// says so followed at once by a new task): that task's id. It doesn't count against the run
     /// unless its replacement fails too.
     public var replacedBy: String?
-
-    public init(id: String, title: String, parent: String? = nil, depth: Int = 0, state: TaskState, waitReason: TaskWaitReason? = nil, stale: Bool = false,
-                progress: TaskProgress = .zero, effort: Double = TaskEffort.defaultWeight, importance: TaskImportance = .normal, declared: Bool = true,
-                confirmed: Bool = true, leaf: Bool = true, counted: Bool = true, steps: TaskSteps? = nil, fraction: Double? = nil, note: String? = nil,
-                waitNote: String? = nil, evidence: String? = nil, failure: String? = nil, attempts: TaskAttemptsSummary = TaskAttemptsSummary(),
-                tokens: Int64 = 0, startedAt: Date? = nil, endedAt: Date? = nil, lastActivityAt: Date? = nil, share: Double = 0, workingSeconds: Double = 0) {
-        self.id = id; self.title = title; self.parent = parent; self.depth = depth; self.state = state; self.waitReason = waitReason
-        self.stale = stale; self.progress = progress; self.effort = effort; self.importance = importance; self.declared = declared
-        self.confirmed = confirmed; self.leaf = leaf; self.counted = counted; self.steps = steps; self.fraction = fraction; self.note = note
-        self.waitNote = waitNote; self.evidence = evidence; self.failure = failure; self.attempts = attempts; self.tokens = tokens
-        self.startedAt = startedAt; self.endedAt = endedAt; self.lastActivityAt = lastActivityAt; self.share = share; self.workingSeconds = workingSeconds
-        self.replacedBy = nil
-    }
 
     public var attention: TaskAttention { TaskAttention(state: state, waitReason: waitReason, stale: stale) }
 
@@ -74,40 +61,31 @@ public struct TaskNode: Codable, Sendable, Hashable, Identifiable {
         case workingSeconds = "working_seconds"
         case replacedBy = "replaced_by"
     }
+}
 
+extension TaskNode {
     /// Older feeds lack `share` and `working_seconds`: they read as 0.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.init(id: try c.decode(String.self, forKey: .id), title: try c.decode(String.self, forKey: .title),
-                  parent: try c.decodeIfPresent(String.self, forKey: .parent), depth: try c.decode(Int.self, forKey: .depth),
-                  state: try c.decode(TaskState.self, forKey: .state), waitReason: try c.decodeIfPresent(TaskWaitReason.self, forKey: .waitReason),
-                  stale: try c.decode(Bool.self, forKey: .stale), progress: try c.decode(TaskProgress.self, forKey: .progress),
-                  effort: try c.decode(Double.self, forKey: .effort), importance: try c.decode(TaskImportance.self, forKey: .importance),
-                  declared: try c.decode(Bool.self, forKey: .declared), confirmed: try c.decode(Bool.self, forKey: .confirmed),
-                  leaf: try c.decode(Bool.self, forKey: .leaf), counted: try c.decode(Bool.self, forKey: .counted),
-                  steps: try c.decodeIfPresent(TaskSteps.self, forKey: .steps), fraction: try c.decodeIfPresent(Double.self, forKey: .fraction),
-                  note: try c.decodeIfPresent(String.self, forKey: .note), waitNote: try c.decodeIfPresent(String.self, forKey: .waitNote),
-                  evidence: try c.decodeIfPresent(String.self, forKey: .evidence), failure: try c.decodeIfPresent(String.self, forKey: .failure),
-                  attempts: try c.decode(TaskAttemptsSummary.self, forKey: .attempts), tokens: try c.decode(Int64.self, forKey: .tokens),
-                  startedAt: try c.decodeIfPresent(Date.self, forKey: .startedAt), endedAt: try c.decodeIfPresent(Date.self, forKey: .endedAt),
-                  lastActivityAt: try c.decodeIfPresent(Date.self, forKey: .lastActivityAt),
-                  share: try c.decodeIfPresent(Double.self, forKey: .share) ?? 0,
-                  workingSeconds: try c.decodeIfPresent(Double.self, forKey: .workingSeconds) ?? 0)
-        replacedBy = try c.decodeIfPresent(String.self, forKey: .replacedBy)
+        self.init(id: try c.required(.id), title: try c.required(.title), parent: try c.optional(.parent), depth: try c.required(.depth),
+                  state: try c.required(.state), waitReason: try c.optional(.waitReason), stale: try c.required(.stale),
+                  progress: try c.required(.progress), effort: try c.required(.effort), importance: try c.required(.importance),
+                  declared: try c.required(.declared), confirmed: try c.required(.confirmed), leaf: try c.required(.leaf),
+                  counted: try c.required(.counted), steps: try c.optional(.steps), fraction: try c.optional(.fraction), note: try c.optional(.note),
+                  waitNote: try c.optional(.waitNote), evidence: try c.optional(.evidence), failure: try c.optional(.failure),
+                  attempts: try c.required(.attempts), tokens: try c.required(.tokens), startedAt: try c.optional(.startedAt),
+                  endedAt: try c.optional(.endedAt), lastActivityAt: try c.optional(.lastActivityAt), share: try c.optional(.share) ?? 0,
+                  workingSeconds: try c.optional(.workingSeconds) ?? 0, replacedBy: try c.optional(.replacedBy))
     }
 }
 
 public struct TaskAttemptsSummary: Codable, Sendable, Hashable {
-    public var count: Int
-    public var active: Int
+    public var count = 0
+    public var active = 0
     /// New attempts after the first, plus reopenings after a terminal state.
-    public var retries: Int
+    public var retries = 0
     /// The most recently started attempt.
     public var last: TaskAttempt?
-
-    public init(count: Int = 0, active: Int = 0, retries: Int = 0, last: TaskAttempt? = nil) {
-        self.count = count; self.active = active; self.retries = retries; self.last = last
-    }
 }
 
 /// One run folded from its events. Written to `tasks.json`.
@@ -253,35 +231,20 @@ public struct TaskRun: Codable, Sendable, Hashable, Identifiable {
     /// `finished_earlier` is optional for the same reason.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        let nodes = try c.decode([TaskNode].self, forKey: .nodes)
-        self.init(id: try c.decode(String.self, forKey: .id), title: try c.decode(String.self, forKey: .title),
-                  project: try c.decodeIfPresent(String.self, forKey: .project), harness: try c.decodeIfPresent(String.self, forKey: .harness),
-                  startedAt: try c.decode(Date.self, forKey: .startedAt), updatedAt: try c.decode(Date.self, forKey: .updatedAt),
-                  state: try c.decode(TaskRunState.self, forKey: .state), waitReason: try c.decodeIfPresent(TaskWaitReason.self, forKey: .waitReason),
-                  stale: try c.decode(Bool.self, forKey: .stale), progress: try c.decode(TaskProgress.self, forKey: .progress),
-                  mustHaves: try c.decode(TaskMustHaves.self, forKey: .mustHaves), etaSeconds: try c.decodeIfPresent(Double.self, forKey: .etaSeconds),
-                  tokens: try c.decode(Int64.self, forKey: .tokens), scopeChanges: try c.decode(Int.self, forKey: .scopeChanges),
-                  warning: try c.decodeIfPresent(String.self, forKey: .warning),
-                  hasDeclaredTasks: try c.decodeIfPresent(Bool.self, forKey: .hasDeclaredTasks), nodes: nodes,
-                  finishedEarlier: try c.decodeIfPresent(Int.self, forKey: .finishedEarlier),
-                  hidden: try c.decodeIfPresent(Bool.self, forKey: .hidden) ?? false,
-                  abandoned: try c.decodeIfPresent(Bool.self, forKey: .abandoned) ?? false,
-                  question: try c.decodeIfPresent(TaskQuestion.self, forKey: .question),
-                  time: try c.decodeIfPresent(TaskTimeSplit.self, forKey: .time) ?? .zero,
-                  etaLowSeconds: try c.decodeIfPresent(Double.self, forKey: .etaLowSeconds),
-                  etaHighSeconds: try c.decodeIfPresent(Double.self, forKey: .etaHighSeconds),
-                  tokensByModel: try c.decodeIfPresent([String: Int64].self, forKey: .tokensByModel) ?? [:],
-                  recentTokensPerHour: try c.decodeIfPresent(Double.self, forKey: .recentTokensPerHour),
-                  tokensToFinish: try c.decodeIfPresent(Int64.self, forKey: .tokensToFinish),
-                  limitOutlook: try c.decodeIfPresent(TaskLimitOutlook.self, forKey: .limitOutlook),
-                  mirrored: try c.decodeIfPresent(Bool.self, forKey: .mirrored) ?? false,
-                  host: try c.decodeIfPresent(String.self, forKey: .host), cwd: try c.decodeIfPresent(String.self, forKey: .cwd),
-                  sessionTitle: try c.decodeIfPresent(String.self, forKey: .sessionTitle),
-                  repo: try c.decodeIfPresent(String.self, forKey: .repo), branch: try c.decodeIfPresent(String.self, forKey: .branch),
-                  left: try c.decodeIfPresent(Bool.self, forKey: .left) ?? false,
-                  turnEndedAt: try c.decodeIfPresent(Date.self, forKey: .turnEndedAt),
-                  turnSeconds: try c.decodeIfPresent(Double.self, forKey: .turnSeconds),
-                  jobs: try c.decodeIfPresent(Int.self, forKey: .jobs))
+        self.init(id: try c.required(.id), title: try c.required(.title), project: try c.optional(.project), harness: try c.optional(.harness),
+                  startedAt: try c.required(.startedAt), updatedAt: try c.required(.updatedAt), state: try c.required(.state),
+                  waitReason: try c.optional(.waitReason), stale: try c.required(.stale), progress: try c.required(.progress),
+                  mustHaves: try c.required(.mustHaves), etaSeconds: try c.optional(.etaSeconds), tokens: try c.required(.tokens),
+                  scopeChanges: try c.required(.scopeChanges), warning: try c.optional(.warning), hasDeclaredTasks: try c.optional(.hasDeclaredTasks),
+                  nodes: try c.required(.nodes), finishedEarlier: try c.optional(.finishedEarlier), hidden: try c.optional(.hidden) ?? false,
+                  abandoned: try c.optional(.abandoned) ?? false, question: try c.optional(.question), time: try c.optional(.time) ?? .zero,
+                  etaLowSeconds: try c.optional(.etaLowSeconds), etaHighSeconds: try c.optional(.etaHighSeconds),
+                  tokensByModel: try c.optional(.tokensByModel) ?? [:], recentTokensPerHour: try c.optional(.recentTokensPerHour),
+                  tokensToFinish: try c.optional(.tokensToFinish), limitOutlook: try c.optional(.limitOutlook),
+                  mirrored: try c.optional(.mirrored) ?? false, host: try c.optional(.host), cwd: try c.optional(.cwd),
+                  sessionTitle: try c.optional(.sessionTitle), repo: try c.optional(.repo), branch: try c.optional(.branch),
+                  left: try c.optional(.left) ?? false, turnEndedAt: try c.optional(.turnEndedAt), turnSeconds: try c.optional(.turnSeconds),
+                  jobs: try c.optional(.jobs))
     }
 }
 

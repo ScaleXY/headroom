@@ -49,10 +49,7 @@ public struct WidgetFeed: Codable, Sendable, Hashable {
     }
 
     public static func read(from url: URL = url) -> WidgetFeed? {
-        guard let data = try? Data(contentsOf: url),
-              let feed = try? SnapshotFile.decoder().decode(WidgetFeed.self, from: data),
-              feed.schema == currentSchema else { return nil }
-        return feed
+        SnapshotFile.read(WidgetFeed.self, from: url).flatMap { $0.schema == currentSchema ? $0 : nil }
     }
 }
 

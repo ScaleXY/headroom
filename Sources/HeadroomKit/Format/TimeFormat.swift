@@ -127,24 +127,12 @@ public enum TimeFormat {
 
     /// "today at 12:30 PM", "tomorrow at 6 AM", "Friday 4 PM", "Oct 22 at 4 PM".
     public static func relative(_ date: Date, now: Date, calendar: Calendar, locale: Locale) -> String {
-        let time = shortClock(date, calendar: calendar, locale: locale)
-        switch dayOffset(date, now: now, calendar: calendar) {
-        case 0: return "today at " + time
-        case 1: return "tomorrow at " + time
-        case 2...6: return weekdayLong(date, calendar: calendar, locale: locale) + " " + time
-        default: return monthDay(date, calendar: calendar, locale: locale) + " at " + time
-        }
+        dayTime(date, now: now, calendar: calendar, locale: locale, weekday: weekdayLong, joiner: " at ")
     }
 
     /// "Wed 6 PM" style used inside sentences ("you run out Wed 6 PM"); "today 6 PM" / "tomorrow 6 PM" nearby.
     public static func shortDayTime(_ date: Date, now: Date, calendar: Calendar, locale: Locale) -> String {
-        let time = shortClock(date, calendar: calendar, locale: locale)
-        switch dayOffset(date, now: now, calendar: calendar) {
-        case 0: return "today " + time
-        case 1: return "tomorrow " + time
-        case 2...6: return weekdayShort(date, calendar: calendar, locale: locale) + " " + time
-        default: return monthDay(date, calendar: calendar, locale: locale) + " " + time
-        }
+        dayTime(date, now: now, calendar: calendar, locale: locale, weekday: weekdayShort)
     }
 
     /// "resets 12:30 PM" today, "resets Wed 12:30 PM" later in the week.
@@ -157,31 +145,30 @@ public enum TimeFormat {
 
     /// "Friday 4 PM" within the week, "today 4 PM" / "tomorrow 4 PM" nearby, "Oct 22 4 PM" further out.
     public static func weekdayOrDay(_ date: Date, now: Date, calendar: Calendar, locale: Locale) -> String {
-        let time = shortClock(date, calendar: calendar, locale: locale)
-        switch dayOffset(date, now: now, calendar: calendar) {
-        case 0: return "today " + time
-        case 1: return "tomorrow " + time
-        case 2...6: return weekdayLong(date, calendar: calendar, locale: locale) + " " + time
-        default: return monthDay(date, calendar: calendar, locale: locale) + " " + time
-        }
+        dayTime(date, now: now, calendar: calendar, locale: locale, weekday: weekdayLong)
     }
 
     /// The Limits card's renewal tag, second line: "Fri 2 PM", "tomorrow 6 AM", "today 4 PM",
     /// "Oct 27 8 AM" a week or more out. A 24-hour clock keeps its minutes ("Fri 14:00"), where a
-    /// bare hour would read as a date.
+    /// bare hour would read as a date: `shortClock` already does.
     public static func renewAt(_ date: Date, now: Date, calendar: Calendar, locale: Locale) -> String {
-        let hourFormat = DateFormatter.dateFormat(fromTemplate: "j", options: 0, locale: locale) ?? "h a"
-        let twelveHour = hourFormat.contains("a")
-        let time = twelveHour ? shortClock(date, calendar: calendar, locale: locale) : clock(date, calendar: calendar, locale: locale)
-        switch dayOffset(date, now: now, calendar: calendar) {
-        case 0: return "today " + time
-        case 1: return "tomorrow " + time
-        case 2...6: return weekdayShort(date, calendar: calendar, locale: locale) + " " + time
-        default: return monthDay(date, calendar: calendar, locale: locale) + " " + time
-        }
+        shortDayTime(date, now: now, calendar: calendar, locale: locale)
     }
 
     // MARK: Private
+
+    /// The day in words, then the short clock: today, tomorrow, the weekday for the rest of the
+    /// week, the date after that. `joiner` goes between the two, except after a weekday.
+    private static func dayTime(_ date: Date, now: Date, calendar: Calendar, locale: Locale, weekday: (Date, Calendar, Locale) -> String,
+                                joiner: String = " ") -> String {
+        let time = shortClock(date, calendar: calendar, locale: locale)
+        return switch dayOffset(date, now: now, calendar: calendar) {
+        case 0: "today" + joiner + time
+        case 1: "tomorrow" + joiner + time
+        case 2...6: weekday(date, calendar, locale) + " " + time
+        default: monthDay(date, calendar: calendar, locale: locale) + joiner + time
+        }
+    }
 
     private static func style(_ calendar: Calendar, _ locale: Locale) -> Date.FormatStyle {
         Date.FormatStyle(date: .omitted, time: .omitted, locale: locale, calendar: calendar, timeZone: calendar.timeZone)

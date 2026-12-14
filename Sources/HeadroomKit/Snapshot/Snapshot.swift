@@ -93,23 +93,9 @@ public struct WeeklySnapshot: Codable, Sendable, Hashable {
         self.runsOutAt = runsOutAt; self.unusedAtReset = unusedAtReset; self.verdict = verdict
     }
 
-    public var pacingState: PacingState {
-        switch state {
-        case "plenty": .plenty
-        case "tight": .tight
-        case "very_tight": .veryTight
-        default: .onPace
-        }
-    }
-
-    public static func stateCode(_ s: PacingState) -> String {
-        switch s {
-        case .plenty: "plenty"
-        case .onPace: "on_pace"
-        case .tight: "tight"
-        case .veryTight: "very_tight"
-        }
-    }
+    static let stateCodes = ["plenty", "on_pace", "tight", "very_tight"]
+    public var pacingState: PacingState { Self.stateCodes.firstIndex(of: state).flatMap(PacingState.init) ?? .onPace }
+    public static func stateCode(_ s: PacingState) -> String { stateCodes[s.rawValue] }
 
     enum CodingKeys: String, CodingKey {
         case label, used, left, state, multiple, cells, hourglass, verdict
@@ -144,13 +130,9 @@ public struct SessionSnapshot: Codable, Sendable, Hashable {
         self.outlook = outlook; self.runsOutAt = runsOutAt; self.leftAtReset = leftAtReset
     }
 
-    public var sessionLevel: SessionLevel {
-        switch level { case "amber": .amber; case "rose": .rose; case "blocked": .blocked; default: .normal }
-    }
-
-    public static func levelCode(_ l: SessionLevel) -> String {
-        switch l { case .normal: "normal"; case .amber: "amber"; case .rose: "rose"; case .blocked: "blocked" }
-    }
+    static let levelCodes = ["normal", "amber", "rose", "blocked"]
+    public var sessionLevel: SessionLevel { Self.levelCodes.firstIndex(of: level).flatMap(SessionLevel.init) ?? .normal }
+    public static func levelCode(_ l: SessionLevel) -> String { levelCodes[l.rawValue] }
 
     public static func outlookCode(_ o: SessionForecast.Outlook) -> String {
         switch o { case .idle: "idle"; case .comfortable: "comfortable"; case .lasts: "lasts"; case .runsOut: "runs_out"; case .blocked: "blocked" }
@@ -240,35 +222,45 @@ public enum SnapshotFile {
     /// Darwin notification the CLI posts to ask the app for fresh limits.
     public static let refreshNotification = "com.scalexy.headroom.refresh"
 
-    public static func decoder() -> JSONDecoder {
+    public static func decoder() -> JSONDecoder { decoder(dates: ISO8601DateFormatter.headroomDate) }
+
+    public static func encoder(pretty: Bool = false) -> JSONEncoder { encoder(dates: ISO8601DateFormatter.headroomString, pretty: pretty) }
+
+    /// Dates as strings, read by `dates`; one it can't read fails the decode.
+    static func decoder(dates: @escaping @Sendable (String) -> Date?) -> JSONDecoder {
         let d = JSONDecoder()
         d.dateDecodingStrategy = .custom { decoder in
             let s = try decoder.singleValueContainer().decode(String.self)
-            if let date = ISO8601DateFormatter.headroomDate(s) { return date }
+            if let date = dates(s) { return date }
             throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "bad date \(s)"))
         }
         return d
     }
 
-    public static func encoder(pretty: Bool = false) -> JSONEncoder {
+    /// Dates as the strings `dates` writes, keys sorted, slashes left alone.
+    static func encoder(dates: @escaping @Sendable (Date) -> String, pretty: Bool = false) -> JSONEncoder {
         let e = JSONEncoder()
         e.dateEncodingStrategy = .custom { date, encoder in
             var c = encoder.singleValueContainer()
-            try c.encode(ISO8601DateFormatter.headroomString(date))
+            try c.encode(dates(date))
         }
         e.outputFormatting = pretty ? [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes] : [.sortedKeys, .withoutEscapingSlashes]
         return e
     }
 
-    public static func read(from url: URL = url) -> Snapshot? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return try? decoder().decode(Snapshot.self, from: data)
+    /// The file at `url` as a `T`; nil when it is missing or doesn't decode.
+    static func read<T: Decodable>(_: T.Type, from url: URL) -> T? {
+        (try? Data(contentsOf: url)).flatMap { try? decoder().decode(T.self, from: $0) }
     }
 
+    public static func read(from url: URL = url) -> Snapshot? { read(Snapshot.self, from: url) }
+
     /// Whether the app that wrote the snapshot is still running.
-    public static func writerIsAlive(_ s: Snapshot) -> Bool {
+    public static func writerIsAlive(_ s: Snapshot) -> Bool { isRunning(s.appPID) }
+
+    static func isRunning(_ pid: Int32) -> Bool {
         #if os(macOS)
-        s.appPID > 0 && kill(s.appPID, 0) == 0
+        pid > 0 && kill(pid, 0) == 0
         #else
         false
         #endif

@@ -29,26 +29,13 @@ public struct TokenCounts: Codable, Sendable, Hashable {
     /// "New only" view: tokens that were not cache reads.
     public var fresh: Int64 { newInput + cacheWrite + output }
 
-    public static func + (a: TokenCounts, b: TokenCounts) -> TokenCounts {
-        TokenCounts(
-            newInput: a.newInput + b.newInput,
-            cacheWrite5m: a.cacheWrite5m + b.cacheWrite5m,
-            cacheWrite1h: a.cacheWrite1h + b.cacheWrite1h,
-            cacheRead: a.cacheRead + b.cacheRead,
-            output: a.output + b.output
-        )
+    private static func each(_ a: TokenCounts, _ b: TokenCounts, _ op: (Int64, Int64) -> Int64) -> TokenCounts {
+        TokenCounts(newInput: op(a.newInput, b.newInput), cacheWrite5m: op(a.cacheWrite5m, b.cacheWrite5m), cacheWrite1h: op(a.cacheWrite1h, b.cacheWrite1h),
+                    cacheRead: op(a.cacheRead, b.cacheRead), output: op(a.output, b.output))
     }
 
-    public static func - (a: TokenCounts, b: TokenCounts) -> TokenCounts {
-        TokenCounts(
-            newInput: a.newInput - b.newInput,
-            cacheWrite5m: a.cacheWrite5m - b.cacheWrite5m,
-            cacheWrite1h: a.cacheWrite1h - b.cacheWrite1h,
-            cacheRead: a.cacheRead - b.cacheRead,
-            output: a.output - b.output
-        )
-    }
-
+    public static func + (a: TokenCounts, b: TokenCounts) -> TokenCounts { each(a, b, +) }
+    public static func - (a: TokenCounts, b: TokenCounts) -> TokenCounts { each(a, b, -) }
     public static func += (a: inout TokenCounts, b: TokenCounts) { a = a + b }
     public static func -= (a: inout TokenCounts, b: TokenCounts) { a = a - b }
 }

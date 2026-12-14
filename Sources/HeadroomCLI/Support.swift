@@ -71,7 +71,6 @@ struct TaskContext {
 /// when no `--run` is given.
 enum RunResolver {
     static let sessionVariables = ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "T3CODE_THREAD_ID"]
-    static let variables = ["HEADROOM_RUN"] + sessionVariables
 
     static func resolve(flag: String?, environment: [String: String], session: String? = nil, home: URL? = nil) -> String? {
         if let flag, !flag.isEmpty { return TaskRunID.sanitize(flag) }
@@ -214,8 +213,25 @@ struct TaskStore {
         return Loaded(runs: run.map { [$0] } ?? [], live: live)
     }
 
-    /// Whether a live app wrote `tasks.json`.
-    var live: Bool { TasksFile.read(from: TasksFile.url(home: home)).map(TasksFile.writerIsAlive) ?? false }
+    /// The runs as `headroom tasks --json` and the `get_tasks` tool print them.
+    static func json(_ runs: [TaskRun], now: Date) -> String {
+        let feed = TasksFeed(generatedAt: now, writerPID: 0, runs: runs)
+        return (try? TasksFile.encoder(pretty: true).encode(feed)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+    }
+}
+
+/// `object` as JSON on one line (indented when `pretty`), keys sorted and slashes left alone.
+func jsonText(_ object: Any, pretty: Bool = false) -> String? {
+    let options: JSONSerialization.WritingOptions = pretty ? [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes] : [.sortedKeys, .withoutEscapingSlashes]
+    return (try? JSONSerialization.data(withJSONObject: object, options: options)).map { String(decoding: $0, as: UTF8.self) }
+}
+
+extension [String] {
+    /// What follows `flag`: `--flag VALUE` or `--flag=VALUE`.
+    func value(of flag: String) -> String? {
+        if let inline = first(where: { $0.hasPrefix(flag + "=") }) { return String(inline.dropFirst(flag.count + 1)) }
+        return firstIndex(of: flag).flatMap { $0 + 1 < count ? self[$0 + 1] : nil }
+    }
 }
 
 /// Blocks (no CPU) until a task file changes: the Darwin notification writers post, a new file in
