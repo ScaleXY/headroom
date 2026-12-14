@@ -298,7 +298,7 @@ extension RunsPresenter {
                             segments: syncedSegments(d), counts: syncedCounts(d, quiet: quiet), elapsed: syncedElapsed(d, quiet: quiet),
                             question: syncedQuestion(d), timeline: quiet ? nil : syncedTimeline(d), receipt: syncedReceipt(d))
         card.hero = syncedHero(d, quiet: quiet)
-        card.verdict = syncedVerdict(d, quiet: quiet, timeline: card.timeline != nil)
+        card.verdict = syncedVerdict(d, timeline: card.timeline != nil)
         card.rowsTitle = !declared ? "Agents" : d.mirrored ? "Steps" : "Tasks"
         card.page = syncedPage(d, card: card)
         card.phase = Self.phase(d)
@@ -402,7 +402,7 @@ extension RunsPresenter {
     }
 
     /// The sentence under the badge, from what the Mac shared: what's running when names are on.
-    func syncedVerdict(_ d: RunDigest, quiet: Bool, timeline: Bool) -> RunVerdictModel {
+    func syncedVerdict(_ d: RunDigest, timeline: Bool) -> RunVerdictModel {
         let figure = d.tokens > 0 ? "\(NumberFormat.tokens(d.tokens)) tokens" : nil
         let noun = d.mirrored ? "steps" : "tasks"
         let open = d.counts.total - d.counts.finished
@@ -604,12 +604,10 @@ extension RunsPresenter {
         var foot: [String] = []
         if r.scopeChanges > 0 { foot.append("Plan changed \(r.scopeChanges) time\(r.scopeChanges == 1 ? "" : "s") after it started") }
         if r.retries > 0 { foot.append("\(r.retries) retr\(r.retries == 1 ? "y" : "ies")") }
-        var rc = RunReceiptModel(duration: Self.duration(Self.worked(d)), tokens: NumberFormat.tokens(d.tokens),
-                                 cost: d.cost.map { "about " + NumberFormat.dollars($0) },
-                                 tasks: "\(d.hasDeclaredTasks ? c.done : c.finished) of \(total)", tasksNote: note.joined(separator: " · "),
-                                 time: r.time, footnote: foot.isEmpty ? nil : foot.joined(separator: " · "))
-        rc.open = Self.duration(r.seconds)
-        return rc
+        return RunReceiptModel(duration: Self.duration(Self.worked(d)), open: Self.duration(r.seconds), tokens: NumberFormat.tokens(d.tokens),
+                               cost: d.cost.map { "about " + NumberFormat.dollars($0) },
+                               tasks: "\(d.hasDeclaredTasks ? c.done : c.finished) of \(total)", tasksNote: note.joined(separator: " · "),
+                               time: r.time, footnote: foot.isEmpty ? nil : foot.joined(separator: " · "))
     }
 
     /// The headline percent, as the Mac's card has it: the best guess of how far along the run is

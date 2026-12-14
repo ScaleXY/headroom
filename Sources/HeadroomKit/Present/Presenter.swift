@@ -54,10 +54,9 @@ public struct Presenter {
         let p = input.provider
         guard let reading = input.reading else {
             return PaceCardModel(
-                provider: p, plan: nil,
+                provider: p,
                 freshness: Freshness(text: input.fault == nil ? "…" : "—", status: input.fault == nil ? .stale : .error,
                                      tooltip: input.fault?.message(for: p, lastGood: nil)),
-                session: nil, hero: nil, meter: nil, glide: nil, verdict: nil, callout: nil, rows: [],
                 fault: input.fault.map { FaultBannerModel(message: $0.message(for: p, lastGood: nil), detail: retryDetail($0)) }
                     ?? FaultBannerModel(message: "Waiting for the first \(p.displayName) reading…", detail: nil)
             )
@@ -72,8 +71,7 @@ public struct Presenter {
         )
 
         let session = SessionStatus(window: reading.session, now: now, policy: policy)
-        var model = PaceCardModel(provider: p, plan: reading.plan?.pill, freshness: freshness, session: nil, hero: nil,
-                                  meter: nil, glide: nil, verdict: nil, callout: nil, rows: [], fault: nil)
+        var model = PaceCardModel(provider: p, plan: reading.plan?.pill, freshness: freshness)
 
         let detailed = options.sessionDetail == .detailed && reading.session != nil
         // The banner shows from the warning level up. The detailed session panel no longer takes its
@@ -97,16 +95,10 @@ public struct Presenter {
             let renewCaption = TimeFormat.renewalCaption(a.resetsAt, now: now, calendar: calendar, locale: locale)
             let scope = lead.isScoped ? (lead.window.label ?? "model") + " " : ""
             model.hero = HeroModel(
-                percentLeft: percentLeft, label: captions[0].joined(separator: " "),
-                renewValue: TimeFormat.compact(a.timeLeft),
-                renewCaption: renewCaption,
-                hourglass: a.hourglass,
-                renewIn: TimeFormat.renewIn(a.timeLeft),
+                percentLeft: percentLeft, label: captions[0].joined(separator: " "), captions: captions,
+                scope: lead.isScoped ? lead.window.shortLabel : nil, renewCaption: renewCaption, renewIn: TimeFormat.renewIn(a.timeLeft),
                 renewAt: TimeFormat.renewAt(a.resetsAt, now: now, calendar: calendar, locale: locale),
-                tooltip: "\(percentLeft)% of this \(period)'s \(scope)allowance left · \(renewCaption)",
-                captions: captions
-            )
-            model.hero?.scope = lead.isScoped ? lead.window.shortLabel : nil
+                tooltip: "\(percentLeft)% of this \(period)'s \(scope)allowance left · \(renewCaption)")
             let paused = blocked && !stack.broadIsOut
             let opacity: Double = input.fault != nil ? 0.5 : (paused ? 0.45 : 1)
             model.meter = MeterModel(state: lead.isOut ? .veryTight : state, cells: a.cells, caret: lead.isOut ? nil : a.evenPaceMarker, opacity: opacity)

@@ -55,28 +55,13 @@ public struct HeroModel: Equatable {
     public var captions: [[String]]
     /// The model whose own limit this is ("Fable"); nil for the week or month.
     public var scope: String?
-    public var renewValue: String
     public var renewCaption: String
-    public var hourglass: Bool
     /// The reservoir's renewal tag: "3 days", "20 hours", "45 min". Nil when the renewal is unknown (no tag).
     public var renewIn: String?
     /// The tag's second line: "Fri 2 PM", "tomorrow 6 AM", "today 4 PM".
     public var renewAt: String?
     /// "54% of this week's allowance left · renews Fri 2:00 PM"
     public var tooltip: String?
-
-    public init(percentLeft: Int, label: String, renewValue: String, renewCaption: String, hourglass: Bool,
-                renewIn: String? = nil, renewAt: String? = nil, tooltip: String? = nil, captions: [[String]] = []) {
-        self.percentLeft = percentLeft
-        self.label = label
-        self.captions = captions.isEmpty ? [[label]] : captions
-        self.renewValue = renewValue
-        self.renewCaption = renewCaption
-        self.hourglass = hourglass
-        self.renewIn = renewIn
-        self.renewAt = renewAt
-        self.tooltip = tooltip
-    }
 }
 
 public struct MeterModel: Equatable {
@@ -137,10 +122,6 @@ public struct GlideModel: Equatable {
         public var points: [Point]
         /// "Fable 70%".
         public var label: String
-
-        public init(points: [Point], label: String) { self.points = points; self.label = label }
-        /// Used share now.
-        public var used: Double { points.last?.used ?? 0 }
     }
 
     public struct Tick: Equatable {
@@ -258,8 +239,6 @@ public struct SiblingModel: Equatable, Sendable, Identifiable {
     public var quiet: Bool = false
     /// Waits for the week, which is used up.
     public var moot: Bool = false
-
-    public var line: String { lines.first ?? "" }
 }
 
 public struct FaultBannerModel: Equatable {
@@ -278,7 +257,7 @@ public struct PaceCardModel: Equatable {
     public var glide: GlideModel?
     public var verdict: VerdictModel?
     public var callout: CalloutModel?
-    public var rows: [DetailRowModel]
+    public var rows: [DetailRowModel] = []
     public var fault: FaultBannerModel?
     /// Settings can hide the week's meter and graph; the models stay for sharing and the menu bar.
     public var showsMeter = true
@@ -294,23 +273,6 @@ public struct PaceCardModel: Equatable {
     public var siblings: [SiblingModel] = []
     /// "No weekly limit on other models.", on a plan that has none.
     public var gapNote: String? = nil
-
-    public init(provider: Provider, plan: String? = nil, freshness: Freshness, session: SessionBannerModel? = nil, sessionModule: SessionModuleModel? = nil, hero: HeroModel? = nil, meter: MeterModel? = nil, glide: GlideModel? = nil, verdict: VerdictModel? = nil, callout: CalloutModel? = nil, rows: [DetailRowModel], fault: FaultBannerModel? = nil, showsMeter: Bool = true, showsGlide: Bool = true) {
-        self.provider = provider
-        self.plan = plan
-        self.freshness = freshness
-        self.session = session
-        self.sessionModule = sessionModule
-        self.hero = hero
-        self.meter = meter
-        self.glide = glide
-        self.verdict = verdict
-        self.callout = callout
-        self.rows = rows
-        self.fault = fault
-        self.showsMeter = showsMeter
-        self.showsGlide = showsGlide
-    }
 }
 
 // MARK: - Activity
@@ -522,29 +484,6 @@ public struct FooterModel: Equatable {
     public init(text: String, status: Freshness.Status) {
         self.text = text
         self.status = status
-    }
-}
-
-// MARK: - 5-hour sessions
-
-public struct SessionBar: Equatable {
-    public var peak: Double
-    public var hitLimit: Bool
-    public var inProgress: Bool
-    /// Weekday under the first session of each day.
-    public var dayLabel: String?
-    public var tooltip: String
-}
-
-public struct SessionHistoryModel: Equatable {
-    public var provider: Provider
-    /// Oldest first; the session in progress last.
-    public var bars: [SessionBar]
-    public var warnAt: Double
-    public var chips: [(color: PastWeeksModel.ChipDot, text: String)]
-
-    public static func == (a: SessionHistoryModel, b: SessionHistoryModel) -> Bool {
-        a.provider == b.provider && a.bars == b.bars && a.warnAt == b.warnAt && a.chips.map(\.text) == b.chips.map(\.text)
     }
 }
 

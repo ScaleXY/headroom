@@ -31,7 +31,6 @@ public enum RunWords {
     public static let failed = "Failed"
     public static let cancelled = "Cancelled"
     public static let skipped = "Skipped"
-    public static let planned = "Not started"
     /// A failed approach another task took over from ("Replaced by Non-root perf tuning").
     public static func replaced(by title: String) -> String { "Replaced by \(title)" }
 

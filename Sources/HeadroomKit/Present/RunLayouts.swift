@@ -126,10 +126,6 @@ public struct RunLanesModel: Sendable, Hashable {
     /// Open lanes past the ones drawn.
     public var moreLanes: Int
 
-    public init(lanes: [Lane], now: Double, pause: ClosedRange<Double>? = nil, finish: Double? = nil, ticks: [Tick], moreLanes: Int = 0) {
-        self.lanes = lanes; self.now = now; self.pause = pause; self.finish = finish; self.ticks = ticks; self.moreLanes = moreLanes
-    }
-
     /// The finished lane marks where each task ended up to this many tasks; past it, the dots blur.
     public static let dotCap = 24
 
@@ -184,7 +180,7 @@ extension RunsPresenter {
         let status = self.status(r)
         let limit = finished ? nil : self.limit(r)
         let g = groups(r, showDone: showDone, opened: opened)
-        return RunPageModel(status: status, line: line(r, status: status, limit: limit), facts: facts(r, limit: limit), limit: limit,
+        return RunPageModel(status: status, line: line(r, status: status, limit: limit), facts: facts(r), limit: limit,
                             groups: g.groups,
                             groupsTitle: r.left || r.yourTurn ? "What's left" : finished ? "Didn't finish" : r.hasDeclaredTasks ? (r.mirrored ? "Open steps" : "Open tasks") : "Agents",
                             openCount: g.open, doneCount: g.done, showDone: showDone && g.done > 0, moreOpen: g.more,
@@ -272,7 +268,7 @@ extension RunsPresenter {
 
     /// The figures beside the percent: when it's done, the must-haves, the tokens; or how long it's
     /// worked; or, finished, how long it took and what it cost.
-    func facts(_ r: TaskRun, limit: RunLimitModel?) -> [RunFactModel] {
+    func facts(_ r: TaskRun) -> [RunFactModel] {
         var out: [RunFactModel] = []
         if Self.isFinished(r) {
             let rc = receipt(r)

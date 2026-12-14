@@ -12,42 +12,34 @@ extension Demo {
         /// Rows shown opened (`RunsPresenter.rowKey`).
         public var opened: Set<String> = []
         public var allRecent: Bool = false
-        public var note: String
     }
 
     public static func runScenarios(now: Date) -> [RunScenario] {
         let declared = declaredRun(now: now), observed = observedRun(now: now), input = inputRun(now: now)
         let finished = finishedRun(now: now)
         return [
-            RunScenario(name: "declared", runs: [declared], note: "A declared plan in progress: the percent, its counts and the task map"),
+            RunScenario(name: "declared", runs: [declared]), // A declared plan in progress: the percent, its counts and the task map
             RunScenario(name: "declared-expanded", runs: [declared], expanded: [declared.id],
-                        opened: [RunsPresenter.rowKey(run: declared.id, row: "schema"), RunsPresenter.rowKey(run: declared.id, row: "tests")],
-                        note: "The same run with its finished rows shown and two rows opened"),
-            RunScenario(name: "observed", runs: [observed], note: "Nothing declared: the agents Headroom saw spawned"),
-            RunScenario(name: "input", runs: [input], opened: [RunsPresenter.rowKey(run: input.id, row: "inventory")],
-                        note: "An agent is asking a question, with answers offered"),
-            RunScenario(name: "timeline", runs: [timelineRun(now: now)], note: "Forecast to hit the 5-hour window before it finishes"),
-            RunScenario(name: "limit", runs: [limitRun(now: now)], note: "Waiting on the 5-hour limit, with the warning"),
-            RunScenario(name: "mirrored", runs: [mirroredRun(now: now)], note: "A plan read from the session's own todo list"),
-            RunScenario(name: "your-turn", runs: [yourTurnRun(now: now), finished], note: "The agent ended its turn with work open, one task yours"),
-            RunScenario(name: "left", runs: [leftRun(now: now)], note: "The session ended at 95% with the must-haves done: settled, with a receipt"),
-            RunScenario(name: "finished", runs: [finished], opened: [RunsPresenter.rowKey(run: finished.id, row: "bench")],
-                        note: "Done, with a failed optional task: the receipt"),
-            RunScenario(name: "failed", runs: [failedRun(now: now)], note: "A critical task failed"),
-            RunScenario(name: "replaced", runs: [replacedRun(now: now)], opened: [RunsPresenter.rowKey(run: "demo-replaced", row: "root")],
-                        note: "Done: a failed approach was worked around another way"),
-            RunScenario(name: "closed", runs: [abandonedRun(now: now)], note: "Closed from the card"),
-            RunScenario(name: "large", runs: [largeRun(now: now)], note: "A session that ran for days: 1,004 agents"),
-            RunScenario(name: "mixed", runs: mixedRuns(now: now), note: "Live runs, then the last day's settled ones"),
-            RunScenario(name: "mixed-all", runs: mixedRuns(now: now), allRecent: true, note: "Every settled run of the last day listed"),
-            RunScenario(name: "working", runs: [declaredRun(now: now), observedRun(now: now), quietRun(now: now), finished],
-                        note: "Runs at work, the lead one opened in place"),
-            RunScenario(name: "limit-lead", runs: [limitRun(now: now), timelineRun(now: now), finished],
-                        note: "The lead run paused at the 5-hour limit"),
-            RunScenario(name: "settled", runs: settledRuns(now: now), note: "Nothing running: the day's receipt, then the runs by day"),
-            RunScenario(name: "other-macs", runs: [declared, finished], remote: otherMacRuns(now: now),
-                        note: "This Mac's runs with the ones its other Macs synced"),
-            RunScenario(name: "empty", runs: [], note: "Nothing tracked yet"),
+                        opened: [RunsPresenter.rowKey(run: declared.id, row: "schema"), RunsPresenter.rowKey(run: declared.id, row: "tests")]), // The same run with its finished rows shown and two rows opened
+            RunScenario(name: "observed", runs: [observed]), // Nothing declared: the agents Headroom saw spawned
+            RunScenario(name: "input", runs: [input], opened: [RunsPresenter.rowKey(run: input.id, row: "inventory")]), // An agent is asking a question, with answers offered
+            RunScenario(name: "timeline", runs: [timelineRun(now: now)]), // Forecast to hit the 5-hour window before it finishes
+            RunScenario(name: "limit", runs: [limitRun(now: now)]), // Waiting on the 5-hour limit, with the warning
+            RunScenario(name: "mirrored", runs: [mirroredRun(now: now)]), // A plan read from the session's own todo list
+            RunScenario(name: "your-turn", runs: [yourTurnRun(now: now), finished]), // The agent ended its turn with work open, one task yours
+            RunScenario(name: "left", runs: [leftRun(now: now)]), // The session ended at 95% with the must-haves done: settled, with a receipt
+            RunScenario(name: "finished", runs: [finished], opened: [RunsPresenter.rowKey(run: finished.id, row: "bench")]), // Done, with a failed optional task: the receipt
+            RunScenario(name: "failed", runs: [failedRun(now: now)]), // A critical task failed
+            RunScenario(name: "replaced", runs: [replacedRun(now: now)], opened: [RunsPresenter.rowKey(run: "demo-replaced", row: "root")]), // Done: a failed approach was worked around another way
+            RunScenario(name: "closed", runs: [abandonedRun(now: now)]), // Closed from the card
+            RunScenario(name: "large", runs: [largeRun(now: now)]), // A session that ran for days: 1,004 agents
+            RunScenario(name: "mixed", runs: mixedRuns(now: now)), // Live runs, then the last day's settled ones
+            RunScenario(name: "mixed-all", runs: mixedRuns(now: now), allRecent: true), // Every settled run of the last day listed
+            RunScenario(name: "working", runs: [declaredRun(now: now), observedRun(now: now), quietRun(now: now), finished]), // Runs at work, the lead one opened in place
+            RunScenario(name: "limit-lead", runs: [limitRun(now: now), timelineRun(now: now), finished]), // The lead run paused at the 5-hour limit
+            RunScenario(name: "settled", runs: settledRuns(now: now)), // Nothing running: the day's receipt, then the runs by day
+            RunScenario(name: "other-macs", runs: [declared, finished], remote: otherMacRuns(now: now)), // This Mac's runs with the ones its other Macs synced
+            RunScenario(name: "empty", runs: []), // Nothing tracked yet
         ]
     }
 

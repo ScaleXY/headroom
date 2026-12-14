@@ -28,15 +28,11 @@ public struct RunSegment: Sendable, Hashable {
     public var fill: Double
     public var tone: RunTone
     /// A must-have: drawn with a tick beneath it.
-    public var critical: Bool
+    public var critical = false
     public var title: String?
     /// The leaf failed: drawn in the failure treatment, never as "needs you" (`tone` is `.alert`
     /// for a failed must-have and for a question alike).
-    public var failed: Bool
-
-    public init(weight: Double, fill: Double, tone: RunTone, critical: Bool = false, title: String? = nil, failed: Bool = false) {
-        self.weight = weight; self.fill = fill; self.tone = tone; self.critical = critical; self.title = title; self.failed = failed
-    }
+    public var failed = false
 }
 
 /// What a run is waiting on a person to answer, shown at the top of its card.
@@ -86,11 +82,6 @@ public struct RunReceiptModel: Sendable, Hashable {
     public var time: TaskTimeSplit
     /// "Plan grew by 2 tasks after it started · 1 retry".
     public var footnote: String?
-
-    public init(duration: String, tokens: String, cost: String? = nil, tasks: String, tasksNote: String, time: TaskTimeSplit, footnote: String? = nil) {
-        self.duration = duration; self.tokens = tokens; self.cost = cost; self.tasks = tasks; self.tasksNote = tasksNote; self.time = time; self.footnote = footnote
-        self.open = nil
-    }
 }
 
 /// What a person can do with a run from its card. The Mac acts on these; the phone shows none.
@@ -198,7 +189,7 @@ public struct RunCardModel: Sendable, Hashable, Identifiable {
     public var live: Bool
     /// The agent declared a plan: percent and bar. Otherwise agent counts.
     public var declared: Bool
-    public var needsInput: Bool
+    public var needsInput = false
     /// The harness's provider, for the card's brand wash.
     public var provider: Provider?
     /// Done, in flight and not started, for the three-part bar (declared runs only).
@@ -208,14 +199,14 @@ public struct RunCardModel: Sendable, Hashable, Identifiable {
     /// "~55%" when token use suggests more than was reported done.
     public var estimate: String?
     /// "must-haves 3 of 4", "about 25m left", "1.2M tokens".
-    public var figures: [String]
+    public var figures: [String] = []
     public var warning: String?
-    public var rows: [RunRowModel]
+    public var rows: [RunRowModel] = []
     /// Has finished rows to show or hide.
-    public var expandable: Bool
-    public var expanded: Bool
+    public var expandable = false
+    public var expanded = false
     /// The task map that replaces `bar` when there are counted leaves to draw.
-    public var segments: [RunSegment]
+    public var segments: [RunSegment] = []
     /// "5 of 11 tasks · 3 running", beside the percent.
     public var counts: String?
     /// "1h 12m working" (live) or how long it took (finished).
@@ -226,7 +217,7 @@ public struct RunCardModel: Sendable, Hashable, Identifiable {
     public var timeline: RunTimelineModel?
     /// Finished runs only.
     public var receipt: RunReceiptModel?
-    public var actions: RunActionSet
+    public var actions = RunActionSet.none
     /// The hero and verdict, for surfaces drawn in the Pace card's grammar.
     public var hero: RunHeroModel?
     public var verdict: RunVerdictModel?
@@ -250,20 +241,6 @@ public struct RunCardModel: Sendable, Hashable, Identifiable {
     public var updatedAt = Date.distantPast
     /// The lead card's badge and lines, for a run that isn't settled.
     public var lead: RunLeadModel?
-
-    public init(id: String, title: String, subtitle: String, stateText: String, glyph: RunGlyph, tone: RunTone, live: Bool, declared: Bool,
-                needsInput: Bool = false, provider: Provider? = nil, bar: TaskProgress? = nil, headline: String, estimate: String? = nil,
-                figures: [String] = [], warning: String? = nil, rows: [RunRowModel] = [], expandable: Bool = false, expanded: Bool = false,
-                segments: [RunSegment] = [], counts: String? = nil, elapsed: String? = nil, question: RunQuestionModel? = nil,
-                timeline: RunTimelineModel? = nil, receipt: RunReceiptModel? = nil, actions: RunActionSet = .none) {
-        self.id = id; self.title = title; self.subtitle = subtitle; self.stateText = stateText; self.glyph = glyph; self.tone = tone
-        self.live = live; self.declared = declared; self.needsInput = needsInput; self.provider = provider; self.bar = bar
-        self.headline = headline; self.estimate = estimate; self.figures = figures; self.warning = warning; self.rows = rows
-        self.expandable = expandable; self.expanded = expanded
-        self.segments = segments; self.counts = counts; self.elapsed = elapsed; self.question = question
-        self.timeline = timeline; self.receipt = receipt; self.actions = actions
-        self.hero = nil; self.verdict = nil
-    }
 }
 
 /// The Runs tab: live runs first (who moves next, then most pressing), then the ones that settled
@@ -292,7 +269,6 @@ public struct RunsPageModel: Sendable, Hashable {
     public static let emptyTitle = "No runs yet"
     public static let emptyBody = "Runs show up here while an agent works through a plan or spawns subagents. Connect Claude Code or Codex to see their questions, progress and a receipt for each run."
     public static let emptyAction = "Connect your agents"
-    public static let recentTitle = "Settled in the last day"
 }
 
 /// The menu bar's run indicator: the most pressing live run's progress, and whether any needs you.
@@ -605,9 +581,6 @@ public struct RunsPresenter: Sendable {
         return r.left && r.mustHavesDone ? s + " · " + RunWords.mustHavesDone : s
     }
 
-    /// `TaskLimits` names the limit in the warning it writes.
-    static func limitWords(_ warning: String?) -> String { RunWords.waitingOnLimit(warning) }
-
     /// Rose (`.alert` with `.needsInput`) is for a run that needs you; a failure is `.alert` with
     /// `.failed`, which surfaces draw in their failure colour.
     static func look(_ r: TaskRun) -> (RunGlyph, RunTone) {
@@ -778,10 +751,9 @@ public struct RunsPresenter: Sendable {
         let retries = r.nodes.reduce(0) { $0 + $1.attempts.retries }
         if retries > 0 { foot.append(retries == 1 ? "1 retry" : "\(retries) retries") }
         if r.jobs != nil { foot.insert("\(r.jobs!) jobs this session", at: 0) }
-        var rc = RunReceiptModel(duration: Self.duration(Self.worked(r)), tokens: NumberFormat.tokens(r.tokens),
-                                 cost: cost, tasks: tasks, tasksNote: note, time: r.time, footnote: foot.isEmpty ? nil : foot.joined(separator: " · "))
-        rc.open = Self.duration(r.updatedAt.timeIntervalSince(r.startedAt))
-        return rc
+        return RunReceiptModel(duration: Self.duration(Self.worked(r)), open: Self.duration(r.updatedAt.timeIntervalSince(r.startedAt)),
+                               tokens: NumberFormat.tokens(r.tokens), cost: cost, tasks: tasks, tasksNote: note, time: r.time,
+                               footnote: foot.isEmpty ? nil : foot.joined(separator: " · "))
     }
 
     /// "4 of 5" and "tasks · 1 optional failed": the plan's leaves (or the agents seen) and how

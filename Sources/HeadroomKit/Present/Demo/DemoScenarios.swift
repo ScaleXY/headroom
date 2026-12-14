@@ -40,7 +40,6 @@ public enum Demo {
     public struct PaceScenario {
         public var name: String
         public var inputs: [PaceInput]
-        public var note: String
     }
 
     public static func claudeMockup(now: Date) -> PaceInput {
@@ -163,16 +162,16 @@ public enum Demo {
 
     public static func paceScenarios(now: Date) -> [PaceScenario] {
         var out: [PaceScenario] = [
-            PaceScenario(name: "mockup", inputs: [claudeMockup(now: now), codexMockup(now: now)], note: "Pace mockup: amber session, Plenty; Codex tight by projection"),
-            PaceScenario(name: "plenty", inputs: [state(.claude, used: 0.18, elapsedH: 150, now: now)], note: "Plenty available + hourglass"),
-            PaceScenario(name: "onpace", inputs: [state(.codex, used: 0.40, elapsedH: 84, now: now)], note: "On pace"),
-            PaceScenario(name: "tight", inputs: [state(.claude, used: 0.62, elapsedH: 88, now: now)], note: "Getting tight (S rule)"),
-            PaceScenario(name: "tight-projection", inputs: [codexMockup(now: now)], note: "Getting tight (projection)"),
-            PaceScenario(name: "verytight", inputs: [state(.codex, used: 0.82, elapsedH: 72, now: now)], note: "Very tight"),
-            PaceScenario(name: "exhausted", inputs: [state(.claude, used: 1, elapsedH: 140, now: now)], note: "Weekly limit reached"),
+            PaceScenario(name: "mockup", inputs: [claudeMockup(now: now), codexMockup(now: now)]), // Pace mockup: amber session, Plenty; Codex tight by projection
+            PaceScenario(name: "plenty", inputs: [state(.claude, used: 0.18, elapsedH: 150, now: now)]), // Plenty available + hourglass
+            PaceScenario(name: "onpace", inputs: [state(.codex, used: 0.40, elapsedH: 84, now: now)]), // On pace
+            PaceScenario(name: "tight", inputs: [state(.claude, used: 0.62, elapsedH: 88, now: now)]), // Getting tight (S rule)
+            PaceScenario(name: "tight-projection", inputs: [codexMockup(now: now)]), // Getting tight (projection)
+            PaceScenario(name: "verytight", inputs: [state(.codex, used: 0.82, elapsedH: 72, now: now)]), // Very tight
+            PaceScenario(name: "exhausted", inputs: [state(.claude, used: 1, elapsedH: 140, now: now)]), // Weekly limit reached
         ]
         for (level, used) in [("session-row", 0.42), ("session-runsout", 0.6), ("session-amber", 0.84), ("session-rose", 0.94), ("session-blocked", 1.0)] {
-            out.append(PaceScenario(name: level, inputs: [state(.claude, used: 0.46, elapsedH: 90, session: used, now: now)], note: "5-hour session \(level)"))
+            out.append(PaceScenario(name: level, inputs: [state(.claude, used: 0.46, elapsedH: 90, session: used, now: now)])) // 5-hour session \(level)
         }
         let faults: [(String, Fault)] = [
             ("fault-offline", .offline), ("fault-signedout", .signedOut), ("fault-cli", .cliMissing),
@@ -180,37 +179,37 @@ public enum Demo {
             ("fault-schema", .schemaDrift),
         ]
         for (name, f) in faults {
-            out.append(PaceScenario(name: name, inputs: [state(.claude, used: 0.46, elapsedH: 90, fault: f, now: now)], note: name))
+            out.append(PaceScenario(name: name, inputs: [state(.claude, used: 0.46, elapsedH: 90, fault: f, now: now)]))
         }
-        out.append(PaceScenario(name: "fault-codex-signedout", inputs: [PaceInput(provider: .codex, reading: nil, fault: .signedOut)], note: "No reading yet"))
-        out.append(PaceScenario(name: "gemini", inputs: [geminiMockup(now: now)], note: "Google AI Pro through Antigravity, with the Claude and GPT pool"))
+        out.append(PaceScenario(name: "fault-codex-signedout", inputs: [PaceInput(provider: .codex, reading: nil, fault: .signedOut)])) // No reading yet
+        out.append(PaceScenario(name: "gemini", inputs: [geminiMockup(now: now)])) // Google AI Pro through Antigravity, with the Claude and GPT pool
         var pool = geminiMockup(now: now)
         if let i = pool.reading?.windows.firstIndex(where: { $0.kind == .modelWeekly }) { pool.reading?.windows[i].used = 0.81 }
-        out.append(PaceScenario(name: "gemini-pool-tight", inputs: [pool], note: "The Claude and GPT pool is the one to watch"))
+        out.append(PaceScenario(name: "gemini-pool-tight", inputs: [pool])) // The Claude and GPT pool is the one to watch
         var noPlan = geminiMockup(now: now)
         noPlan.reading?.plan = nil
-        out.append(PaceScenario(name: "gemini-noplan", inputs: [noPlan], note: "Gemini before a plan is chosen"))
+        out.append(PaceScenario(name: "gemini-noplan", inputs: [noPlan])) // Gemini before a plan is chosen
         out.append(PaceScenario(name: "gemini-verify", inputs: [PaceInput(provider: .gemini, reading: nil,
-                                fault: .failed(reason: "Google needs to verify your account. Run `agy` and follow its link."))], note: "Account needs verifying"))
-        out.append(PaceScenario(name: "trio", inputs: [claudeMockup(now: now), codexMockup(now: now), geminiMockup(now: now)], note: "All three tools"))
+                                fault: .failed(reason: "Google needs to verify your account. Run `agy` and follow its link."))])) // Account needs verifying
+        out.append(PaceScenario(name: "trio", inputs: [claudeMockup(now: now), codexMockup(now: now), geminiMockup(now: now)])) // All three tools
         let fable = LimitWindow(id: LimitWindow.modelID("Fable"), kind: .modelWeekly, label: "Fable", used: 1, resetsAt: at(now, hours: 72), duration: 168 * 3600)
-        out.append(PaceScenario(name: "cap-empty", inputs: [state(.claude, used: 0.40, elapsedH: 96, caps: [fable], now: now)], note: "Model cap reached"))
+        out.append(PaceScenario(name: "cap-empty", inputs: [state(.claude, used: 0.40, elapsedH: 96, caps: [fable], now: now)])) // Model cap reached
         var fableTight = fable; fableTight.used = 0.62
-        out.append(PaceScenario(name: "cap-tight", inputs: [state(.claude, used: 0.30, elapsedH: 80, caps: [fableTight], now: now)], note: "Model cap tighter than weekly"))
+        out.append(PaceScenario(name: "cap-tight", inputs: [state(.claude, used: 0.30, elapsedH: 80, caps: [fableTight], now: now)])) // Model cap tighter than weekly
         var early = state(.codex, used: 0.12, elapsedH: 30, now: now)
         early.earlyResetAt = at(now, hours: -30)
-        out.append(PaceScenario(name: "early-reset", inputs: [early], note: "Early reset"))
+        out.append(PaceScenario(name: "early-reset", inputs: [early])) // Early reset
         let credits = [ResetCredit(expiresAt: at(now, hours: 50), title: "Weekly limit reset", count: 1), ResetCredit(expiresAt: at(now, hours: 400), title: "Weekly limit reset", count: 1)]
-        out.append(PaceScenario(name: "credits", inputs: [state(.codex, used: 0.35, elapsedH: 70, credits: credits, now: now)], note: "Reset credits expiring"))
+        out.append(PaceScenario(name: "credits", inputs: [state(.codex, used: 0.35, elapsedH: 70, credits: credits, now: now)])) // Reset credits expiring
         // Free plan: one 30-day window (PLAN §14.2).
         let mStart = at(now, hours: -9 * 24)
         let monthly = LimitWindow(id: "weekly", kind: .weekly, used: 0.22, resetsAt: at(mStart, hours: 30 * 24), duration: 30 * 86400)
         let mSamples = (0...(9 * 24)).map { UsageSample(time: at(mStart, hours: Double($0)), used: 0.22 * Double($0) / (9 * 24)) }
-        out.append(PaceScenario(name: "monthly", inputs: [PaceInput(provider: .codex, reading: LimitReading(provider: .codex, fetchedAt: now, source: .appServer, plan: PlanCatalog.codex(planType: "free"), windows: [monthly]), samples: ["weekly": mSamples])], note: "Free plan, 30-day window"))
+        out.append(PaceScenario(name: "monthly", inputs: [PaceInput(provider: .codex, reading: LimitReading(provider: .codex, fetchedAt: now, source: .appServer, plan: PlanCatalog.codex(planType: "free"), windows: [monthly]), samples: ["weekly": mSamples])])) // Free plan, 30-day window
         // Team seat without an all-models weekly limit: the Fable cap is the headline.
         let fableHead = LimitWindow(id: LimitWindow.modelID("Fable"), kind: .modelWeekly, label: "Fable", used: 0.35, resetsAt: at(now, hours: 60), duration: 168 * 3600, isActive: true)
         let teamSession = LimitWindow(id: "session", kind: .session, used: 0.5, resetsAt: at(now, hours: 2))
-        out.append(PaceScenario(name: "team-scoped", inputs: [PaceInput(provider: .claude, reading: LimitReading(provider: .claude, fetchedAt: now, source: .api, plan: PlanCatalog.claude(subscriptionType: "team", rateLimitTier: "default_claude_max_5x"), windows: [teamSession, fableHead]))], note: "No weekly_all: scoped cap headline"))
+        out.append(PaceScenario(name: "team-scoped", inputs: [PaceInput(provider: .claude, reading: LimitReading(provider: .claude, fetchedAt: now, source: .api, plan: PlanCatalog.claude(subscriptionType: "team", rateLimitTier: "default_claude_max_5x"), windows: [teamSession, fableHead]))])) // No weekly_all: scoped cap headline
         out += limitsScenarios(now: now)
         return out
     }
@@ -222,24 +221,24 @@ extension Demo {
     /// The Limits card's one chart in each state the lane can be in (`--render limits`).
     public static func limitsScenarios(now: Date) -> [PaceScenario] {
         [
-            PaceScenario(name: "limits-session", inputs: [limitsSession(0.42, now: now)], note: "Session lane, a quiet session running"),
-            PaceScenario(name: "limits-amber", inputs: [limitsSession(0.84, now: now)], note: "Session lane, the running session past 75%"),
-            PaceScenario(name: "limits-runsout", inputs: [limitsRunsOut(now: now)], note: "Session lane, runs out before its reset"),
-            PaceScenario(name: "limits-blocked", inputs: [limitsSession(1, now: now)], note: "Session lane, limit hit and paused"),
-            PaceScenario(name: "limits-idle", inputs: [limitsIdle(now: now)], note: "Session lane, no session running"),
-            PaceScenario(name: "limits-daily", inputs: [limitsDaily(now: now)], note: "No 5-hour window: each day's use"),
+            PaceScenario(name: "limits-session", inputs: [limitsSession(0.42, now: now)]), // Session lane, a quiet session running
+            PaceScenario(name: "limits-amber", inputs: [limitsSession(0.84, now: now)]), // Session lane, the running session past 75%
+            PaceScenario(name: "limits-runsout", inputs: [limitsRunsOut(now: now)]), // Session lane, runs out before its reset
+            PaceScenario(name: "limits-blocked", inputs: [limitsSession(1, now: now)]), // Session lane, limit hit and paused
+            PaceScenario(name: "limits-idle", inputs: [limitsIdle(now: now)]), // Session lane, no session running
+            PaceScenario(name: "limits-daily", inputs: [limitsDaily(now: now)]), // No 5-hour window: each day's use
         ] + reservoirScenarios(now: now)
     }
 
     /// The reservoir at each level and state: full, Plenty, On track, Getting tight, Very tight, and nearly empty.
     public static func reservoirScenarios(now: Date) -> [PaceScenario] {
         [
-            PaceScenario(name: "limits-full", inputs: [state(.claude, used: 0, elapsedH: 2, now: now)], note: "Just renewed: 100% left, on track"),
-            PaceScenario(name: "limits-plenty", inputs: [state(.claude, used: 0.18, elapsedH: 148, now: now)], note: "Plenty, renews in 20 hours"),
-            PaceScenario(name: "limits-ontrack", inputs: [state(.codex, used: 0.46, elapsedH: 92, now: now)], note: "On track, renews Fri"),
-            PaceScenario(name: "limits-tight", inputs: [state(.claude, used: 0.69, elapsedH: 108, now: now)], note: "Getting tight"),
-            PaceScenario(name: "limits-verytight", inputs: [state(.codex, used: 0.91, elapsedH: 58, now: now)], note: "Very tight"),
-            PaceScenario(name: "limits-empty", inputs: [state(.claude, used: 0.98, elapsedH: 138, now: now)], note: "Nearly empty: 2% left"),
+            PaceScenario(name: "limits-full", inputs: [state(.claude, used: 0, elapsedH: 2, now: now)]), // Just renewed: 100% left, on track
+            PaceScenario(name: "limits-plenty", inputs: [state(.claude, used: 0.18, elapsedH: 148, now: now)]), // Plenty, renews in 20 hours
+            PaceScenario(name: "limits-ontrack", inputs: [state(.codex, used: 0.46, elapsedH: 92, now: now)]), // On track, renews Fri
+            PaceScenario(name: "limits-tight", inputs: [state(.claude, used: 0.69, elapsedH: 108, now: now)]), // Getting tight
+            PaceScenario(name: "limits-verytight", inputs: [state(.codex, used: 0.91, elapsedH: 58, now: now)]), // Very tight
+            PaceScenario(name: "limits-empty", inputs: [state(.claude, used: 0.98, elapsedH: 138, now: now)]), // Nearly empty: 2% left
         ]
     }
 
