@@ -207,29 +207,28 @@ private struct RunRow: View {
 
     /// state · name · meter · figure · time · ›; a finished run: state · name · n of m · took · cost · ›.
     private var ledger: some View {
-        let c = card
-        return HStack(spacing: 8) {
+        HStack(spacing: 8) {
             // The state as a glyph in a tinted disc; a quiet run's is a moon.
             ZStack {
-                Circle().fill((c.glyph == .done ? p.ink : tone).opacity(c.settled ? 0.08 : 0.15))
-                if c.glyph == .stale {
+                Circle().fill((card.glyph == .done ? p.ink : tone).opacity(card.settled ? 0.08 : 0.15))
+                if card.glyph == .stale {
                     Icon("moon.fill", .fixed(9, .semibold), tone)
                 } else {
-                    RunMark(c.glyph).drawn(c.glyph == .done ? p.ink(0.75) : tone)
+                    RunMark(card.glyph).drawn(card.glyph == .done ? p.ink(0.75) : tone)
                 }
             }
             .square(24)
-            Text(c.title).line(c.live ? .subheadline.semibold : .subheadline.medium, p.ink(c.live ? 1 : 0.85)).layoutPriority(1)
+            Text(card.title).line(card.live ? .subheadline.semibold : .subheadline.medium, p.ink(card.live ? 1 : 0.85)).layoutPriority(1)
             Spacer(minLength: 4)
-            if c.live {
+            if card.live {
                 // Large text needs the room for the name more than the meter.
-                if typeSize <= .large { p.runMeter(c, height: 5, gap: 1, carets: false).frame(width: meterWidth) }
+                if typeSize <= .large { p.runMeter(card, height: 5, gap: 1, carets: false).frame(width: meterWidth) }
                 figure(15).frame(minWidth: figureWidth, alignment: .trailing)
                 stateWord.frame(minWidth: typeSize <= .large ? timeWidth : 0, alignment: .trailing)
             } else {
-                if let tasks = c.receipt?.tasks { Text(tasks).set(.caption.medium.digits, p.muted2).fixedSize() }
-                if let took = c.receipt?.duration ?? c.hero?.side { Text(took).set(.caption.medium.digits, p.muted).fixedSize() }
-                Text(c.receipt?.cost.map { $0.replacingOccurrences(of: "about ", with: "~") } ?? "").set(.footnote.semibold.digits, p.ink(0.85))
+                if let tasks = card.receipt?.tasks { Text(tasks).set(.caption.medium.digits, p.muted2).fixedSize() }
+                if let took = card.receipt?.duration ?? card.hero?.side { Text(took).set(.caption.medium.digits, p.muted).fixedSize() }
+                Text(card.receipt?.cost.map { $0.replacingOccurrences(of: "about ", with: "~") } ?? "").set(.footnote.semibold.digits, p.ink(0.85))
                     .fixedSize().frame(minWidth: 40, alignment: .trailing)
             }
             opens
@@ -239,18 +238,17 @@ private struct RunRow: View {
 
     /// The name and figure, then the state's key and what's happening, over a hairline of progress.
     private var twoLine: some View {
-        let c = card
-        return HStack(spacing: 10) {
-            p.runTile(c, 26)
+        HStack(spacing: 10) {
+            p.runTile(card, 26)
             Column(3) {
                 Line(8) {
-                    Text(c.title).line(.subheadline.semibold, p.ink)
+                    Text(card.title).line(.subheadline.semibold, p.ink)
                     Spacer(minLength: 4)
                     figure(16)
                 }
                 Line(6) {
-                    Text(c.needsInput ? "Asks" : c.page?.status.key ?? c.stateText).line(.caption.semibold.digits, c.settled ? p.ink(0.75) : tone).fixedSize()
-                    if let line = c.page?.line, !line.isEmpty { Text(line).line(.caption.digits, p.muted) }
+                    Text(card.needsInput ? "Asks" : card.page?.status.key ?? card.stateText).line(.caption.semibold.digits, card.settled ? p.ink(0.75) : tone).fixedSize()
+                    if let line = card.page?.line, !line.isEmpty { Text(line).line(.caption.digits, p.muted) }
                 }
                 p.thinBar(share, shareColor, track: p.meterTrack, least: 3, glow: shareColor.opacity(0.6)).frame(height: 3).padding(.top, 3)
             }
@@ -261,12 +259,12 @@ private struct RunRow: View {
 
     /// A line that fills as the run gets along, tinted by its state.
     private var fill: some View {
-        let c = card, tone = shareColor, shape = RoundedRectangle(cornerRadius: 12)
+        let tone = shareColor, shape = RoundedRectangle(cornerRadius: 12)
         return HStack(spacing: 9) {
-            p.runTile(c, 20)
-            Text(c.title).line(.subheadline.semibold, p.ink)
+            p.runTile(card, 20)
+            Text(card.title).line(.subheadline.semibold, p.ink)
             Spacer(minLength: 4)
-            if let hero = c.hero { Text(hero.number + hero.unit).set(.caption.semibold.digits, p.muted).fixedSize() }
+            if let hero = card.hero { Text(hero.number + hero.unit).set(.caption.semibold.digits, p.muted).fixedSize() }
             stateWord
             opens
         }
@@ -310,23 +308,23 @@ private struct RunRow: View {
 
     /// "asks" in rose, "quiet 18m" or the pause's clock in amber, "your turn", else the time left or spent.
     private var stateWord: some View {
-        let c = card, font = Font.caption.semibold.digits
+        let font = Font.caption.semibold.digits
         return Group {
-            if c.needsInput {
+            if card.needsInput {
                 Text("asks").set(font, p.rose)
-            } else if c.glyph == .stale {
-                Text(c.page?.status.key.lowercased() ?? "quiet").set(font, p.amber)
-            } else if let limit = c.page?.limit {
+            } else if card.glyph == .stale {
+                Text(card.page?.status.key.lowercased() ?? "quiet").set(font, p.amber)
+            } else if let limit = card.page?.limit {
                 HStack(spacing: 3) {
                     Image(systemName: "pause.fill").font(.fixed(8, .bold))
                     // "10:30 AM" → "10:30": the column has no room for the meridiem.
                     Text(limit.pause.replacingOccurrences(of: " AM", with: "").replacingOccurrences(of: " PM", with: "")).font(font)
                 }
                 .foregroundStyle(p.amber)
-            } else if let flag = c.compactFlag {
+            } else if let flag = card.compactFlag {
                 Text(flag).set(font, flag == "waiting" ? p.muted : tone)
-            } else if let side = c.hero?.side {
-                Text(side).set(.caption.medium.digits, c.hero?.hourglass == true ? p.ink(0.75) : p.muted)
+            } else if let side = card.hero?.side {
+                Text(side).set(.caption.medium.digits, card.hero?.hourglass == true ? p.ink(0.75) : p.muted)
             }
         }
         .lineLimit(1).fixedSize()

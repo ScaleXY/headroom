@@ -31,7 +31,7 @@ struct ActivityTabContent: View {
     var body: some View {
         let now = model.reader.now, presenter = ActivityPresenter(now: now, calendar: .current, locale: .current), heading = presenter.rangeTitle(range)
         // Claude before Codex, as the summary's split reads.
-        let accounts = model.orderedAccounts.enumerated().sorted { ($0.element.provider, $0.offset) < ($1.element.provider, $1.offset) }.map(\.element)
+        let accounts = Provider.allCases.flatMap { p in model.orderedAccounts.filter { $0.provider == p } }
         // Gemini has limits but no token logs: it keeps Past weeks, not Activity.
         let priced = accounts.filter(\.provider.hasActivity)
         Column(14) {
@@ -135,7 +135,7 @@ struct ActivityTabContent: View {
 
     private func legend(_ slice: ActivitySummaryModel.Slice) -> some View {
         HStack(spacing: 6) {
-            RoundedRectangle(cornerRadius: 2).fill(p.providerTone(slice.provider, 0.92)).square(7)
+            p.swatch(p.providerTone(slice.provider, 0.92))
             p.tile(slice.provider, 16)
             let cost = "\(slice.provider.displayName) \(NumberFormat.dollars(micros: slice.micros, style: .precise))"
             Text("\(Text(cost).foregroundStyle(p.ink))\(Text(" " + slice.share.percent).foregroundStyle(p.ink(0.55)))")
@@ -189,7 +189,7 @@ private struct ActivityCard: View {
                     Each(parts.prefix(3)) { _, part in
                         Column(2) {
                             HStack(spacing: 5) {
-                                RoundedRectangle(cornerRadius: 2).fill(tone(part)).square(7)
+                                p.swatch(tone(part))
                                 Text(part.label).line(.caption2.medium, p.muted)
                             }
                             Line(3) {

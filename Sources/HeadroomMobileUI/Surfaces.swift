@@ -13,8 +13,6 @@ extension Palette {
 
 extension Color {
     init(_ c: Reservoir.Color) { self = hex(c.hex, c.alpha) }
-    /// An early reset's spark.
-    static let spark = hex(0x8CC2FF)
 }
 
 extension Palette {
@@ -26,6 +24,10 @@ extension Palette {
             if let note { Text(note).set(.caption, noteColor ?? muted) }
         }
     }
+
+    /// What a color stands for, beside its name.
+    @MainActor
+    func swatch(_ color: Color) -> some View { RoundedRectangle(cornerRadius: 2).fill(color).square(7) }
 
     /// "Done ~11:45 AM": a figure in strong ink, or a state in its color, and the quiet words around it.
     func said(_ figure: String, _ after: String = "", _ strong: Color? = nil, before: String = "") -> Text {

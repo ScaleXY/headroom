@@ -13,13 +13,7 @@ public enum MobileAppearance: String, CaseIterable, Sendable {
     case system, light, dark
 
     public var title: String { rawValue.capitalized }
-    public var scheme: ColorScheme? {
-        switch self {
-        case .system: nil
-        case .light: .light
-        case .dark: .dark
-        }
-    }
+    public var scheme: ColorScheme? { [.light: .light, .dark: .dark][self] }
 }
 
 /// Whether iCloud can bring this device the Macs' records.

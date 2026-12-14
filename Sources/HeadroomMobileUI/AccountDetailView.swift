@@ -159,15 +159,9 @@ extension Palette {
     }
 
     private func chip(_ dot: PastWeeksModel.ChipDot, _ text: String) -> some View {
-        let color = switch dot {
-        case .rose: rose
-        case .azure: azure
-        case .spark: Color.spark
-        case .amber: amber
-        case .muted: ink(0.4)
-        }
+        let colors: [PastWeeksModel.ChipDot: Color] = [.rose: rose, .azure: azure, .amber: amber, .muted: ink(0.4)]
         return HStack(spacing: 5) {
-            if dot == .spark { sparkle(7) } else { Circle().fill(color).square(5) }
+            if let color = colors[dot] { Circle().fill(color).square(5) } else { sparkle(7) }
             Text(text).line(.caption2.semibold.digits, ink)
         }
         .inset(7, 4)
@@ -213,7 +207,5 @@ extension Palette {
     }
 
     /// ✦: an early reset.
-    private func sparkle(_ size: CGFloat) -> some View {
-        Icon("sparkle", .fixed(size, .bold), Color.spark)
-    }
+    private func sparkle(_ size: CGFloat) -> some View { Icon("sparkle", .fixed(size, .bold), hex(0x8CC2FF)) }
 }
