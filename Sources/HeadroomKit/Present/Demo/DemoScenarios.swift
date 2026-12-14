@@ -40,16 +40,38 @@ public enum Demo {
     public struct PaceScenario {
         public var name: String
         public var inputs: [PaceInput]
+
+        init(_ name: String, _ inputs: PaceInput...) {
+            self.name = name
+            self.inputs = inputs
+        }
+    }
+
+    /// Claude's plans as the fixtures name them, and where each provider's readings come from.
+    static let claudeMax = PlanCatalog.claude(subscriptionType: "max", rateLimitTier: "default_claude_max_5x")
+    static let claudeUltra = PlanCatalog.claude(subscriptionType: "max", rateLimitTier: "default_claude_max_20x")
+    static let claudeTeam = PlanCatalog.claude(subscriptionType: "team", rateLimitTier: "default_claude_max_5x")
+    static let sources: [Provider: ReadingSource] = [.claude: .api, .codex: .appServer, .gemini: .cliUsage]
+
+    /// A week that began at `start`, a 5-hour session that resets `resetsIn` hours from now, and a model's own week.
+    static func week(used: Double, start: Date) -> LimitWindow {
+        LimitWindow(id: "weekly", kind: .weekly, used: used, resetsAt: at(start, hours: 168), duration: 168 * 3600)
+    }
+
+    static func session(used: Double, resetsIn: Double, now: Date) -> LimitWindow {
+        LimitWindow(id: "session", kind: .session, used: used, resetsAt: at(now, hours: resetsIn), duration: 5 * 3600)
+    }
+
+    static func model(_ name: String, used: Double, resetsIn: Double, now: Date) -> LimitWindow {
+        LimitWindow(id: LimitWindow.modelID(name), kind: .modelWeekly, label: name, used: used, resetsAt: at(now, hours: resetsIn), duration: 168 * 3600)
     }
 
     public static func claudeMockup(now: Date) -> PaceInput {
         let start = at(now, hours: -148)
         let cum = series(total: 0.18, nowH: 148, startHour: 6, seed: 11)
-        let weekly = LimitWindow(id: "weekly", kind: .weekly, used: 0.18, resetsAt: at(start, hours: 168), duration: 168 * 3600)
-        let session = LimitWindow(id: "session", kind: .session, used: 0.84, resetsAt: at(now, hours: 0.8), duration: 5 * 3600)
-        let reading = LimitReading(provider: .claude, fetchedAt: at(now, hours: -2.0 / 60), source: .api,
-                                   plan: PlanCatalog.claude(subscriptionType: "max", rateLimitTier: "default_claude_max_20x"),
-                                   windows: [session, weekly])
+        let weekly = week(used: 0.18, start: start)
+        let session = self.session(used: 0.84, resetsIn: 0.8, now: now)
+        let reading = LimitReading(provider: .claude, fetchedAt: at(now, hours: -2.0 / 60), source: .api, plan: claudeUltra, windows: [session, weekly])
         // Flatten the last day so the projection lands at "80% renews unused".
         var s = samples(cum, start: start)
         for i in s.indices where s[i].time > at(now, hours: -24) { s[i].used = min(s[i].used, 0.18 - 0.001 * now.timeIntervalSince(s[i].time) / 3600) }
@@ -65,8 +87,8 @@ public enum Demo {
     public static func codexMockup(now: Date) -> PaceInput {
         let start = at(now, hours: -69)
         let cum = series(total: 0.41, nowH: 69, startHour: 13, seed: 5) { $0 > 45 ? 2.4 : 1 }
-        let weekly = LimitWindow(id: "weekly", kind: .weekly, used: 0.41, resetsAt: at(start, hours: 168), duration: 168 * 3600)
-        let session = LimitWindow(id: "session", kind: .session, used: 0.10, resetsAt: at(now, hours: 4.2), duration: 5 * 3600)
+        let weekly = week(used: 0.41, start: start)
+        let session = self.session(used: 0.10, resetsIn: 4.2, now: now)
         let credits = [
             ResetCredit(expiresAt: at(now, hours: 72), title: "Weekly limit reset"),
             ResetCredit(expiresAt: at(now, hours: 24 * 20), title: "Weekly limit reset"),
@@ -85,10 +107,9 @@ public enum Demo {
     public static func geminiMockup(now: Date) -> PaceInput {
         let start = at(now, hours: -95)
         let cum = series(total: 0.29, nowH: 95, startHour: 9, seed: 7)
-        let weekly = LimitWindow(id: "weekly", kind: .weekly, used: 0.29, resetsAt: at(start, hours: 168), duration: 168 * 3600)
-        let session = LimitWindow(id: "session", kind: .session, used: 0.34, resetsAt: at(now, hours: 3.1), duration: 5 * 3600)
-        let pool = LimitWindow(id: LimitWindow.modelID("Claude and GPT"), kind: .modelWeekly, label: "Claude and GPT", used: 0.22,
-                               resetsAt: at(now, hours: 104), duration: 168 * 3600)
+        let weekly = week(used: 0.29, start: start)
+        let session = self.session(used: 0.34, resetsIn: 3.1, now: now)
+        let pool = model("Claude and GPT", used: 0.22, resetsIn: 104, now: now)
         let reading = LimitReading(provider: .gemini, fetchedAt: at(now, hours: -2.0 / 60), source: .cliUsage,
                                    plan: PlanCatalog.gemini(.pro), windows: [session, weekly, pool])
         return PaceInput(provider: .gemini, reading: reading, samples: ["weekly": samples(cum, start: start), "session": sessionSamples(used: 0.34, elapsedH: 1.9, now: now)],
@@ -138,8 +159,8 @@ public enum Demo {
     public static func state(_ p: Provider, used u: Double, elapsedH: Double, lastDayBurn: Double? = nil, session: Double = 0.3,
                       fault: Fault? = nil, caps: [LimitWindow] = [], credits: [ResetCredit] = [], now: Date) -> PaceInput {
         let start = at(now, hours: -elapsedH)
-        let weekly = LimitWindow(id: "weekly", kind: .weekly, used: u, resetsAt: at(start, hours: 168), duration: 168 * 3600)
-        let sess = LimitWindow(id: "session", kind: .session, used: session, resetsAt: at(now, hours: 2.2), duration: 5 * 3600)
+        let weekly = week(used: u, start: start)
+        let sess = self.session(used: session, resetsIn: 2.2, now: now)
         var s: [UsageSample] = []
         let n = Int(elapsedH)
         let dayBurn = lastDayBurn ?? (u / max(elapsedH, 1) * 24)
@@ -149,12 +170,12 @@ public enum Demo {
             let used: Double = t <= elapsedH - 24 ? usedAtDayStart * t / max(elapsedH - 24, 1) : usedAtDayStart + (u - usedAtDayStart) * (t - (elapsedH - 24)) / 24
             s.append(UsageSample(time: at(start, hours: t), used: min(used, u)))
         }
-        let (plan, source, cost): (PlanInfo?, ReadingSource, Int64?) = switch p {
-        case .claude: (PlanCatalog.claude(subscriptionType: "max", rateLimitTier: "default_claude_max_5x"), .api, 96_400_000)
-        case .codex: (PlanCatalog.codex(planType: "plus"), .appServer, 31_200_000)
-        case .gemini: (PlanCatalog.gemini(.pro), .cliUsage, nil)
+        let (plan, cost): (PlanInfo?, Int64?) = switch p {
+        case .claude: (claudeMax, 96_400_000)
+        case .codex: (PlanCatalog.codex(planType: "plus"), 31_200_000)
+        case .gemini: (PlanCatalog.gemini(.pro), nil)
         }
-        let reading = LimitReading(provider: p, fetchedAt: at(now, hours: fault == nil ? -1.0 / 60 : -1.6), source: source,
+        let reading = LimitReading(provider: p, fetchedAt: at(now, hours: fault == nil ? -1.0 / 60 : -1.6), source: sources[p] ?? .api,
                                    plan: plan, windows: [sess, weekly] + caps, resetCredits: credits)
         return PaceInput(provider: p, reading: reading, samples: ["weekly": s, "session": sessionSamples(used: session, elapsedH: 2.8, now: now)],
                          pastSessions: pastSessions([(-19, 0.55, 2.4), (-10.5, 1, 1.6)], now: now), fault: fault, weekCostMicros: cost)
@@ -162,16 +183,16 @@ public enum Demo {
 
     public static func paceScenarios(now: Date) -> [PaceScenario] {
         var out: [PaceScenario] = [
-            PaceScenario(name: "mockup", inputs: [claudeMockup(now: now), codexMockup(now: now)]), // Pace mockup: amber session, Plenty; Codex tight by projection
-            PaceScenario(name: "plenty", inputs: [state(.claude, used: 0.18, elapsedH: 150, now: now)]), // Plenty available + hourglass
-            PaceScenario(name: "onpace", inputs: [state(.codex, used: 0.40, elapsedH: 84, now: now)]), // On pace
-            PaceScenario(name: "tight", inputs: [state(.claude, used: 0.62, elapsedH: 88, now: now)]), // Getting tight (S rule)
-            PaceScenario(name: "tight-projection", inputs: [codexMockup(now: now)]), // Getting tight (projection)
-            PaceScenario(name: "verytight", inputs: [state(.codex, used: 0.82, elapsedH: 72, now: now)]), // Very tight
-            PaceScenario(name: "exhausted", inputs: [state(.claude, used: 1, elapsedH: 140, now: now)]), // Weekly limit reached
+            PaceScenario("mockup", claudeMockup(now: now), codexMockup(now: now)), // Pace mockup: amber session, Plenty; Codex tight by projection
+            PaceScenario("plenty", state(.claude, used: 0.18, elapsedH: 150, now: now)), // Plenty available + hourglass
+            PaceScenario("onpace", state(.codex, used: 0.40, elapsedH: 84, now: now)), // On pace
+            PaceScenario("tight", state(.claude, used: 0.62, elapsedH: 88, now: now)), // Getting tight (S rule)
+            PaceScenario("tight-projection", codexMockup(now: now)), // Getting tight (projection)
+            PaceScenario("verytight", state(.codex, used: 0.82, elapsedH: 72, now: now)), // Very tight
+            PaceScenario("exhausted", state(.claude, used: 1, elapsedH: 140, now: now)), // Weekly limit reached
         ]
         for (level, used) in [("session-row", 0.42), ("session-runsout", 0.6), ("session-amber", 0.84), ("session-rose", 0.94), ("session-blocked", 1.0)] {
-            out.append(PaceScenario(name: level, inputs: [state(.claude, used: 0.46, elapsedH: 90, session: used, now: now)])) // 5-hour session \(level)
+            out.append(PaceScenario(level, state(.claude, used: 0.46, elapsedH: 90, session: used, now: now))) // 5-hour session \(level)
         }
         let faults: [(String, Fault)] = [
             ("fault-offline", .offline), ("fault-signedout", .signedOut), ("fault-cli", .cliMissing),
@@ -179,37 +200,37 @@ public enum Demo {
             ("fault-schema", .schemaDrift),
         ]
         for (name, f) in faults {
-            out.append(PaceScenario(name: name, inputs: [state(.claude, used: 0.46, elapsedH: 90, fault: f, now: now)]))
+            out.append(PaceScenario(name, state(.claude, used: 0.46, elapsedH: 90, fault: f, now: now)))
         }
-        out.append(PaceScenario(name: "fault-codex-signedout", inputs: [PaceInput(provider: .codex, reading: nil, fault: .signedOut)])) // No reading yet
-        out.append(PaceScenario(name: "gemini", inputs: [geminiMockup(now: now)])) // Google AI Pro through Antigravity, with the Claude and GPT pool
+        out.append(PaceScenario("fault-codex-signedout", PaceInput(provider: .codex, reading: nil, fault: .signedOut))) // No reading yet
+        out.append(PaceScenario("gemini", geminiMockup(now: now))) // Google AI Pro through Antigravity, with the Claude and GPT pool
         var pool = geminiMockup(now: now)
         if let i = pool.reading?.windows.firstIndex(where: { $0.kind == .modelWeekly }) { pool.reading?.windows[i].used = 0.81 }
-        out.append(PaceScenario(name: "gemini-pool-tight", inputs: [pool])) // The Claude and GPT pool is the one to watch
+        out.append(PaceScenario("gemini-pool-tight", pool)) // The Claude and GPT pool is the one to watch
         var noPlan = geminiMockup(now: now)
         noPlan.reading?.plan = nil
-        out.append(PaceScenario(name: "gemini-noplan", inputs: [noPlan])) // Gemini before a plan is chosen
-        out.append(PaceScenario(name: "gemini-verify", inputs: [PaceInput(provider: .gemini, reading: nil,
-                                fault: .failed(reason: "Google needs to verify your account. Run `agy` and follow its link."))])) // Account needs verifying
-        out.append(PaceScenario(name: "trio", inputs: [claudeMockup(now: now), codexMockup(now: now), geminiMockup(now: now)])) // All three tools
-        let fable = LimitWindow(id: LimitWindow.modelID("Fable"), kind: .modelWeekly, label: "Fable", used: 1, resetsAt: at(now, hours: 72), duration: 168 * 3600)
-        out.append(PaceScenario(name: "cap-empty", inputs: [state(.claude, used: 0.40, elapsedH: 96, caps: [fable], now: now)])) // Model cap reached
+        out.append(PaceScenario("gemini-noplan", noPlan)) // Gemini before a plan is chosen
+        out.append(PaceScenario("gemini-verify", PaceInput(provider: .gemini, reading: nil,
+                                fault: .failed(reason: "Google needs to verify your account. Run `agy` and follow its link.")))) // Account needs verifying
+        out.append(PaceScenario("trio", claudeMockup(now: now), codexMockup(now: now), geminiMockup(now: now))) // All three tools
+        let fable = model("Fable", used: 1, resetsIn: 72, now: now)
+        out.append(PaceScenario("cap-empty", state(.claude, used: 0.40, elapsedH: 96, caps: [fable], now: now))) // Model cap reached
         var fableTight = fable; fableTight.used = 0.62
-        out.append(PaceScenario(name: "cap-tight", inputs: [state(.claude, used: 0.30, elapsedH: 80, caps: [fableTight], now: now)])) // Model cap tighter than weekly
+        out.append(PaceScenario("cap-tight", state(.claude, used: 0.30, elapsedH: 80, caps: [fableTight], now: now))) // Model cap tighter than weekly
         var early = state(.codex, used: 0.12, elapsedH: 30, now: now)
         early.earlyResetAt = at(now, hours: -30)
-        out.append(PaceScenario(name: "early-reset", inputs: [early])) // Early reset
+        out.append(PaceScenario("early-reset", early)) // Early reset
         let credits = [ResetCredit(expiresAt: at(now, hours: 50), title: "Weekly limit reset", count: 1), ResetCredit(expiresAt: at(now, hours: 400), title: "Weekly limit reset", count: 1)]
-        out.append(PaceScenario(name: "credits", inputs: [state(.codex, used: 0.35, elapsedH: 70, credits: credits, now: now)])) // Reset credits expiring
+        out.append(PaceScenario("credits", state(.codex, used: 0.35, elapsedH: 70, credits: credits, now: now))) // Reset credits expiring
         // Free plan: one 30-day window (PLAN §14.2).
         let mStart = at(now, hours: -9 * 24)
         let monthly = LimitWindow(id: "weekly", kind: .weekly, used: 0.22, resetsAt: at(mStart, hours: 30 * 24), duration: 30 * 86400)
         let mSamples = (0...(9 * 24)).map { UsageSample(time: at(mStart, hours: Double($0)), used: 0.22 * Double($0) / (9 * 24)) }
-        out.append(PaceScenario(name: "monthly", inputs: [PaceInput(provider: .codex, reading: LimitReading(provider: .codex, fetchedAt: now, source: .appServer, plan: PlanCatalog.codex(planType: "free"), windows: [monthly]), samples: ["weekly": mSamples])])) // Free plan, 30-day window
+        out.append(PaceScenario("monthly", PaceInput(provider: .codex, reading: LimitReading(provider: .codex, fetchedAt: now, source: .appServer, plan: PlanCatalog.codex(planType: "free"), windows: [monthly]), samples: ["weekly": mSamples]))) // Free plan, 30-day window
         // Team seat without an all-models weekly limit: the Fable cap is the headline.
-        let fableHead = LimitWindow(id: LimitWindow.modelID("Fable"), kind: .modelWeekly, label: "Fable", used: 0.35, resetsAt: at(now, hours: 60), duration: 168 * 3600, isActive: true)
+        let fableHead = model("Fable", used: 0.35, resetsIn: 60, now: now)
         let teamSession = LimitWindow(id: "session", kind: .session, used: 0.5, resetsAt: at(now, hours: 2))
-        out.append(PaceScenario(name: "team-scoped", inputs: [PaceInput(provider: .claude, reading: LimitReading(provider: .claude, fetchedAt: now, source: .api, plan: PlanCatalog.claude(subscriptionType: "team", rateLimitTier: "default_claude_max_5x"), windows: [teamSession, fableHead]))])) // No weekly_all: scoped cap headline
+        out.append(PaceScenario("team-scoped", PaceInput(provider: .claude, reading: LimitReading(provider: .claude, fetchedAt: now, source: .api, plan: claudeTeam, windows: [teamSession, fableHead])))) // No weekly_all: scoped cap headline
         out += limitsScenarios(now: now)
         return out
     }
@@ -221,24 +242,24 @@ extension Demo {
     /// The Limits card's one chart in each state the lane can be in (`--render limits`).
     public static func limitsScenarios(now: Date) -> [PaceScenario] {
         [
-            PaceScenario(name: "limits-session", inputs: [limitsSession(0.42, now: now)]), // Session lane, a quiet session running
-            PaceScenario(name: "limits-amber", inputs: [limitsSession(0.84, now: now)]), // Session lane, the running session past 75%
-            PaceScenario(name: "limits-runsout", inputs: [limitsRunsOut(now: now)]), // Session lane, runs out before its reset
-            PaceScenario(name: "limits-blocked", inputs: [limitsSession(1, now: now)]), // Session lane, limit hit and paused
-            PaceScenario(name: "limits-idle", inputs: [limitsIdle(now: now)]), // Session lane, no session running
-            PaceScenario(name: "limits-daily", inputs: [limitsDaily(now: now)]), // No 5-hour window: each day's use
+            PaceScenario("limits-session", limitsSession(0.42, now: now)), // Session lane, a quiet session running
+            PaceScenario("limits-amber", limitsSession(0.84, now: now)), // Session lane, the running session past 75%
+            PaceScenario("limits-runsout", limitsRunsOut(now: now)), // Session lane, runs out before its reset
+            PaceScenario("limits-blocked", limitsSession(1, now: now)), // Session lane, limit hit and paused
+            PaceScenario("limits-idle", limitsIdle(now: now)), // Session lane, no session running
+            PaceScenario("limits-daily", limitsDaily(now: now)), // No 5-hour window: each day's use
         ] + reservoirScenarios(now: now)
     }
 
     /// The reservoir at each level and state: full, Plenty, On track, Getting tight, Very tight, and nearly empty.
     public static func reservoirScenarios(now: Date) -> [PaceScenario] {
         [
-            PaceScenario(name: "limits-full", inputs: [state(.claude, used: 0, elapsedH: 2, now: now)]), // Just renewed: 100% left, on track
-            PaceScenario(name: "limits-plenty", inputs: [state(.claude, used: 0.18, elapsedH: 148, now: now)]), // Plenty, renews in 20 hours
-            PaceScenario(name: "limits-ontrack", inputs: [state(.codex, used: 0.46, elapsedH: 92, now: now)]), // On track, renews Fri
-            PaceScenario(name: "limits-tight", inputs: [state(.claude, used: 0.69, elapsedH: 108, now: now)]), // Getting tight
-            PaceScenario(name: "limits-verytight", inputs: [state(.codex, used: 0.91, elapsedH: 58, now: now)]), // Very tight
-            PaceScenario(name: "limits-empty", inputs: [state(.claude, used: 0.98, elapsedH: 138, now: now)]), // Nearly empty: 2% left
+            PaceScenario("limits-full", state(.claude, used: 0, elapsedH: 2, now: now)), // Just renewed: 100% left, on track
+            PaceScenario("limits-plenty", state(.claude, used: 0.18, elapsedH: 148, now: now)), // Plenty, renews in 20 hours
+            PaceScenario("limits-ontrack", state(.codex, used: 0.46, elapsedH: 92, now: now)), // On track, renews Fri
+            PaceScenario("limits-tight", state(.claude, used: 0.69, elapsedH: 108, now: now)), // Getting tight
+            PaceScenario("limits-verytight", state(.codex, used: 0.91, elapsedH: 58, now: now)), // Very tight
+            PaceScenario("limits-empty", state(.claude, used: 0.98, elapsedH: 138, now: now)), // Nearly empty: 2% left
         ]
     }
 
@@ -283,7 +304,7 @@ extension Demo {
     /// Between sessions: the last one reset half an hour ago and nothing has been used since.
     public static func limitsIdle(now: Date) -> PaceInput {
         var input = limitsSession(0.3, now: now)
-        let idle = LimitWindow(id: "session", kind: .session, used: 0, resetsAt: at(now, hours: -0.5), duration: 5 * 3600)
+        let idle = session(used: 0, resetsIn: -0.5, now: now)
         let others = input.reading?.windows.filter { $0.kind != .session } ?? []
         input.reading?.windows = [idle] + others
         input.samples["session"] = []
@@ -304,9 +325,8 @@ extension Demo {
             if day == 3 { return hour >= 7 ? 3 : 0.5 }
             return day == 2 ? 1.6 : day == 1 || day == 7 ? 0.35 : 1
         }
-        let weekly = LimitWindow(id: "weekly", kind: .weekly, used: 0.53, resetsAt: at(start, hours: 168), duration: 168 * 3600)
-        let reading = LimitReading(provider: .claude, fetchedAt: at(now, hours: -1.0 / 60), source: .api,
-                                   plan: PlanCatalog.claude(subscriptionType: "max", rateLimitTier: "default_claude_max_20x"), windows: [weekly])
+        let weekly = week(used: 0.53, start: start)
+        let reading = LimitReading(provider: .claude, fetchedAt: at(now, hours: -1.0 / 60), source: .api, plan: claudeUltra, windows: [weekly])
         return PaceInput(provider: .claude, reading: reading, samples: ["weekly": samples(cum, start: start)], weekCostMicros: 268_000_000)
     }
 }
@@ -325,11 +345,7 @@ extension Demo {
         ]
         let cal = Display.calendar
         let today = cal.startOfDay(for: now)
-        let sessions: [(dayAgo: Int, hour: Double, peak: Double, hitAfterH: Double?)] = switch p {
-        case .claude: claude
-        case .codex: codex
-        case .gemini: []
-        }
+        let sessions = p == .claude ? claude : p == .codex ? codex : []
         return sessions.enumerated().map { i, s in
             let start = cal.date(byAdding: .day, value: -s.dayAgo, to: today)!.addingTimeInterval(s.hour * 3600)
             let last = i == sessions.count - 1

@@ -333,11 +333,11 @@ extension Canvas {
 
     // MARK: Verdict, fault, rows
 
-    fileprivate func verdict(_ v: VerdictModel) {
+    fileprivate func verdict(_ v: Verdict) {
         let primary = TextBlock(v.primary, F.sf(14), t.ink, width: w, lineHeight: 19.3, kern: -0.07)
         let secondary = v.secondary.isEmpty ? nil : TextBlock(v.secondary, F.sf(12.5), t.muted, width: w, lineHeight: 17.25)
         if let ctx { BadgeRenderer.draw(v.title, state: v.state, origin: CGPoint(x: x, y: y), theme: t, ctx: ctx) }
-        text(v.multiple, F.mono(11, 600), t.muted, x: right, mid: y + 11.5, align: .right)
+        text(v.multipleText, F.mono(11, 600), t.muted, x: right, mid: y + 11.5, align: .right)
         draw(primary, x: x, top: y + 23 + 8)
         draw(secondary, x: x, top: y + 23 + 8 + primary.height + 3)
         y += 23 + 8 + primary.height + (secondary.map { 3 + $0.height } ?? 0)

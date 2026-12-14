@@ -43,8 +43,8 @@ struct PaceCardView: View {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         Text(verdict.primary).set(.subheadline.medium, p.ink).wraps()
                         Spacer(minLength: 0)
-                        if !verdict.multiple.isEmpty {
-                            Text(verdict.multiple).line(.system(size: 11, weight: .semibold, design: .monospaced), p.muted).fixedSize()
+                        if !verdict.multipleText.isEmpty {
+                            Text(verdict.multipleText).line(.system(size: 11, weight: .semibold, design: .monospaced), p.muted).fixedSize()
                         }
                     }
                     if full, !verdict.secondary.isEmpty { Text(verdict.secondary).set(.footnote, p.muted).wraps() }

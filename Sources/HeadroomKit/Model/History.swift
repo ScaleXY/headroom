@@ -34,31 +34,28 @@ public struct HistoryStore: Codable, Sendable, Hashable {
         for window in reading.windows where window.kind != .session {
             guard let resetsAt = window.resetsAt else { continue }
             let isHeadline = window.id == reading.headline?.id
-            if var current = acct.windows[window.id] {
-                if resetsAt.timeIntervalSince(current.resetsAt) > 3600 {
-                    // The window rolled over. Early when it happened well before the old reset time.
-                    let early = now < current.resetsAt.addingTimeInterval(-3600)
-                    if isHeadline {
-                        acct.weeks.append(current.close(endedAt: early ? now : current.resetsAt, early: early,
-                                                        sessionHits: acct.sessionHitsThisWindow, plan: acct.planThisWindow ?? plan))
-                        if acct.weeks.count > Self.maxWeeks { acct.weeks.removeFirst(acct.weeks.count - Self.maxWeeks) }
-                        acct.sessionHitsThisWindow = 0
-                        acct.earlyResetAt = early ? now : nil
-                        acct.tracker = nil
-                        acct.planThisWindow = plan
-                    }
-                    current = WindowHistory(id: window.id, resetsAt: resetsAt, duration: window.effectiveDuration)
-                } else if abs(resetsAt.timeIntervalSince(current.resetsAt)) > 1 {
-                    current.resetsAt = resetsAt // jitter in the reported reset time
+            var current = acct.windows[window.id]
+            if let old = current, resetsAt.timeIntervalSince(old.resetsAt) > 3600 {
+                // The window rolled over. Early when it happened well before the old reset time.
+                let early = now < old.resetsAt.addingTimeInterval(-3600)
+                if isHeadline {
+                    acct.weeks.append(old.close(endedAt: early ? now : old.resetsAt, early: early,
+                                                sessionHits: acct.sessionHitsThisWindow, plan: acct.planThisWindow ?? plan))
+                    if acct.weeks.count > Self.maxWeeks { acct.weeks.removeFirst(acct.weeks.count - Self.maxWeeks) }
+                    acct.sessionHitsThisWindow = 0
+                    acct.earlyResetAt = early ? now : nil
+                    acct.tracker = nil
+                    acct.planThisWindow = plan
                 }
-                current.append(UsageSample(time: now, used: window.used))
-                acct.windows[window.id] = current
-            } else {
-                var fresh = WindowHistory(id: window.id, resetsAt: resetsAt, duration: window.effectiveDuration)
-                fresh.append(UsageSample(time: now, used: window.used))
-                acct.windows[window.id] = fresh
-                if isHeadline, acct.planThisWindow == nil { acct.planThisWindow = plan }
+                current = nil
+            } else if let old = current {
+                if abs(resetsAt.timeIntervalSince(old.resetsAt)) > 1 { current?.resetsAt = resetsAt } // jitter in the reported reset time
+            } else if isHeadline, acct.planThisWindow == nil {
+                acct.planThisWindow = plan
             }
+            var history = current ?? WindowHistory(id: window.id, resetsAt: resetsAt, duration: window.effectiveDuration)
+            history.append(UsageSample(time: now, used: window.used))
+            acct.windows[window.id] = history
         }
         // Drop windows the provider stopped reporting.
         let live = Set(reading.windows.map(\.id))
@@ -133,9 +130,8 @@ public struct AccountHistory: Codable, Sendable, Hashable {
 
     /// The smoothed state to show for each long window, by id.
     public var shownStates: [String: PacingState] {
-        var out: [String: PacingState] = [:]
-        if let headlineID, let shown = tracker?.shown { out[headlineID] = shown }
-        for (id, t) in modelTrackers { if let shown = t.shown { out[id] = shown } }
+        var out = modelTrackers.compactMapValues(\.shown)
+        if let headlineID, out[headlineID] == nil { out[headlineID] = tracker?.shown }
         return out
     }
 

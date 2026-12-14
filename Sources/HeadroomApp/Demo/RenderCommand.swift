@@ -223,8 +223,7 @@ struct PopoverPage {
     /// A card cut down to its header and the detailed 5-hour panel.
     func sessionCard(used: Double) -> NSBitmapImageRep? {
         let card = Presenter(now: now).paceCard(Demo.state(.claude, used: 0.46, elapsedH: 90, session: used, now: now))
-        guard var module = card.sessionModule else { return nil }
-        module.onTop = true
+        guard let module = card.sessionModule else { return nil }
         let height = PaceCardRenderer.sessionModuleHeight(module, width: 360 - 28)
         let r = CGRect(x: 12, y: 12, width: 360, height: 13 + 28 + 12 + height + 14), x = r.minX + 14, w = r.width - 28
         return sheet(CGSize(width: r.width + 24, height: r.height + 24)) { ctx in

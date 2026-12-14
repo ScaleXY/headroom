@@ -39,8 +39,6 @@ public struct SessionModuleModel: Equatable {
     public var forecast: String
     public var startLabel: String?
     public var endLabel: String?
-    /// Shown right under the header once it warns; below the week otherwise.
-    public var onTop: Bool
     /// The session's own five cells and graph (Settings → Pace card); the slim timeline stands in when both are off.
     public var meter: MeterModel? = nil
     public var glide: GlideModel? = nil
@@ -151,14 +149,6 @@ public struct GlideModel: Equatable {
     }
 }
 
-public struct VerdictModel: Equatable {
-    public var state: PacingState
-    public var title: String
-    public var multiple: String
-    public var primary: String
-    public var secondary: String
-}
-
 public struct CalloutModel: Equatable {
     /// `limitOut`: the model in use has used up its limit; other models still work.
     public enum Kind: Equatable { case limitOut, earlyReset }
@@ -255,7 +245,7 @@ public struct PaceCardModel: Equatable {
     public var hero: HeroModel?
     public var meter: MeterModel?
     public var glide: GlideModel?
-    public var verdict: VerdictModel?
+    public var verdict: Verdict?
     public var callout: CalloutModel?
     public var rows: [DetailRowModel] = []
     public var fault: FaultBannerModel?
@@ -295,13 +285,6 @@ public struct ActivityBar: Equatable {
     public var end: Date
     public var tokens: TokenCounts
     public var micros: Int64
-
-    public init(start: Date, end: Date, tokens: TokenCounts, micros: Int64) {
-        self.start = start
-        self.end = end
-        self.tokens = tokens
-        self.micros = micros
-    }
 }
 
 public struct BreakdownRow: Equatable {
@@ -321,25 +304,12 @@ public struct ActivityCardModel: Equatable {
     public var totals: TokenCounts
     public var micros: Int64
     public var breakdown: [BreakdownKind: [BreakdownRow]]
-    public var footnote: String?
+    public var footnote: String? = nil
 
     public static func == (a: ActivityCardModel, b: ActivityCardModel) -> Bool {
         a.provider == b.provider && a.bars == b.bars && a.selection == b.selection && a.spanLabel == b.spanLabel
             && a.totals == b.totals && a.micros == b.micros && a.breakdown == b.breakdown
             && a.axisLabels.map(\.index) == b.axisLabels.map(\.index) && a.axisLabels.map(\.text) == b.axisLabels.map(\.text)
-    }
-
-    public init(provider: Provider, bars: [ActivityBar], selection: Range<Int>, axisLabels: [(index: Int, text: String)], spanLabel: String, spanLong: String, totals: TokenCounts, micros: Int64, breakdown: [BreakdownKind: [BreakdownRow]], footnote: String? = nil) {
-        self.provider = provider
-        self.bars = bars
-        self.selection = selection
-        self.axisLabels = axisLabels
-        self.spanLabel = spanLabel
-        self.spanLong = spanLong
-        self.totals = totals
-        self.micros = micros
-        self.breakdown = breakdown
-        self.footnote = footnote
     }
 }
 

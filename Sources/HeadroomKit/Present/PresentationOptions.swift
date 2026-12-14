@@ -23,21 +23,15 @@ public enum CardPart: String, CaseIterable, Sendable {
     /// The parts Settings offers a toggle for, in order.
     public static let toggles: [CardPart] = [.weekMeter, .weekGraph, .sessionGraph]
 
-    public var title: String {
-        switch self {
-        case .weekMeter: "Meter"
-        case .weekGraph: "Graph"
-        case .sessionMeter: "5-hour meter"
-        case .sessionGraph: "Sessions under the graph"
-        }
-    }
+    public var title: String { copy.title }
+    public var detail: String { copy.detail }
 
-    public var detail: String {
+    private var copy: (title: String, detail: String) {
         switch self {
-        case .weekMeter: "A level for what's left, in the color of your pace."
-        case .weekGraph: "The week so far, and where your rate takes it."
-        case .sessionMeter: "Five cells for what's left of the session."
-        case .sessionGraph: "Each 5-hour session, or each day's use without one."
+        case .weekMeter: ("Meter", "A level for what's left, in the color of your pace.")
+        case .weekGraph: ("Graph", "The week so far, and where your rate takes it.")
+        case .sessionMeter: ("5-hour meter", "Five cells for what's left of the session.")
+        case .sessionGraph: ("Sessions under the graph", "Each 5-hour session, or each day's use without one.")
         }
     }
 }
@@ -97,22 +91,7 @@ public struct MenuBarProviderModel: Hashable {
 public enum MenuBarMode: String, CaseIterable, Codable, Sendable {
     case both, mostUrgent, claude, codex, gemini
 
-    public var title: String {
-        switch self {
-        case .both: "All"
-        case .mostUrgent: "Most urgent"
-        case .claude: "Claude"
-        case .codex: "Codex"
-        case .gemini: "Gemini"
-        }
-    }
-
-    public var provider: Provider? {
-        switch self {
-        case .both, .mostUrgent: nil
-        case .claude: .claude
-        case .codex: .codex
-        case .gemini: .gemini
-        }
-    }
+    /// The one provider the mode shows, when it names one.
+    public var provider: Provider? { Provider(rawValue: rawValue) }
+    public var title: String { provider?.displayName ?? (self == .both ? "All" : "Most urgent") }
 }

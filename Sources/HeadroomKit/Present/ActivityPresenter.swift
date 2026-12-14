@@ -101,17 +101,15 @@ public struct ActivityPresenter {
         let whole = sel.count == n
         let (short, long) = whole ? rangeLabel(range) : spanLabels(spanStart, spanEnd, range: range)
 
-        var breakdown: [BreakdownKind: [BreakdownRow]] = [:]
-        breakdown[.model] = rows(group(inSelection, key: { displayModel($0.model) }), total: micros)
-        breakdown[.project] = rows(group(inSelection, key: { $0.project ?? $0.mac ?? "Other" }), total: micros)
-        breakdown[.tokenClass] = classRows(inSelection, total: micros)
-
-        var footnote: String? = nil
-        if let pricing {
-            var byModel: [String: Int64] = [:]
-            for a in inSelection { byModel[a.model, default: 0] += a.tokens.total }
-            let summary = UnpricedSummary(tokensByModel: byModel, engine: pricing)
-            if summary.share > 0 { footnote = summary.footnote }
+        let breakdown: [BreakdownKind: [BreakdownRow]] = [
+            .model: rows(group(inSelection, key: { displayModel($0.model) }), total: micros),
+            .project: rows(group(inSelection, key: { $0.project ?? $0.mac ?? "Other" }), total: micros),
+            .tokenClass: classRows(inSelection, total: micros),
+        ]
+        let footnote = pricing.flatMap { engine -> String? in
+            let byModel = Dictionary(inSelection.map { ($0.model, $0.tokens.total) }, uniquingKeysWith: +)
+            let summary = UnpricedSummary(tokensByModel: byModel, engine: engine)
+            return summary.share > 0 ? summary.footnote : nil
         }
         return ActivityCardModel(provider: provider, bars: bars, selection: sel, axisLabels: b.labels.map { (index: $0.0, text: $0.1) },
                                  spanLabel: short, spanLong: long, totals: totals, micros: micros, breakdown: breakdown, footnote: footnote)
@@ -206,11 +204,7 @@ public struct ActivityPresenter {
     public func monthDay(_ d: Date) -> String { formatter("MMMd").string(from: d) }
 
     private func rangeLabel(_ r: ActivityRange) -> (String, String) {
-        switch r {
-        case .day: ("Last 24h", "Last 24 hours")
-        case .week: ("Last 7d", "Last 7 days")
-        case .month: ("Last 30d", "Last 30 days")
-        }
+        [("Last 24h", "Last 24 hours"), ("Last 7d", "Last 7 days"), ("Last 30d", "Last 30 days")][r.rawValue]
     }
 
     /// "Mon 2 – 6 PM · 4h" / "Mon, 2 – 6 PM · 4 hours".

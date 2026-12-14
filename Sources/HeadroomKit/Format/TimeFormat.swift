@@ -43,34 +43,23 @@ public enum TimeFormat {
     /// Spoken span for "21 hours early": "45 minutes", "1 hour", "21 hours", "3 days".
     public static func spokenSpan(_ seconds: TimeInterval) -> String {
         let s = bounded(seconds)
-        if s < 3600 - 30 {
-            let m = max(1, Int((s / 60).rounded()))
-            return m == 1 ? "1 minute" : "\(m) minutes"
-        }
-        if s < 72 * 3600 {
-            let h = max(1, Int((s / 3600).rounded()))
-            return h == 1 ? "1 hour" : "\(h) hours"
-        }
-        let d = Int((s / 86400).rounded())
-        return "\(d) days"
+        if s < 3600 - 30 { return count(max(1, Int((s / 60).rounded())), "minute") }
+        if s < 72 * 3600 { return count(max(1, Int((s / 3600).rounded())), "hour") }
+        return "\(Int((s / 86400).rounded())) days"
     }
 
     /// The Limits card's renewal tag: "3 days" from a day and a half out, "1 day" from a day,
     /// then "20 hours", "1 hour", "45 min".
     public static func renewIn(_ seconds: TimeInterval) -> String {
         let hours = max(0, seconds) / 3600
-        if hours >= 36 {
-            let days = Int((hours / 24).rounded())
-            return "\(days) days"
-        }
+        if hours >= 36 { return "\(Int((hours / 24).rounded())) days" }
         if hours >= 24 { return "1 day" }
-        if hours >= 1 {
-            let h = Int(hours.rounded())
-            return h == 1 ? "1 hour" : "\(h) hours"
-        }
-        let minutes = max(1, Int((hours * 60).rounded()))
-        return "\(minutes) min"
+        if hours >= 1 { return count(Int(hours.rounded()), "hour") }
+        return "\(max(1, Int((hours * 60).rounded()))) min"
     }
+
+    /// "1 hour", "21 hours".
+    private static func count(_ n: Int, _ unit: String) -> String { n == 1 ? "1 \(unit)" : "\(n) \(unit)s" }
 
     // MARK: Clock and day words
 
@@ -106,9 +95,7 @@ public enum TimeFormat {
 
     /// Whole calendar days from `now` to `date` (0 = today, 1 = tomorrow, −1 = yesterday).
     public static func dayOffset(_ date: Date, now: Date, calendar: Calendar) -> Int {
-        let a = calendar.startOfDay(for: now)
-        let b = calendar.startOfDay(for: date)
-        return calendar.dateComponents([.day], from: a, to: b).day ?? 0
+        calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: date)).day ?? 0
     }
 
     // MARK: Phrases
@@ -133,14 +120,6 @@ public enum TimeFormat {
     /// "Wed 6 PM" style used inside sentences ("you run out Wed 6 PM"); "today 6 PM" / "tomorrow 6 PM" nearby.
     public static func shortDayTime(_ date: Date, now: Date, calendar: Calendar, locale: Locale) -> String {
         dayTime(date, now: now, calendar: calendar, locale: locale, weekday: weekdayShort)
-    }
-
-    /// "resets 12:30 PM" today, "resets Wed 12:30 PM" later in the week.
-    public static func resets(_ date: Date, now: Date, calendar: Calendar, locale: Locale) -> String {
-        if dayOffset(date, now: now, calendar: calendar) == 0 {
-            return "resets " + clock(date, calendar: calendar, locale: locale)
-        }
-        return "resets " + dayAndClock(date, now: now, calendar: calendar, locale: locale)
     }
 
     /// "Friday 4 PM" within the week, "today 4 PM" / "tomorrow 4 PM" nearby, "Oct 22 4 PM" further out.

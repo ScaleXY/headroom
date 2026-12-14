@@ -20,24 +20,19 @@ public struct PaceInput {
     /// Live agent runs spending this provider and their shares of its current spend (live app only).
     public var runSpend: [RunSpend] = []
 
-    public init(provider: Provider, reading: LimitReading? = nil, samples: [String: [UsageSample]] = [:], pastSessions: [SessionRecord] = [], fault: Fault? = nil, smoothedState: PacingState? = nil, weekCostMicros: Int64? = nil, planMonthlyOverride: Double? = nil, earlyResetAt: Date? = nil) {
-        self.provider = provider
-        self.reading = reading
-        self.samples = samples
-        self.pastSessions = pastSessions
-        self.fault = fault
-        self.smoothedState = smoothedState
-        self.weekCostMicros = weekCostMicros
-        self.planMonthlyOverride = planMonthlyOverride
-        self.earlyResetAt = earlyResetAt
-    }
-
     /// The reading's limits in their places. Nil without a reading, or without a long window to lead.
     public func stack(now: Date, policy: PacingPolicy = .standard) -> LimitStack? {
         guard let reading else { return nil }
         var states = smoothedStates
         if let id = reading.headline?.id, let smoothedState, states[id] == nil { states[id] = smoothedState }
         return LimitStack(reading: reading, samples: samples, states: states, now: now, policy: policy)
+    }
+}
+
+extension PaceInput {
+    /// The rest is filled in by whoever has it; inside the kit, fixtures use the memberwise initialiser.
+    public init(provider: Provider, reading: LimitReading? = nil) {
+        self.init(provider: provider, reading: reading, samples: [:])
     }
 }
 
@@ -73,7 +68,8 @@ public struct Presenter {
         let session = SessionStatus(window: reading.session, now: now, policy: policy)
         var model = PaceCardModel(provider: p, plan: reading.plan?.pill, freshness: freshness)
 
-        let detailed = options.sessionDetail == .detailed && reading.session != nil
+        let sessionSamples = input.samples[LimitWindow.sessionID()] ?? []
+        let forecast = reading.session.map { SessionForecast(window: $0, samples: sessionSamples, now: now) }
         // The banner shows from the warning level up. The detailed session panel no longer takes its
         // place on the Limits card; it is still built (below) for the widgets' session chart.
         if let s = session, s.showsBanner, let resetsAt = s.resetsAt {
@@ -111,9 +107,7 @@ public struct Presenter {
             }
             model.glide = g
 
-            let forecast = reading.session.map { SessionForecast(window: $0, samples: input.samples[LimitWindow.sessionID()] ?? [], now: now) }
-            let v = VerdictWriter.verdict(for: stack, forecast: forecast, now: now, calendar: calendar, locale: locale)
-            model.verdict = VerdictModel(state: v.state, title: v.title, multiple: v.multipleText, primary: v.primary, secondary: v.secondary)
+            model.verdict = VerdictWriter.verdict(for: stack, forecast: forecast, now: now, calendar: calendar, locale: locale)
             model.callout = callout(stack, earlyResetAt: lead.window.id == reading.headline?.id ? input.earlyResetAt : nil)
             model.siblings = siblings(stack, forecast: forecast)
             if stack.broad == nil { model.gapNote = "No weekly limit on other models." }
@@ -127,11 +121,9 @@ public struct Presenter {
         model.showsMeter = options.parts.contains(.weekMeter)
         model.showsGlide = options.parts.contains(.weekGraph)
 
-        if detailed, let s = session {
-            let samples = input.samples[LimitWindow.sessionID()] ?? []
-            let forecast = SessionForecast(window: reading.session, samples: samples, now: now)
-            let weekLeft = reading.headline?.remaining
-            model.sessionModule = sessionModule(s, forecast: forecast, weekLeft: weekLeft, samples: samples, past: input.pastSessions)
+        if options.sessionDetail == .detailed, let s = session, let forecast {
+            model.sessionModule = sessionModule(s, forecast: forecast, weekLeft: reading.headline?.remaining, samples: sessionSamples,
+                                                past: input.pastSessions)
         }
         model.spending = spendSplit(input.runSpend)
 
@@ -166,7 +158,7 @@ public struct Presenter {
                        past: [SessionRecord] = []) -> SessionModuleModel {
         var m = SessionModuleModel(level: s.level, outlook: f.outlook, tone: f.pacingState, used: f.used, elapsed: f.elapsed,
                                    projectedUsed: nil, title: s.title, subtitle: "", countdown: "", caption: "to reset", forecast: "",
-                                   startLabel: f.startedAt.map(clock), endLabel: f.resetsAt.map(clock), onTop: s.showsBanner)
+                                   startLabel: f.startedAt.map(clock), endLabel: f.resetsAt.map(clock))
         switch f.outlook {
         case .idle:
             m.level = .normal
@@ -177,7 +169,6 @@ public struct Presenter {
             m.forecast = "The 5-hour clock starts with your next message."
             m.startLabel = nil
             m.endLabel = nil
-            m.onTop = false
             // A fresh session reads as a full meter; the graph still shows the day's earlier sessions.
             if options.parts.contains(.sessionMeter) { m.meter = MeterModel(state: .plenty, cells: 5, caret: nil, opacity: 1) }
             if options.parts.contains(.sessionGraph) { m.glide = sessionGlide(f, samples: [], past: past, state: .plenty) }
@@ -361,20 +352,14 @@ public struct Presenter {
         var end = (t: nowT, remaining: a.remaining)
         var runsOut = false
         var label: String? = nil
-        let runsOutLabel: (Date) -> String = { "runs out " + TimeFormat.shortDayTime($0, now: now, calendar: calendar, locale: locale) }
         if a.rule == .exhausted {
             end = (nowT, 0)
         } else if paused {
             // Nothing is being spent until the session resets: no line ahead of now.
-        } else if let runOut = a.recentRunOut {
-            // A heavy stretch right now: show where it ends, not where the 24-hour average does.
+        } else if let runOut = a.runsOutAt {
             end = (runOut.timeIntervalSince(a.windowStart) / 3600, 0)
             runsOut = true
-            label = runsOutLabel(runOut)
-        } else if let runOut = a.projectedRunOut, runOut < a.resetsAt {
-            end = (runOut.timeIntervalSince(a.windowStart) / 3600, 0)
-            runsOut = true
-            label = runsOutLabel(runOut)
+            label = "runs out " + TimeFormat.shortDayTime(runOut, now: now, calendar: calendar, locale: locale)
         } else if let unused = a.projectedUnusedAtReset {
             end = (hours, unused)
             if unused >= 0.005 { label = "\(percent(unused)) renews unused" }

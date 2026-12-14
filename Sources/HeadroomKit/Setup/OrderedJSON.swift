@@ -57,76 +57,79 @@ public enum OrderedJSON: Equatable, Sendable {
         let bytes: [UInt8]
         var i = 0
 
-        mutating func skipSpace() {
-            while i < bytes.count, [0x20, 0x0A, 0x0D, 0x09].contains(bytes[i]) { i += 1 }
-        }
+        var peek: UInt8? { i < bytes.count ? bytes[i] : nil }
 
         func fail(_ message: String) -> ParseError { ParseError(message: message, offset: i) }
 
+        mutating func skipSpace() {
+            while let c = peek, [0x20, 0x0A, 0x0D, 0x09].contains(c) { i += 1 }
+        }
+
+        /// Steps over `c` when it is next.
+        mutating func take(_ c: Unicode.Scalar) -> Bool {
+            guard peek == UInt8(ascii: c) else { return false }
+            i += 1
+            return true
+        }
+
         mutating func value(depth: Int) throws(ParseError) -> OrderedJSON {
             guard depth < 512 else { throw fail("nested too deeply") }
-            guard i < bytes.count else { throw fail("unexpected end") }
-            switch bytes[i] {
+            guard let c = peek else { throw fail("unexpected end") }
+            switch c {
             case UInt8(ascii: "{"):
-                i += 1
-                var members: [Member] = []
-                skipSpace()
-                if i < bytes.count, bytes[i] == UInt8(ascii: "}") { i += 1; return .object(members) }
-                while true {
-                    skipSpace()
-                    guard i < bytes.count, bytes[i] == UInt8(ascii: "\"") else { throw fail("expected a key") }
-                    let key = try string()
-                    skipSpace()
-                    guard i < bytes.count, bytes[i] == UInt8(ascii: ":") else { throw fail("expected ':'") }
-                    i += 1
-                    skipSpace()
-                    members.append(Member(key, try value(depth: depth + 1)))
-                    skipSpace()
-                    guard i < bytes.count else { throw fail("unexpected end") }
-                    if bytes[i] == UInt8(ascii: ",") { i += 1; continue }
-                    if bytes[i] == UInt8(ascii: "}") { i += 1; return .object(members) }
-                    throw fail("expected ',' or '}'")
-                }
+                return .object(try list(close: "}") { (p: inout Parser) throws(ParseError) -> Member in
+                    guard p.peek == UInt8(ascii: "\"") else { throw p.fail("expected a key") }
+                    let key = try p.string()
+                    p.skipSpace()
+                    guard p.take(":") else { throw p.fail("expected ':'") }
+                    p.skipSpace()
+                    return Member(key, try p.value(depth: depth + 1))
+                })
             case UInt8(ascii: "["):
-                i += 1
-                var items: [OrderedJSON] = []
-                skipSpace()
-                if i < bytes.count, bytes[i] == UInt8(ascii: "]") { i += 1; return .array(items) }
-                while true {
-                    skipSpace()
-                    items.append(try value(depth: depth + 1))
-                    skipSpace()
-                    guard i < bytes.count else { throw fail("unexpected end") }
-                    if bytes[i] == UInt8(ascii: ",") { i += 1; continue }
-                    if bytes[i] == UInt8(ascii: "]") { i += 1; return .array(items) }
-                    throw fail("expected ',' or ']'")
-                }
-            case UInt8(ascii: "\""):
-                return .string(try string())
+                return .array(try list(close: "]") { (p: inout Parser) throws(ParseError) -> OrderedJSON in try p.value(depth: depth + 1) })
+            case UInt8(ascii: "\""): return .string(try string())
             case UInt8(ascii: "t"): try literal("true"); return .bool(true)
             case UInt8(ascii: "f"): try literal("false"); return .bool(false)
             case UInt8(ascii: "n"): try literal("null"); return .null
-            default:
-                return .number(try number())
+            default: return .number(try number())
+            }
+        }
+
+        /// At the opening bracket: the comma-separated items up to `close`.
+        mutating func list<T>(close: Unicode.Scalar, _ item: (inout Parser) throws(ParseError) -> T) throws(ParseError) -> [T] {
+            i += 1
+            var items: [T] = []
+            skipSpace()
+            if take(close) { return items }
+            while true {
+                skipSpace()
+                items.append(try item(&self))
+                skipSpace()
+                guard peek != nil else { throw fail("unexpected end") }
+                if take(",") { continue }
+                if take(close) { return items }
+                throw fail("expected ',' or '\(close)'")
             }
         }
 
         mutating func literal(_ word: String) throws(ParseError) {
-            let w = Array(word.utf8)
-            guard i + w.count <= bytes.count, Array(bytes[i..<i + w.count]) == w else { throw fail("unexpected character") }
-            i += w.count
+            guard bytes[i...].starts(with: word.utf8) else { throw fail("unexpected character") }
+            i += word.utf8.count
         }
 
         mutating func number() throws(ParseError) -> String {
             let start = i
-            func digits() -> Int { let s = i; while i < bytes.count, (0x30...0x39).contains(bytes[i]) { i += 1 }; return i - s }
-            if i < bytes.count, bytes[i] == UInt8(ascii: "-") { i += 1 }
-            guard digits() > 0 else { throw fail("unexpected character") }
-            if i < bytes.count, bytes[i] == UInt8(ascii: ".") { i += 1; guard digits() > 0 else { throw fail("bad number") } }
-            if i < bytes.count, bytes[i] == UInt8(ascii: "e") || bytes[i] == UInt8(ascii: "E") {
-                i += 1
-                if i < bytes.count, bytes[i] == UInt8(ascii: "+") || bytes[i] == UInt8(ascii: "-") { i += 1 }
-                guard digits() > 0 else { throw fail("bad number") }
+            func digits() -> Bool {
+                let from = i
+                while let c = peek, (0x30...0x39).contains(c) { i += 1 }
+                return i > from
+            }
+            _ = take("-")
+            guard digits() else { throw fail("unexpected character") }
+            if take("."), !digits() { throw fail("bad number") }
+            if take("e") || take("E") {
+                _ = take("+") || take("-")
+                guard digits() else { throw fail("bad number") }
             }
             return String(decoding: bytes[start..<i], as: UTF8.self)
         }
@@ -137,28 +140,24 @@ public enum OrderedJSON: Equatable, Sendable {
             return v
         }
 
+        /// What follows a backslash, and the byte it stands for (`\u` apart).
+        static let escapes = Dictionary(uniqueKeysWithValues: zip("\"\\/bfnrt".utf8, "\"\\/\u{08}\u{0C}\n\r\t".utf8))
+
         /// At the opening quote.
         mutating func string() throws(ParseError) -> String {
             i += 1
             var out: [UInt8] = []
             while true {
-                guard i < bytes.count else { throw fail("unterminated string") }
-                let c = bytes[i]
-                if c == UInt8(ascii: "\"") { i += 1; break }
+                guard let c = peek else { throw fail("unterminated string") }
                 if c < 0x20 { throw fail("control character in a string") }
-                if c != UInt8(ascii: "\\") { out.append(c); i += 1; continue }
                 i += 1
-                guard i < bytes.count else { throw fail("unterminated string") }
-                let e = bytes[i]
+                if c == UInt8(ascii: "\"") { break }
+                if c != UInt8(ascii: "\\") { out.append(c); continue }
+                guard let e = peek else { throw fail("unterminated string") }
                 i += 1
-                switch e {
-                case UInt8(ascii: "\""), UInt8(ascii: "\\"), UInt8(ascii: "/"): out.append(e)
-                case UInt8(ascii: "b"): out.append(0x08)
-                case UInt8(ascii: "f"): out.append(0x0C)
-                case UInt8(ascii: "n"): out.append(0x0A)
-                case UInt8(ascii: "r"): out.append(0x0D)
-                case UInt8(ascii: "t"): out.append(0x09)
-                case UInt8(ascii: "u"):
+                if let plain = Self.escapes[e] {
+                    out.append(plain)
+                } else if e == UInt8(ascii: "u") {
                     var v = try hex4()
                     if (0xD800..<0xDC00).contains(v), i + 6 <= bytes.count, bytes[i] == UInt8(ascii: "\\"), bytes[i + 1] == UInt8(ascii: "u") {
                         let save = i
@@ -167,7 +166,8 @@ public enum OrderedJSON: Equatable, Sendable {
                         if (0xDC00..<0xE000).contains(low) { v = 0x10000 + ((v - 0xD800) << 10) + (low - 0xDC00) } else { i = save }
                     }
                     out.append(contentsOf: Array(String(Unicode.Scalar(v).map(Character.init) ?? "\u{FFFD}").utf8))
-                default: throw fail("bad escape")
+                } else {
+                    throw fail("bad escape")
                 }
             }
             return String(decoding: out, as: UTF8.self)
@@ -184,26 +184,21 @@ public enum OrderedJSON: Equatable, Sendable {
     }
 
     func write(into out: inout String, indent: Int) {
-        let pad = String(repeating: " ", count: indent + 2)
+        /// An object or an array: one item a line, each after its `lead` (the key, for an object).
+        func block(_ open: String, _ close: String, _ items: [(lead: String, value: OrderedJSON)]) {
+            guard !items.isEmpty else { out += open + close; return }
+            let pad = String(repeating: " ", count: indent)
+            out += open + "\n"
+            for (n, item) in items.enumerated() {
+                out += pad + "  " + item.lead
+                item.value.write(into: &out, indent: indent + 2)
+                out += n == items.count - 1 ? "\n" : ",\n"
+            }
+            out += pad + close
+        }
         switch self {
-        case .object(let m):
-            guard !m.isEmpty else { out += "{}"; return }
-            out += "{\n"
-            for (n, member) in m.enumerated() {
-                out += pad + Self.quote(member.key) + ": "
-                member.value.write(into: &out, indent: indent + 2)
-                out += n == m.count - 1 ? "\n" : ",\n"
-            }
-            out += String(repeating: " ", count: indent) + "}"
-        case .array(let a):
-            guard !a.isEmpty else { out += "[]"; return }
-            out += "[\n"
-            for (n, v) in a.enumerated() {
-                out += pad
-                v.write(into: &out, indent: indent + 2)
-                out += n == a.count - 1 ? "\n" : ",\n"
-            }
-            out += String(repeating: " ", count: indent) + "]"
+        case .object(let m): block("{", "}", m.map { (Self.quote($0.key) + ": ", $0.value) })
+        case .array(let a): block("[", "]", a.map { ("", $0) })
         case .string(let s): out += Self.quote(s)
         case .number(let n): out += n
         case .bool(let b): out += b ? "true" : "false"
