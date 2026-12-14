@@ -151,14 +151,6 @@ public struct GlideModel: Equatable {
     }
 }
 
-public struct VerdictModel: Equatable {
-    public var state: PacingState
-    public var title: String
-    public var multiple: String
-    public var primary: String
-    public var secondary: String
-}
-
 public struct CalloutModel: Equatable {
     /// `limitOut`: the model in use has used up its limit; other models still work.
     public enum Kind: Equatable { case limitOut, earlyReset }
@@ -255,7 +247,7 @@ public struct PaceCardModel: Equatable {
     public var hero: HeroModel?
     public var meter: MeterModel?
     public var glide: GlideModel?
-    public var verdict: VerdictModel?
+    public var verdict: Verdict?
     public var callout: CalloutModel?
     public var rows: [DetailRowModel] = []
     public var fault: FaultBannerModel?

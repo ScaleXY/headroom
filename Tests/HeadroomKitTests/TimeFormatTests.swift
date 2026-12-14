@@ -114,11 +114,6 @@ struct TimeFormatTests {
         #expect(TimeFormat.relative(PT.date(2026, 10, 30, 16, 0), now: now, calendar: cal, locale: loc) == "Oct 30 at 4 PM")
     }
 
-    @Test func resets() {
-        #expect(TimeFormat.resets(PT.date(2026, 10, 20, 12, 30), now: now, calendar: cal, locale: loc) == "resets 12:30 PM")
-        #expect(TimeFormat.resets(PT.date(2026, 10, 22, 12, 30), now: now, calendar: cal, locale: loc) == "resets Thu 12:30 PM")
-    }
-
     @Test func dayOffsetAcrossMidnight() {
         let lateNight = PT.date(2026, 10, 20, 23, 50)
         #expect(TimeFormat.dayOffset(PT.date(2026, 10, 21, 0, 10), now: lateNight, calendar: cal) == 1)

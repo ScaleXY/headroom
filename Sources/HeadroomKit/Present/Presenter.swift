@@ -112,8 +112,7 @@ public struct Presenter {
             model.glide = g
 
             let forecast = reading.session.map { SessionForecast(window: $0, samples: input.samples[LimitWindow.sessionID()] ?? [], now: now) }
-            let v = VerdictWriter.verdict(for: stack, forecast: forecast, now: now, calendar: calendar, locale: locale)
-            model.verdict = VerdictModel(state: v.state, title: v.title, multiple: v.multipleText, primary: v.primary, secondary: v.secondary)
+            model.verdict = VerdictWriter.verdict(for: stack, forecast: forecast, now: now, calendar: calendar, locale: locale)
             model.callout = callout(stack, earlyResetAt: lead.window.id == reading.headline?.id ? input.earlyResetAt : nil)
             model.siblings = siblings(stack, forecast: forecast)
             if stack.broad == nil { model.gapNote = "No weekly limit on other models." }

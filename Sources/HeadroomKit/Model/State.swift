@@ -9,34 +9,13 @@ public enum PacingState: Int, Codable, Sendable, Hashable, CaseIterable, Compara
 
     public static func < (a: PacingState, b: PacingState) -> Bool { a.rawValue < b.rawValue }
 
-    public var title: String {
-        switch self {
-        case .plenty: "Plenty available"
-        case .onPace: "On track"
-        case .tight: "Getting tight"
-        case .veryTight: "Very tight"
-        }
-    }
+    public var title: String { ["Plenty available", "On track", "Getting tight", "Very tight"][rawValue] }
 
     /// Short word for the CLI and text shares.
-    public var word: String {
-        switch self {
-        case .plenty: "plenty"
-        case .onPace: "on track"
-        case .tight: "tight"
-        case .veryTight: "very tight"
-        }
-    }
+    public var word: String { ["plenty", "on track", "tight", "very tight"][rawValue] }
 
     /// Emoji cell used by text shares and the CLI (PLAN §2.4).
-    public var emojiCell: String {
-        switch self {
-        case .plenty: "🟦"
-        case .onPace: "⬜"
-        case .tight: "🟨"
-        case .veryTight: "🟥"
-        }
-    }
+    public var emojiCell: String { ["🟦", "⬜", "🟨", "🟥"][rawValue] }
 
     public static let emptyEmojiCell = "⬛"
 }
@@ -66,9 +45,6 @@ public enum Fault: Codable, Sendable, Hashable {
     case schemaDrift
     case failed(reason: String)
 
-    /// Faults that keep the last good reading on screen, dimmed.
-    public var keepsLastReading: Bool { true }
-
     /// Card text. `lastGood` is the local time of the last good reading, when there is one.
     public func message(for provider: Provider, lastGood: String?) -> String {
         let showing = lastGood.map { " Showing \($0) reading." } ?? ""
@@ -76,25 +52,18 @@ public enum Fault: Codable, Sendable, Hashable {
         case .offline:
             return "Offline." + showing
         case .signedOut:
-            switch provider {
-            case .claude: return "Signed out of Claude Code. Run `claude` and log in."
-            case .codex: return "Signed out of Codex. Run `codex login` with your ChatGPT account."
-            case .gemini: return "Signed out of Antigravity. Run `agy` and sign in with your Google account."
+            return switch provider {
+            case .claude: "Signed out of Claude Code. Run `claude` and log in."
+            case .codex: "Signed out of Codex. Run `codex login` with your ChatGPT account."
+            case .gemini: "Signed out of Antigravity. Run `agy` and sign in with your Google account."
             }
         case .cliMissing:
-            let name: String = switch provider {
-            case .claude: "Claude Code"
-            case .codex: "Codex"
-            case .gemini: "Antigravity"
-            }
-            return "\(name) CLI not found. Install it, or set its path in Settings."
+            return "\(["Claude Code", "Codex", "Antigravity"][provider.sortIndex]) CLI not found. Install it, or set its path in Settings."
         case .enterprise:
             return "Enterprise plans don't expose usage limits. Activity and cost still tracked."
         case .apiKeyLogin:
-            switch provider {
-            case .claude, .codex: return "Codex is signed in with an API key, which has no plan limits. Activity and cost still tracked."
-            case .gemini: return "Antigravity is using a Gemini API key, which has no plan limits."
-            }
+            return provider == .gemini ? "Antigravity is using a Gemini API key, which has no plan limits."
+                : "Codex is signed in with an API key, which has no plan limits. Activity and cost still tracked."
         case .outage(let description):
             return description + showing
         case .schemaDrift:

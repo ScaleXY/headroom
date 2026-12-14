@@ -49,65 +49,6 @@ public struct SessionForecast: Sendable, Hashable {
     /// Share left at the reset above which the outlook reads as comfortable.
     public static let comfortableLeft = 0.25
 
-    public init(window: LimitWindow?, samples: [UsageSample], now: Date) {
-        guard let window, window.kind == .session else {
-            self.init(idleAt: now)
-            return
-        }
-        let duration = window.effectiveDuration
-        guard let resetsAt = window.resetsAt, resetsAt > now, window.used > 0 else {
-            self.init(idleAt: now)
-            return
-        }
-        let start = resetsAt.addingTimeInterval(-duration)
-        let elapsedSeconds = min(max(now.timeIntervalSince(start), 0), duration)
-        let timeLeft = resetsAt.timeIntervalSince(now)
-        let used = window.used
-        let remaining = max(0, 1 - used)
-
-        let burn = Self.burnRate(samples: samples, used: used, start: start, now: now)
-        var runsOutAt: Date?
-        var leftAtReset: Double?
-        if let burn {
-            leftAtReset = max(0, remaining - burn * timeLeft / 3600)
-            if burn > 0, remaining / burn * 3600 < timeLeft { runsOutAt = now.addingTimeInterval(remaining / burn * 3600) }
-        }
-
-        let outlook: Outlook
-        if used >= 1 {
-            outlook = .blocked
-        } else if runsOutAt != nil {
-            outlook = .runsOut
-        } else if (leftAtReset ?? remaining) >= Self.comfortableLeft {
-            outlook = .comfortable
-        } else {
-            outlook = .lasts
-        }
-        let tau = timeLeft / duration
-        self.init(used: used, resetsAt: resetsAt, startedAt: start, elapsed: elapsedSeconds / duration, timeLeft: timeLeft,
-                  burnPerHour: burn, runsOutAt: runsOutAt, leftAtReset: leftAtReset, outlook: outlook,
-                  multiple: tau > 0 ? remaining / tau : (remaining > 0 ? .infinity : 0))
-    }
-
-    private init(idleAt now: Date) {
-        self.init(used: 0, resetsAt: nil, startedAt: nil, elapsed: 0, timeLeft: 0, burnPerHour: nil, runsOutAt: nil,
-                  leftAtReset: nil, outlook: .idle, multiple: .infinity)
-    }
-
-    private init(used: Double, resetsAt: Date?, startedAt: Date?, elapsed: Double, timeLeft: TimeInterval, burnPerHour: Double?,
-                 runsOutAt: Date?, leftAtReset: Double?, outlook: Outlook, multiple: Double) {
-        self.used = used
-        self.resetsAt = resetsAt
-        self.startedAt = startedAt
-        self.elapsed = elapsed
-        self.timeLeft = timeLeft
-        self.burnPerHour = burnPerHour
-        self.runsOutAt = runsOutAt
-        self.leftAtReset = leftAtReset
-        self.outlook = outlook
-        self.multiple = multiple
-    }
-
     /// The recent burn: change over the last 30 minutes when samples cover it, otherwise the
     /// average since the session began. Needs 10 minutes of session to say anything.
     public static func burnRate(samples: [UsageSample], used: Double, start: Date, now: Date) -> Double? {
@@ -123,5 +64,29 @@ public struct SessionForecast: Sendable, Hashable {
             return max(recentBurn, average * 0.5)
         }
         return used / (elapsed / 3600)
+    }
+}
+
+extension SessionForecast {
+    public init(window: LimitWindow?, samples: [UsageSample], now: Date) {
+        guard let window, window.kind == .session, let resetsAt = window.resetsAt, resetsAt > now, window.used > 0 else {
+            self.init(used: 0, elapsed: 0, timeLeft: 0, outlook: .idle, multiple: .infinity)
+            return
+        }
+        let duration = window.effectiveDuration
+        let start = resetsAt.addingTimeInterval(-duration)
+        let timeLeft = resetsAt.timeIntervalSince(now)
+        let used = window.used
+        let remaining = max(0, 1 - used)
+
+        let burn = Self.burnRate(samples: samples, used: used, start: start, now: now)
+        let leftAtReset = burn.map { max(0, remaining - $0 * timeLeft / 3600) }
+        let runsOutAt = burn.flatMap { $0 > 0 && remaining / $0 * 3600 < timeLeft ? now.addingTimeInterval(remaining / $0 * 3600) : nil }
+        let outlook: Outlook = used >= 1 ? .blocked : runsOutAt != nil ? .runsOut
+            : (leftAtReset ?? remaining) >= Self.comfortableLeft ? .comfortable : .lasts
+        let tau = timeLeft / duration
+        self.init(used: used, resetsAt: resetsAt, startedAt: start, elapsed: min(max(now.timeIntervalSince(start), 0), duration) / duration,
+                  timeLeft: timeLeft, burnPerHour: burn, runsOutAt: runsOutAt, leftAtReset: leftAtReset, outlook: outlook,
+                  multiple: tau > 0 ? remaining / tau : (remaining > 0 ? .infinity : 0))
     }
 }

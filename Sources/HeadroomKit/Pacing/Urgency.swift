@@ -43,13 +43,6 @@ public struct UrgencyInput: Sendable, Hashable {
     }
 }
 
-/// Comparable urgency for the menu bar's "Most urgent" mode: higher is more urgent.
-public struct Urgency: Comparable, Sendable, Hashable {
-    public var score: Double
-
-    public static func < (a: Urgency, b: Urgency) -> Bool { a.score < b.score }
-}
-
 public enum UrgencyResolver {
     public static func headline(_ i: UrgencyInput) -> ProviderHeadline {
         if let s = i.session, s.level == .blocked { return .blocked(reason: .session, until: s.resetsAt) }
@@ -60,32 +53,19 @@ public enum UrgencyResolver {
         return .weekly(i.pacing ?? .onPace)
     }
 
-    /// Blocked > closest to the session limit > tightest pacing. Plenty with the hourglass outranks
-    /// plain on-pace (the allowance is about to go unused).
-    public static func urgency(_ i: UrgencyInput) -> Urgency {
-        switch headline(i) {
-        case .blocked:
-            return Urgency(score: 1000)
-        case .session(_, _):
-            return Urgency(score: 500 + (i.session?.used ?? 0) * 100)
-        case .weekly(let state):
-            let base: Double
-            switch state {
-            case .veryTight: base = 40
-            case .tight: base = 30
-            case .onPace: base = 10
-            case .plenty: base = i.hourglass ? 15 : 5
-            }
-            return Urgency(score: base + (i.session?.used ?? 0))
+    /// Higher is more urgent: blocked > closest to the session limit > tightest pacing. Plenty with the
+    /// hourglass outranks plain on-pace (the allowance is about to go unused).
+    public static func urgency(_ i: UrgencyInput) -> Double {
+        let sessionUsed = i.session?.used ?? 0
+        return switch headline(i) {
+        case .blocked: 1000
+        case .session: 500 + sessionUsed * 100
+        case .weekly(let state): [i.hourglass ? 15 : 5, 10, 30, 40][state.rawValue] + sessionUsed
         }
     }
 
     /// The provider "Most urgent" mode shows. Ties go to Claude, then Codex.
     public static func mostUrgent(_ inputs: [UrgencyInput]) -> Provider? {
-        inputs.max { a, b in
-            let ua = urgency(a), ub = urgency(b)
-            if ua != ub { return ua < ub }
-            return a.provider > b.provider
-        }?.provider
+        inputs.max { (urgency($0), $1.provider) < (urgency($1), $0.provider) }?.provider
     }
 }

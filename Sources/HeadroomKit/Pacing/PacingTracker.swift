@@ -40,15 +40,10 @@ public struct PacingTracker: Codable, Sendable, Hashable {
         if let current = trackedState, let since {
             let raw = a.rawState
             if raw != current, now.timeIntervalSince(since) >= policy.minimumDwell {
-                let shifted: PacingState
-                if raw < current {
-                    // Easing: S must clear the boundary by the hysteresis margin.
-                    shifted = policy.classify(multiple: a.multiple, remaining: a.remaining, sShift: -policy.hysteresis, rShift: -policy.hysteresis)
-                    if shifted < current { move(to: shifted, now: now) }
-                } else {
-                    shifted = policy.classify(multiple: a.multiple, remaining: a.remaining, sShift: policy.hysteresis, rShift: policy.hysteresis)
-                    if shifted > current { move(to: shifted, now: now) }
-                }
+                // S must clear the boundary by the hysteresis margin, in the direction it is moving.
+                let h = raw < current ? -policy.hysteresis : policy.hysteresis
+                let shifted = policy.classify(multiple: a.multiple, remaining: a.remaining, sShift: h, rShift: h)
+                if raw < current ? shifted < current : shifted > current { move(to: shifted, now: now) }
             }
         } else {
             move(to: a.rawState, now: now)
