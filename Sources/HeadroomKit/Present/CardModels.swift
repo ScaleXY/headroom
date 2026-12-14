@@ -39,8 +39,6 @@ public struct SessionModuleModel: Equatable {
     public var forecast: String
     public var startLabel: String?
     public var endLabel: String?
-    /// Shown right under the header once it warns; below the week otherwise.
-    public var onTop: Bool
     /// The session's own five cells and graph (Settings → Pace card); the slim timeline stands in when both are off.
     public var meter: MeterModel? = nil
     public var glide: GlideModel? = nil

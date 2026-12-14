@@ -47,10 +47,7 @@ public struct LimitStack: Sendable, Hashable {
         /// Plenty 0 … Very tight 3, used up 4.
         public var rank: Int { isOut ? 4 : state.rawValue }
         /// When it runs out at the rate the chart projects, if that's before it renews.
-        public var runsOutAt: Date? {
-            guard !isOut else { return nil }
-            return analysis.recentRunOut ?? analysis.projectedRunOut.flatMap { $0 < analysis.resetsAt ? $0 : nil }
-        }
+        public var runsOutAt: Date? { isOut ? nil : analysis.runsOutAt }
 
         /// A limit the provider gives no renewal for (nothing used on it yet) has nothing to say about time.
         public var hasRenewal: Bool { window.resetsAt != nil }

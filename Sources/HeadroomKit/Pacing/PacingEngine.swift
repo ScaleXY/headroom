@@ -63,6 +63,10 @@ public struct PacingAnalysis: Codable, Sendable, Hashable {
 
     public var isMonthly: Bool { duration >= PacingPolicy.standard.monthlyWindow }
 
+    /// When it runs out at the rate the chart projects, if that's before it renews: a heavy stretch
+    /// right now ends where it ends, not where the 24-hour average does.
+    public var runsOutAt: Date? { recentRunOut ?? projectedRunOut.flatMap { $0 < resetsAt ? $0 : nil } }
+
     /// Burn the user must hold to land exactly at zero on renewal, per hour.
     public var requiredBurnPerHour: Double {
         timeLeft > 0 ? remaining / (timeLeft / 3600) : .infinity

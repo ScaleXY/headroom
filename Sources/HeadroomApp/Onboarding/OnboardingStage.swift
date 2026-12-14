@@ -102,8 +102,7 @@ struct Stage: Painter {
         guard let reading = input.reading, let status = SessionStatus(window: reading.session, now: Demo.now, policy: settings.policy) else { return }
         let samples = input.samples[LimitWindow.sessionID()] ?? []
         let forecast = SessionForecast(window: reading.session, samples: samples, now: Demo.now)
-        var module = presenter.sessionModule(status, forecast: forecast, weekLeft: reading.headline?.remaining, samples: samples)
-        module.onTop = true
+        let module = presenter.sessionModule(status, forecast: forecast, weekLeft: reading.headline?.remaining, samples: samples)
         var y = rect.minY + 46
         // A notification, as macOS would show it.
         if settings.notifies(.sessionWarning), status.level >= .amber, let resets = status.resetsAt {

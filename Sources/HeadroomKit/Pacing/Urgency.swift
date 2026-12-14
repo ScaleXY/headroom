@@ -8,6 +8,9 @@ public enum BlockReason: Codable, Sendable, Hashable {
     case modelCap(String)
     /// A major outage, with its description.
     case outage(String)
+
+    /// The model whose own limit it is; nil when every model is stopped.
+    public var modelCap: String? { if case .modelCap(let model) = self { model } else { nil } }
 }
 
 /// What a provider's headline (and the menu bar) describes: the tightest constraint wins (PLAN §2.3).
@@ -33,7 +36,6 @@ public struct UrgencyInput: Sendable, Hashable {
     public var weeklyResetsAt: Date?
     /// Model caps at 100% that apply to the active model: (label, reset time).
     public var blockedCaps: [BlockedCap] = []
-    public var fault: Fault?
     /// Description of a major outage, when one is active.
     public var majorOutage: String?
 

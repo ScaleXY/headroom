@@ -3,14 +3,12 @@ import Foundation
 extension Presenter {
     /// Menu bar model for one provider, following the binding-constraint order (PLAN §2.3).
     public func menuBar(_ input: PaceInput, majorOutage: String? = nil) -> (model: MenuBarProviderModel, urgency: UrgencyInput)? {
+        let p = input.provider
         guard let reading = input.reading, let stack = input.stack(now: now, policy: policy) else {
-            guard input.fault != nil else { return nil }
-            let m = MenuBarProviderModel(provider: input.provider, state: .onPace, cells: 0, hourglass: false, session: nil,
-                                         blockedCountdown: nil, fault: true,
-                                         spoken: "\(input.provider.displayName): no reading. \(input.fault?.message(for: input.provider, lastGood: nil) ?? "")")
-            let u = UrgencyInput(provider: input.provider, pacing: nil, hourglass: false, session: nil, weeklyExhausted: false,
-                                 weeklyResetsAt: nil, blockedCaps: [], fault: input.fault, majorOutage: majorOutage)
-            return (m, u)
+            guard let fault = input.fault else { return nil }
+            return (MenuBarProviderModel(provider: p, state: .onPace, cells: 0, hourglass: false, fault: true,
+                                         spoken: "\(p.displayName): no reading. \(fault.message(for: p, lastGood: nil))"),
+                    UrgencyInput(provider: p, majorOutage: majorOutage))
         }
         // The lead's number, the same one as the popover's reservoir.
         let lead = stack.lead, a = lead.analysis
@@ -18,34 +16,27 @@ extension Presenter {
         let session = stack.session
         let blockedCaps = stack.scoped.filter { $0.isOut && $0.window.isActive }
             .map { UrgencyInput.BlockedCap(label: $0.window.label ?? "Model", resetsAt: $0.window.resetsAt) }
-        let urgency = UrgencyInput(provider: input.provider, pacing: state, hourglass: a.hourglass, session: session,
-                                   weeklyExhausted: stack.broad?.isOut == true, weeklyResetsAt: stack.broad?.analysis.resetsAt, blockedCaps: blockedCaps,
-                                   fault: input.fault, majorOutage: majorOutage)
+        let urgency = UrgencyInput(provider: p, pacing: state, hourglass: a.hourglass, session: session, weeklyExhausted: stack.broad?.isOut == true,
+                                   weeklyResetsAt: stack.broad?.analysis.resetsAt, blockedCaps: blockedCaps, majorOutage: majorOutage)
+        let headline = UrgencyResolver.headline(urgency)
+        // A model's own limit pauses nothing: other models still work, so the meter reads 0% with the model's name.
         var blocked: String? = nil
-        var warning: MenuBarProviderModel.SessionWarning? = nil
-        switch UrgencyResolver.headline(urgency) {
-        case .blocked(.modelCap, _):
-            // Other models still work: the meter reads 0%, with the model's name, and nothing is paused.
-            break
-        case .blocked(_, let until):
+        if case .blocked(let reason, let until) = headline, reason.modelCap == nil {
             blocked = until.map { d -> String in
                 let left = d.timeIntervalSince(now)
                 return left < 10 * 3600 ? TimeFormat.countdown(left) : TimeFormat.compact(left)
             } ?? "—"
-        case .session(let level, let resetsAt):
-            if level >= SessionLevel.amber, let s = session {
-                warning = .init(level: level, used: s.used, countdown: resetsAt.map { TimeFormat.compact($0.timeIntervalSince(now)) } ?? "")
-            }
-        case .weekly:
-            break
         }
-        if blocked == nil, warning == nil, let s = session, s.level >= .amber, let r = s.resetsAt {
-            warning = .init(level: s.level, used: s.used, countdown: TimeFormat.compact(r.timeIntervalSince(now)))
-        }
-        // Settings: the ring and countdown for any running session, not only a warning.
+        // The ring and countdown: from the warning level up, and (Settings) for any running session.
         let forecast = SessionForecast(window: reading.session, samples: input.samples[LimitWindow.sessionID()] ?? [], now: now)
-        if warning == nil, options.alwaysShowSessionTimer, forecast.isActive, let s = session, let r = s.resetsAt {
-            warning = .init(level: s.level, used: s.used, countdown: TimeFormat.compact(r.timeIntervalSince(now)))
+        var warning: MenuBarProviderModel.SessionWarning? = nil
+        if let s = session {
+            let shows = (blocked == nil && s.level >= .amber) || (options.alwaysShowSessionTimer && forecast.isActive)
+            if shows, let r = s.resetsAt {
+                warning = .init(level: s.level, used: s.used, countdown: TimeFormat.compact(r.timeIntervalSince(now)))
+            } else if case .session = headline {
+                warning = .init(level: s.level, used: s.used, countdown: "")
+            }
         }
         // Settings: what the five cells measure.
         let showsSession: Bool = switch options.meterFocus {
@@ -53,25 +44,21 @@ extension Presenter {
         case .session: reading.session != nil
         case .tighter: forecast.isActive && a.rule != .exhausted && (forecast.pacingState > state || (session?.level ?? .normal) >= .amber)
         }
-        var cells = a.cells, shownState = state, hourglass = a.hourglass, left = a.remaining
-        if showsSession {
-            cells = forecast.isActive ? PacingEngine.cells(remaining: forecast.remaining) : 5
-            shownState = forecast.pacingState
-            hourglass = false
-            left = forecast.remaining
-        }
-        var spoken = "\(input.provider.displayName): \(Int((a.remaining * 100).rounded())) percent \(lead.isScoped ? "of \(lead.window.shortLabel) " : "")left this \(lead.window.isMonthly ? "month" : "week"), \(lead.isOut ? "used up" : state.title.lowercased()), "
-        spoken += TimeFormat.renewalCaption(a.resetsAt, now: now, calendar: calendar, locale: locale) + "."
-        if showsSession { spoken += " The meter shows the 5-hour session: \(Int((forecast.remaining * 100).rounded())) percent left." }
-        if let w = warning, let s = session { spoken += " 5-hour session \(Int((s.remaining * 100).rounded())) percent left, resets in \(w.countdown)." }
+        func percent(_ share: Double) -> Int { Int((share * 100).rounded()) }
+        var spoken = "\(p.displayName): \(percent(a.remaining)) percent \(lead.isScoped ? "of \(lead.window.shortLabel) " : "")left this "
+            + "\(lead.window.isMonthly ? "month" : "week"), \(lead.isOut ? "used up" : state.title.lowercased()), "
+            + TimeFormat.renewalCaption(a.resetsAt, now: now, calendar: calendar, locale: locale) + "."
+        if showsSession { spoken += " The meter shows the 5-hour session: \(percent(forecast.remaining)) percent left." }
+        if let w = warning, let s = session { spoken += " 5-hour session \(percent(s.remaining)) percent left, resets in \(w.countdown)." }
         if let b = blocked { spoken += " Blocked, back in \(b)." }
         if input.fault != nil { spoken += " Showing the last reading." }
-        let model = MenuBarProviderModel(provider: input.provider, state: shownState, cells: cells, hourglass: hourglass,
-                                         session: blocked == nil ? warning : nil, blockedCountdown: blocked,
-                                         fault: input.fault != nil, spoken: spoken,
-                                         percent: options.showPercent ? "\(Int((left * 100).rounded()))%" : nil,
-                                         scope: lead.isScoped && !showsSession ? lead.window.shortLabel : nil,
-                                         tracksSession: showsSession)
+        let left = showsSession ? forecast.remaining : a.remaining
+        let model = MenuBarProviderModel(
+            provider: p, state: showsSession ? forecast.pacingState : state,
+            cells: !showsSession ? a.cells : forecast.isActive ? PacingEngine.cells(remaining: forecast.remaining) : 5,
+            hourglass: !showsSession && a.hourglass, session: blocked == nil ? warning : nil, blockedCountdown: blocked,
+            fault: input.fault != nil, spoken: spoken, percent: options.showPercent ? "\(percent(left))%" : nil,
+            scope: lead.isScoped && !showsSession ? lead.window.shortLabel : nil, tracksSession: showsSession)
         return (model, urgency)
     }
 

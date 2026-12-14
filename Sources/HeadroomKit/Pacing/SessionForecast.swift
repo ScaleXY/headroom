@@ -29,8 +29,6 @@ public struct SessionForecast: Sendable, Hashable {
     /// Fraction left when it resets at `burnPerHour`.
     public var leftAtReset: Double?
     public var outlook: Outlook
-    /// The same sustainable multiple as the week: remaining ÷ time-left fraction.
-    public var multiple: Double
 
     public var remaining: Double { max(0, 1 - used) }
     public var isActive: Bool { outlook != .idle }
@@ -70,7 +68,7 @@ public struct SessionForecast: Sendable, Hashable {
 extension SessionForecast {
     public init(window: LimitWindow?, samples: [UsageSample], now: Date) {
         guard let window, window.kind == .session, let resetsAt = window.resetsAt, resetsAt > now, window.used > 0 else {
-            self.init(used: 0, elapsed: 0, timeLeft: 0, outlook: .idle, multiple: .infinity)
+            self.init(used: 0, elapsed: 0, timeLeft: 0, outlook: .idle)
             return
         }
         let duration = window.effectiveDuration
@@ -84,9 +82,7 @@ extension SessionForecast {
         let runsOutAt = burn.flatMap { $0 > 0 && remaining / $0 * 3600 < timeLeft ? now.addingTimeInterval(remaining / $0 * 3600) : nil }
         let outlook: Outlook = used >= 1 ? .blocked : runsOutAt != nil ? .runsOut
             : (leftAtReset ?? remaining) >= Self.comfortableLeft ? .comfortable : .lasts
-        let tau = timeLeft / duration
         self.init(used: used, resetsAt: resetsAt, startedAt: start, elapsed: min(max(now.timeIntervalSince(start), 0), duration) / duration,
-                  timeLeft: timeLeft, burnPerHour: burn, runsOutAt: runsOutAt, leftAtReset: leftAtReset, outlook: outlook,
-                  multiple: tau > 0 ? remaining / tau : (remaining > 0 ? .infinity : 0))
+                  timeLeft: timeLeft, burnPerHour: burn, runsOutAt: runsOutAt, leftAtReset: leftAtReset, outlook: outlook)
     }
 }

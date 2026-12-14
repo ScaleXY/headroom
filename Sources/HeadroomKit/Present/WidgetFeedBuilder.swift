@@ -82,9 +82,9 @@ public struct WidgetFeedBuilder {
         }
 
         if let mb = presenter.menuBar(input, majorOutage: outage),
-           case .blocked(let reason, let until) = UrgencyResolver.headline(mb.urgency) {
-            // A model's own limit blocks only that model.
-            if case .modelCap = reason {} else { out.blockedUntil = until }
+           // A model's own limit blocks only that model.
+           case .blocked(let reason, let until) = UrgencyResolver.headline(mb.urgency), reason.modelCap == nil {
+            out.blockedUntil = until
         }
         if let micros = input.weekCostMicros { out.weekCostUSD = (Double(micros) / 10_000).rounded() / 100 }
         return out
