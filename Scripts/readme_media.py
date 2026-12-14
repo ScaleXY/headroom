@@ -8,334 +8,227 @@
 Run with `make screenshots` (needs Google Chrome; pngquant is optional).
 """
 import html
-import os
 import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).parent))
+from media import BASE_CSS, INK, ROOT, STATE, draw, fixture_renders, label, need_chrome, png_size, shot
+
 MEDIA = ROOT / "media"
-CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+WIDTH, PADDING, GAP = 960, 34, 26       # a panel, and its grid's column gap
+INNER = WIDTH - 2 * PADDING
+CARD = "border-radius:18px;box-shadow:0 0 0 1px rgba(255,255,255,.08),0 20px 40px rgba(0,0,0,.4)"
+WINDOW = "border-radius:12px;box-shadow:0 14px 34px rgba(0,0,0,.45);"
 
-INK = "#F4F4F6"
-MUTED = "#8A8D96"
-STATE = {"plenty": "#6AA8FF", "onpace": "#ECEDF1", "tight": "#FFC248", "verytight": "#FF6982"}
-
-BASE_CSS = f"""
-* {{ box-sizing: border-box; margin: 0; padding: 0; }}
-html, body {{ background: transparent; }}
-body {{ font-family: -apple-system, "SF Pro Text", system-ui, sans-serif; -webkit-font-smoothing: antialiased; color: {INK}; }}
-.panel {{ border-radius: 28px; padding: 34px 34px 38px;
+CSS = BASE_CSS + """
+.panel { border-radius: 28px; padding: 34px 34px 38px;
   background: radial-gradient(120% 60% at 50% 0%, rgba(255,255,255,.06), rgba(255,255,255,0) 60%), linear-gradient(180deg, #17181D, #0F1014);
-  box-shadow: inset 0 0 0 1px rgba(255,255,255,.07), inset 0 1px 0 rgba(255,255,255,.08); }}
-.eyebrow {{ display: flex; align-items: center; gap: 8px; height: 18px; margin: 0 4px 12px;
-  font: 600 10.5px/1 ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: .14em; text-transform: uppercase; color: {MUTED}; }}
-.eyebrow i {{ width: 7px; height: 7px; border-radius: 50%; flex: none; }}
-.shot {{ border-radius: 22px; overflow: hidden; position: relative; }}
-.shot img {{ display: block; width: 100%; }}
-.fade {{ -webkit-mask-image: linear-gradient(180deg, #000 78%, transparent); }}
-.grid {{ display: grid; gap: 30px 26px; }}
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.07), inset 0 1px 0 rgba(255,255,255,.08); }
+.label { --glow: 10px; gap: 8px; height: 18px; margin: 0 4px 12px; font-size: 10.5px; letter-spacing: .14em; color: #8A8D96; }
+i { width: 7px; height: 7px; }
+.shot { border-radius: 22px; }
+.grid { display: grid; gap: 30px 26px; align-items: start; }
+.mb { height: 30px; width: 100%; display: flex; align-items: center; justify-content: flex-end; gap: 18px; padding: 0 18px;
+  font: 500 13px -apple-system, system-ui; font-variant-numeric: tabular-nums; }
+.mb img { height: 22px; }
+.opt { display: grid; grid-template-columns: 300px 1fr; align-items: center; gap: 20px; margin-bottom: 14px; font: 600 15px -apple-system, system-ui; }
+.opt > span { padding-left: 4px; }
+.opt .wall { height: 50px; border-radius: 12px; display: flex; align-items: center; }
+.opt .mb { padding: 0 16px; }
 """
 
+HERO_CSS = """
+.hero { position: relative; width: 960px; height: 600px; border-radius: 30px; overflow: hidden; background: var(--wall);
+  box-shadow: inset 0 0 0 1px var(--edge); color: var(--ink); }
+.hero .mb { position: absolute; top: 0; background: var(--bar); padding: 0 20px; }
+.mb span { opacity: .92; }
+.copy { position: absolute; left: 58px; top: 118px; width: 430px; }
+.brand { display: flex; align-items: center; gap: 12px; font: 650 21px -apple-system, system-ui; letter-spacing: -.01em; }
+.brand img { width: 46px; height: 46px; filter: drop-shadow(0 6px 14px rgba(0,0,0,.28)); }
+h1 { margin-top: 30px; font: 800 50px/1.02 -apple-system, "SF Pro Display", system-ui; letter-spacing: -.035em; }
+p { margin-top: 18px; font: 400 17px/1.5 -apple-system, system-ui; color: var(--muted); max-width: 390px; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 28px; }
+.chip { --glow: 9px; display: inline-flex; align-items: center; gap: 7px; padding: 6px 11px 6px 9px; border-radius: 999px;
+  font: 600 12.5px -apple-system, system-ui; background: var(--chip); box-shadow: inset 0 0 0 1px var(--ring); }
+.popover { position: absolute; right: 44px; top: 40px; width: 360px; filter: drop-shadow(0 24px 50px var(--shadow)); }
+"""
+HERO_DARK = """--ink: #F4F4F6; --muted: rgba(244,244,246,.66); --bar: rgba(8,9,16,.42); --edge: rgba(255,255,255,.08);
+  --chip: rgba(255,255,255,.07); --ring: rgba(255,255,255,.08); --track: #ECEDF1; --shadow: rgba(0,0,0,.55);
+  --wall: radial-gradient(60% 70% at 88% 18%, rgba(74,142,255,.42), transparent 70%),
+    radial-gradient(55% 65% at 4% 96%, rgba(217,119,87,.34), transparent 70%),
+    radial-gradient(50% 60% at 62% 110%, rgba(16,163,127,.30), transparent 70%), linear-gradient(160deg, #141833, #0C0E18 60%, #0A1A24)"""
+HERO_LIGHT = """--ink: #16171B; --muted: rgba(22,23,27,.62); --bar: rgba(255,255,255,.55); --edge: rgba(0,0,0,.06);
+  --chip: rgba(255,255,255,.65); --ring: rgba(22,23,27,.06); --track: #3A3D44; --shadow: rgba(0,0,0,.22);
+  --wall: radial-gradient(60% 70% at 88% 14%, rgba(100,168,255,.45), transparent 70%),
+    radial-gradient(55% 65% at 2% 98%, rgba(240,160,132,.45), transparent 70%),
+    radial-gradient(50% 60% at 62% 112%, rgba(63,208,163,.35), transparent 70%), linear-gradient(160deg, #E8EEF8, #F3EEF2 60%, #E6F1EE)"""
 
-MENU_ROWS_CSS = """
-.opt { display: grid; grid-template-columns: 300px 1fr; align-items: center; gap: 20px; margin-bottom: 14px; }
-.opt span { font: 600 15px -apple-system, system-ui; color: #F4F4F6; padding-left: 4px; }
-.wall { height: 50px; border-radius: 12px; overflow: hidden; background: linear-gradient(115deg,#1A2150,#3B2A5C 55%,#0F2F45);
-  display: flex; align-items: center; }
-.mb { height: 30px; width: 100%; display: flex; align-items: center; justify-content: flex-end; gap: 18px; padding: 0 16px; background: rgba(8,8,16,.32); }
-.mb img { height: 22px; }
-.mb em { font: normal 500 13px -apple-system, system-ui; color: #F4F4F6; font-variant-numeric: tabular-nums; }"""
+TERMINAL_CSS = """
+.term { border-radius: 16px; overflow: hidden; background: #0B0C0F; box-shadow: inset 0 0 0 1px rgba(255,255,255,.09), 0 18px 40px rgba(0,0,0,.35); }
+.tt { height: 34px; display: flex; align-items: center; gap: 8px; padding: 0 14px; background: linear-gradient(180deg,#1E1F25,#18191E);
+  box-shadow: inset 0 -1px 0 rgba(255,255,255,.05); }
+.tt i { width: 12px; height: 12px; }
+.tt span { margin: 0 auto; transform: translateX(-30px); font: 600 12px -apple-system, system-ui; color: rgba(255,255,255,.45); }
+pre { padding: 18px 22px 22px; font: 14px/1.75 ui-monospace, "SF Mono", Menlo, monospace; color: #D7D9E0; }
+pre b { color: #fff; }
+u { text-decoration: none; color: #6E7487; } s { text-decoration: none; color: #FFC248; }"""
+# <b> is typed or bold, <u> is dim and <s> is amber.
+TERMINAL = """<u>$</u> <b>headroom</b>
+<b>Claude</b>  🟦🟦🟦🟦⬛   82% · renews in 20h ⏳
+  ↳ <span style="color:#6AA8FF">plenty</span> · 80% renews unused at this rate
+  ↳ <s>⚠ 5-hour session 16% left · resets 10:48 AM · runs out ~10:41 AM, 7m early</s>
+<b>Codex</b>   🟨🟨🟨⬛⬛   59% · renews in 4d
+  ↳ <s>tight</s> · runs out Fri 4 PM, 21h early
+  ↳ <u>5-hour session 90% left · resets 2:12 PM · ~38% spare at this rate</u>
+  ↳ <span style="color:#8CC2FF">⏳ 1 reset credit lapses in 3d</span>
 
+<u>$</u> <b>headroom statusline</b>
+Claude 🟦🟦🟦🟦⬛ 82% <s>⏱48m</s>  Codex 🟨🟨🟨⬛⬛ 59%
 
-def run(cmd, **kw):
-    subprocess.run(cmd, check=True, **kw)
-
-def chrome(args, out):
-    """Headless Chrome screenshot to `out`. Its own profile, so a Chrome already open can't take the
-    launch over; judged by the file it wrote, since Chrome 157 exits 2 from its teardown even then."""
-    for _ in range(3):
-        out.unlink(missing_ok=True)
-        with tempfile.TemporaryDirectory() as profile:
-            subprocess.run([CHROME, f"--user-data-dir={profile}", *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
-        if out.exists() and out.stat().st_size > 0:
-            return
-    sys.exit(f"Chrome didn't write {out}")
-
-
-
-def eyebrow(label, color=None):
-    dot = f'<i style="background:{color};box-shadow:0 0 10px {color}"></i>' if color else ""
-    return f'<div class="eyebrow">{dot}{html.escape(label)}</div>'
-
-
-def shot(src, height=None, fade=0.78, position="top"):
-    """A screenshot, optionally cropped to `height` px with a soft fade from `fade` (0–1) down."""
-    if not height:
-        return f'<div class="shot"><img src="{src}"></div>'
-    mask = f"-webkit-mask-image:linear-gradient(180deg,#000 {int(fade * 100)}%,transparent)" if fade else ""
-    if position == "bottom":
-        mask = f"-webkit-mask-image:linear-gradient(0deg,#000 {int(fade * 100)}%,transparent)" if fade else ""
-    return (f'<div class="shot" style="height:{height}px;{mask}">'
-            f'<img src="{src}" style="object-fit:cover;object-position:{position};height:100%"></div>')
-
-
-def png_size(path):
-    """Pixel width and height from a PNG header."""
-    with open(path, "rb") as f:
-        head = f.read(24)
-    return int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
-
-
-def grid_height(rows, shot_h, gap=30):
-    """Panel height for a grid of eyebrow + shot cells (padding 34 + 38, eyebrow 30)."""
-    return 72 + rows * (30 + shot_h) + (rows - 1) * gap
+<u>$</u> <b>headroom wait</b> && claude -p "continue the refactor"
+<u>⏸ waiting on the 5-hour session · 10:48 AM (48m)</u>"""
 
 
-def uneven_height(files, cols, cell_w, gap=30):
-    """Panel height for a grid whose shots keep their own heights: each row is as tall as its tallest."""
-    heights = [cell_w * h / w for w, h in map(png_size, files)]
-    rows = [max(heights[i:i + cols]) for i in range(0, len(heights), cols)]
-    return round(72 + sum(30 + h for h in rows) + (len(rows) - 1) * gap)
+def main():
+    need_chrome("capture the README images")
+    with tempfile.TemporaryDirectory() as tmp:
+        raw = fixture_renders(Path(tmp) / "raw")
+        MEDIA.mkdir(exist_ok=True)
+        for old in MEDIA.glob("*"):
+            old.unlink()
+        print("Writing media/")
+        Images(raw).write()
 
 
-def capture(name, body, width, height, raw, work, extra_css=""):
-    page = work / f"{name}.html"
-    page.write_text(f"<!doctype html><meta charset=utf-8><style>{BASE_CSS}{extra_css}</style>"
-                    f"<body style='width:{width}px;height:{height}px'>{body}</body>")
-    out = MEDIA / f"{name}.png"
-    chrome(["--headless=new", "--disable-gpu", "--hide-scrollbars", "--force-device-scale-factor=2",
-            "--default-background-color=00000000", f"--window-size={width},{height}",
-            f"--screenshot={out}", "--allow-file-access-from-files", page.as_uri()], out)
-    if shutil.which("pngquant"):
-        subprocess.run(["pngquant", "--force", "--skip-if-larger", "--quality", "82-96", "--output", out, out],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    print(f"  {out.relative_to(ROOT)}")
+class Images:
+    def __init__(self, raw):
+        self.raw = raw
 
+    def src(self, name):
+        return self.raw / f"{name}.png"
 
-def hero(theme, raw, work):
-    dark = theme == "dark"
-    ink = INK if dark else "#16171B"
-    muted = "rgba(244,244,246,.66)" if dark else "rgba(22,23,27,.62)"
-    wallpaper = ("radial-gradient(60% 70% at 88% 18%, rgba(74,142,255,.42), transparent 70%),"
-                 "radial-gradient(55% 65% at 4% 96%, rgba(217,119,87,.34), transparent 70%),"
-                 "radial-gradient(50% 60% at 62% 110%, rgba(16,163,127,.30), transparent 70%),"
-                 "linear-gradient(160deg, #141833, #0C0E18 60%, #0A1A24)") if dark else (
-                 "radial-gradient(60% 70% at 88% 14%, rgba(100,168,255,.45), transparent 70%),"
-                 "radial-gradient(55% 65% at 2% 98%, rgba(240,160,132,.45), transparent 70%),"
-                 "radial-gradient(50% 60% at 62% 112%, rgba(63,208,163,.35), transparent 70%),"
-                 "linear-gradient(160deg, #E8EEF8, #F3EEF2 60%, #E6F1EE)")
-    bar = "rgba(8,9,16,.42)" if dark else "rgba(255,255,255,.55)"
-    chip_bg = "rgba(255,255,255,.07)" if dark else "rgba(255,255,255,.65)"
-    chip_ring = "rgba(255,255,255,.08)" if dark else "rgba(22,23,27,.06)"
-    states = [("Plenty", STATE["plenty"]), ("On track", "#ECEDF1" if dark else "#3A3D44"),
-              ("Getting tight", STATE["tight"]), ("Very tight", STATE["verytight"])]
-    chips = "".join(f'<span class="chip"><i style="background:{c};box-shadow:0 0 9px {c}"></i>{t}</span>' for t, c in states)
-    body = f"""
-<div class="hero">
-  <div class="bar">
-    <img class="item" src="{raw}/statusitem-{theme}.png">
-    <span class="clock">Tue 10:02</span>
-  </div>
+    def height(self, name, width):
+        """How tall a render is when it's drawn `width` wide."""
+        w, h = png_size(self.src(name))
+        return width * h / w
+
+    def image(self, name, body, height, css=""):
+        out = MEDIA / f"{name}.png"
+        draw(body, (WIDTH, height), out, CSS + css, scale=2, transparent=True)
+        if shutil.which("pngquant"):
+            subprocess.run(["pngquant", "--force", "--skip-if-larger", "--quality", "82-96", "--output", out, out],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        print(f"  {out.relative_to(ROOT)}")
+
+    def panel(self, name, content, height, css=""):
+        self.image(name, f'<div class="panel" style="width:{WIDTH}px;height:{height}px">{content}</div>', height, css)
+
+    def grid(self, name, cells, cols=2, height=None, **crop):
+        """A panel of labelled screenshots: (label, render, dot color, its own crop). Without a height they keep
+        their own, and each row is as tall as its tallest."""
+        width = (INNER - (cols - 1) * GAP) / cols
+
+        def cell(text, render, color=None, own={}):
+            cut = {"height": height, **crop, **own}
+            return f"<div>{label(text, color)}{shot(self.src(render), **cut)}</div>", 30 + (cut["height"] or self.height(render, width))
+
+        drawn, heights = zip(*(cell(*c) for c in cells))
+        rows = [max(heights[i:i + cols]) for i in range(0, len(heights), cols)]
+        self.panel(name, f'<div class="grid" style="grid-template-columns:repeat({cols},1fr)">{"".join(drawn)}</div>',
+                   round(72 + sum(rows) + (len(rows) - 1) * 30))
+
+    def strip(self, item, wall="#1A2150,#3B2A5C 55%,#0F2F45", angle=115, bar="rgba(8,8,16,.32)", style="", ink=INK):
+        """A status item in a menu bar, over a wallpaper."""
+        return (f'<div class="wall" style="overflow:hidden;background:linear-gradient({angle}deg,{wall});{style}">'
+                f'<div class="mb" style="background:{bar};color:{ink}"><img src="{self.src("statusitem-" + item)}"><span>Tue 10:02</span></div></div>')
+
+    def menu_rows(self, name, options):
+        rows = "".join(f'<div class="opt"><span>{html.escape(text)}</span>{self.strip(f"{item}-dark")}</div>' for text, item in options)
+        self.panel(name, rows, 72 + len(options) * 64 - 14)
+
+    def hero(self, theme, colors):
+        chips = "".join(f'<span class="chip"><i style="--c:{c}"></i>{t}</span>' for t, c in
+                        (("Plenty", STATE["plenty"]), ("On track", "var(--track)"), ("Getting tight", STATE["tight"]), ("Very tight", STATE["verytight"])))
+        self.image(f"hero-{theme}", f"""<div class="hero" style="{colors}">
+  <div class="mb"><img src="{self.src(f'statusitem-{theme}')}"><span>Tue 10:02</span></div>
   <div class="copy">
     <div class="brand"><img src="{ROOT}/assets/icon.svg"><span>Headroom</span></div>
     <h1>Will this week's<br>allowance last?</h1>
     <p>See how much of your Claude and Codex allowance is left, against the time left until it renews. Right in your menu bar.</p>
     <div class="chips">{chips}</div>
   </div>
-  <img class="popover" src="{raw}/pace-mockup-{theme}.png">
-</div>"""
-    css = f"""
-.hero {{ position: relative; width: 960px; height: 600px; border-radius: 30px; overflow: hidden; background: {wallpaper};
-  box-shadow: inset 0 0 0 1px {'rgba(255,255,255,.08)' if dark else 'rgba(0,0,0,.06)'}; }}
-.bar {{ position: absolute; inset: 0 0 auto 0; height: 30px; background: {bar}; display: flex; align-items: center;
-  justify-content: flex-end; gap: 18px; padding: 0 20px; }}
-.item {{ height: 22px; }}
-.clock {{ font: 500 13px -apple-system, system-ui; color: {ink}; opacity: .92; font-variant-numeric: tabular-nums; }}
-.copy {{ position: absolute; left: 58px; top: 118px; width: 430px; }}
-.brand {{ display: flex; align-items: center; gap: 12px; font: 650 21px -apple-system, system-ui; letter-spacing: -.01em; color: {ink}; }}
-.brand img {{ width: 46px; height: 46px; filter: drop-shadow(0 6px 14px rgba(0,0,0,.28)); }}
-h1 {{ margin-top: 30px; font: 800 50px/1.02 -apple-system, "SF Pro Display", system-ui; letter-spacing: -.035em; color: {ink}; }}
-p {{ margin-top: 18px; font: 400 17px/1.5 -apple-system, system-ui; color: {muted}; max-width: 390px; }}
-.chips {{ display: flex; flex-wrap: wrap; gap: 8px; margin-top: 28px; }}
-.chip {{ display: inline-flex; align-items: center; gap: 7px; padding: 6px 11px 6px 9px; border-radius: 999px;
-  font: 600 12.5px -apple-system, system-ui; color: {ink}; background: {chip_bg}; box-shadow: inset 0 0 0 1px {chip_ring}; }}
-.chip i {{ width: 7px; height: 7px; border-radius: 50%; }}
-.popover {{ position: absolute; right: 44px; top: 40px; width: 360px;
-  filter: drop-shadow(0 24px 50px rgba(0,0,0,{'.55' if dark else '.22'})); }}
-"""
-    capture(f"hero-{theme}", body, 960, 600, raw, work, css)
+  <img class="popover" src="{self.src(f'pace-mockup-{theme}')}">
+</div>""", 600, HERO_CSS)
 
+    def write(self):
+        self.hero("dark", HERO_DARK)
+        self.hero("light", HERO_LIGHT)
 
-def panel(name, content, width, height, raw, work, css=""):
-    capture(name, f'<div class="panel" style="width:{width}px;height:{height}px">{content}</div>', width, height, raw, work, css)
+        place = "height:64px;border-radius:14px;margin-bottom:22px"
+        self.panel("menubar", "".join(label(f"{text} wallpaper") + self.strip(*look, style=place, ink=ink) for text, look, ink in (
+            ("Dark", ("dark",), INK),
+            ("Light", ("light", "#D6E4F7,#F4E2EC 55%,#D8EEE7", 115, "rgba(255,255,255,.5)"), "#16171B"),
+            ("Busy", ("dark", "#C2571F,#2C7A4B 35%,#B9C83A 62%,#3A3FB0", 100, "rgba(8,8,16,.3)"), INK))), 382)
 
+        self.grid("pace", [("Plenty available", "pace-plenty-dark", STATE["plenty"]), ("On track", "pace-onpace-dark", STATE["onpace"]),
+                           ("Getting tight", "pace-tight-projection-dark", STATE["tight"]),
+                           ("Very tight", "pace-verytight-dark", STATE["verytight"])], height=640, fade=82)
+        # Four of the welcome window's five steps.
+        self.grid("welcome", [("1 · Welcome", "onboarding-1-dark"), ("2 · Pick your tools", "onboarding-2-light"),
+                              ("3 · Shape the menu bar", "onboarding-3-light"), ("4 · Tune the 5-hour warning", "onboarding-4-dark")], style=WINDOW)
+        # The Limits card's session lane through its states.
+        self.grid("session", [("Every session, under the week", "pace-limits-session-dark", STATE["onpace"]),
+                              ("Heads-up · runs out before the reset", "pace-limits-runsout-dark", STATE["tight"]),
+                              ("75% · amber warning", "pace-limits-amber-dark", STATE["tight"]),
+                              ("100% · paused until reset", "pace-limits-blocked-dark", STATE["verytight"])], height=600, fade=84)
+        # Each session's peak in the Limits chart, from the card's top through the lane's day labels (the popover
+        # header and stats cut off), and the weeks they hit.
+        weeks = round(self.height("pastweeks-dark", (INNER - GAP) / 2))
+        self.grid("sessions", [("Limits · each 5-hour session", "pace-limits-session-dark", None, dict(height=weeks, fade=86, position="center 20%")),
+                               ("Past weeks · sessions that hit the limit", "pastweeks-dark")])
+        self.menu_rows("customize", [("Default", "default"), ("Show the percentage", "percent"), ("Meter tracks the 5-hour session", "session"),
+                                     ("Whichever is tighter, with percentage", "tighter"), ("Most urgent only, timer always on", "urgent")])
+        self.grid("settings", [("Limits card · meter and graph", "settings-3-dark"), ("5-hour session warning", "settings-4-light")], style=WINDOW)
+        self.grid("callouts", [("Model cap reached", "pace-cap-empty-dark"), ("Model cap tighter than the week", "pace-cap-tight-light"),
+                               ("Early reset", "pace-early-reset-dark"), ("Reset credits expiring", "pace-credits-light")], height=560, position="bottom")
+        # Cropped to the banner.
+        self.grid("faults", [("Offline", "pace-fault-offline-dark"), ("Signed out", "pace-fault-signedout-light"),
+                             ("Format changed", "pace-fault-schema-dark"), ("Service outage", "pace-fault-outage-light"),
+                             ("Enterprise plan", "pace-fault-enterprise-dark"), ("CLI not found", "pace-fault-cli-light")], cols=3, height=190, fade=86)
+        self.grid("activity", [("Tokens and cost · 24 hours", "activity-all-24h-light"),
+                               ("Past weeks", "activity-all-7d-dark", None, dict(position="bottom"))], height=900, fade=90)
+        self.share()
 
-def main():
-    if not Path(CHROME).exists():
-        sys.exit("Google Chrome is needed to capture the README images.")
-    MEDIA.mkdir(exist_ok=True)
-    for old in MEDIA.glob("*"):
-        old.unlink()
-    run(["swift", "build", "--product", "HeadroomApp"], cwd=ROOT, stdout=subprocess.DEVNULL)
-    with tempfile.TemporaryDirectory() as tmp:
-        raw = Path(tmp) / "raw"
-        work = Path(tmp) / "pages"
-        work.mkdir()
-        run([str(ROOT / ".build/debug/HeadroomApp"), "--render", "all", "--out", str(raw)], stdout=subprocess.DEVNULL)
-        print("Writing media/")
-
-        hero("dark", raw, work)
-        hero("light", raw, work)
-
-        # Menu bar on three wallpapers.
-        walls = [("Dark wallpaper", "dark", "linear-gradient(115deg,#1A2150,#3B2A5C 55%,#0F2F45)", "rgba(8,8,16,.32)", INK),
-                 ("Light wallpaper", "light", "linear-gradient(115deg,#D6E4F7,#F4E2EC 55%,#D8EEE7)", "rgba(255,255,255,.5)", "#16171B"),
-                 ("Busy wallpaper", "dark", "linear-gradient(100deg,#C2571F,#2C7A4B 35%,#B9C83A 62%,#3A3FB0)", "rgba(8,8,16,.3)", INK)]
-        strips = "".join(f"""{eyebrow(label)}<div class="wall" style="background:{bg}"><div class="mb" style="background:{bar}">
-            <img src="{raw}/statusitem-{theme}.png"><span style="color:{ink}">Tue 10:02</span></div></div>"""
-                         for label, theme, bg, bar, ink in walls)
-        panel("menubar", strips, 960, 382, raw, work, """
-.wall { height: 64px; border-radius: 14px; overflow: hidden; margin-bottom: 22px; }
-.wall:last-child { margin-bottom: 0; }
-.mb { height: 30px; display: flex; align-items: center; justify-content: flex-end; gap: 18px; padding: 0 18px; }
-.mb img { height: 22px; }
-.mb span { font: 500 13px -apple-system, system-ui; font-variant-numeric: tabular-nums; }""")
-
-        # Four pacing states, 2 x 2.
-        cells = [("Plenty available", "plenty", STATE["plenty"]), ("On track", "onpace", STATE["onpace"]),
-                 ("Getting tight", "tight-projection", STATE["tight"]), ("Very tight", "verytight", STATE["verytight"])]
-        grid = "".join(f"<div>{eyebrow(t, c)}{shot(f'{raw}/pace-{s}-dark.png', 640, fade=0.82)}</div>" for t, s, c in cells)
-        panel("pace", f'<div class="grid" style="grid-template-columns:1fr 1fr">{grid}</div>', 960, grid_height(2, 640), raw, work)
-
-        # Welcome window: four of its five steps, 2 x 2.
-        steps = [("1 · Welcome", "onboarding-1-dark"), ("2 · Pick your tools", "onboarding-2-light"),
-                 ("3 · Shape the menu bar", "onboarding-3-light"), ("4 · Tune the 5-hour warning", "onboarding-4-dark")]
-        cell_w = (960 - 68 - 26) / 2
-        sw, sh = png_size(raw / "onboarding-1-dark.png")
-        step_h = round(cell_w * sh / sw)
-        grid = "".join(f"<div>{eyebrow(t)}<div class='shot win'><img src='{raw}/{s}.png'></div></div>" for t, s in steps)
-        panel("welcome", f'<div class="grid" style="grid-template-columns:1fr 1fr">{grid}</div>', 960, grid_height(2, step_h), raw, work,
-              ".win { border-radius: 12px; box-shadow: 0 14px 34px rgba(0,0,0,.45); }")
-
-        # 5-hour session: the Limits card's session lane through its states, 2 x 2.
-        levels = [("Every session, under the week", "session", STATE["onpace"]),
-                  ("Heads-up · runs out before the reset", "runsout", STATE["tight"]), ("75% · amber warning", "amber", STATE["tight"]),
-                  ("100% · paused until reset", "blocked", STATE["verytight"])]
-        grid = "".join(f"<div>{eyebrow(t, c)}{shot(f'{raw}/pace-limits-{s_}-dark.png', 600, fade=0.84)}</div>" for t, s_, c in levels)
-        panel("session", f'<div class="grid" style="grid-template-columns:1fr 1fr">{grid}</div>', 960, grid_height(2, 600), raw, work)
-
-        # 5-hour sessions: each one's peak in the Limits chart's session lane, and the weeks they hit.
-        sw, sh = png_size(raw / "pastweeks-dark.png")
-        weeks_h = round(cell_w * sh / sw)
-        # From the card's top through the lane's day labels (the popover header and stats cut off).
-        lane = shot(f"{raw}/pace-limits-session-dark.png", weeks_h, fade=0.86, position="center 20%")
-        body = (f"<div>{eyebrow('Limits · each 5-hour session')}{lane}</div>"
-                f"<div>{eyebrow('Past weeks · sessions that hit the limit')}<div class='shot'><img src='{raw}/pastweeks-dark.png'></div></div>")
-        panel("sessions", f'<div class="grid" style="grid-template-columns:1fr 1fr">{body}</div>', 960, grid_height(1, weeks_h), raw, work)
-
-        # Menu bar options.
-        options = [("Default", "default"), ("Show the percentage", "percent"), ("Meter tracks the 5-hour session", "session"),
-                   ("Whichever is tighter, with percentage", "tighter"), ("Most urgent only, timer always on", "urgent")]
-        rows = "".join(f"""<div class="opt"><span>{html.escape(t)}</span><div class="wall"><div class="mb">
-            <img src="{raw}/statusitem-{o}-dark.png"><em>Tue 10:02</em></div></div></div>""" for t, o in options)
-        panel("customize", rows, 960, 72 + len(options) * 64 - 14, raw, work, MENU_ROWS_CSS)
-
-        # Settings: the Pace Card and 5-hour sections, dark and light.
-        sw, sh = png_size(raw / "settings-3-dark.png")
-        set_h = round(cell_w * sh / sw)
-        body = "".join(f"<div>{eyebrow(t)}<div class='shot win'><img src='{raw}/settings-{n}.png'></div></div>"
-                       for t, n in (("Limits card · meter and graph", "3-dark"), ("5-hour session warning", "4-light")))
-        panel("settings", f'<div class="grid" style="grid-template-columns:1fr 1fr">{body}</div>', 960, grid_height(1, set_h), raw, work,
-              ".win { border-radius: 12px; box-shadow: 0 14px 34px rgba(0,0,0,.45); }")
-
-        # Callouts: model caps, early reset, reset credits.
-        calls = [("Model cap reached", "cap-empty-dark"), ("Model cap tighter than the week", "cap-tight-light"),
-                 ("Early reset", "early-reset-dark"), ("Reset credits expiring", "credits-light")]
-        grid = "".join(f"<div>{eyebrow(t)}{shot(f'{raw}/pace-{s}.png', 560, fade=0.8, position='bottom')}</div>" for t, s in calls)
-        panel("callouts", f'<div class="grid" style="grid-template-columns:1fr 1fr">{grid}</div>', 960, grid_height(2, 560), raw, work)
-
-        # Faults, 3 x 2, cropped to the banner.
-        faults = [("Offline", "fault-offline-dark"), ("Signed out", "fault-signedout-light"), ("Format changed", "fault-schema-dark"),
-                  ("Service outage", "fault-outage-light"), ("Enterprise plan", "fault-enterprise-dark"), ("CLI not found", "fault-cli-light")]
-        grid = "".join(f"<div>{eyebrow(t)}{shot(f'{raw}/pace-{s}.png', 190, fade=0.86)}</div>" for t, s in faults)
-        panel("faults", f'<div class="grid" style="grid-template-columns:1fr 1fr 1fr">{grid}</div>', 960, grid_height(2, 190), raw, work)
-
-        # Activity and past weeks.
-        body = f"""<div class="grid" style="grid-template-columns:1fr 1fr">
-          <div>{eyebrow("Tokens and cost · 24 hours")}{shot(f'{raw}/activity-all-24h-light.png', 900, fade=0.9)}</div>
-          <div>{eyebrow("Past weeks")}{shot(f'{raw}/activity-all-7d-dark.png', 900, fade=0.9, position='bottom')}</div></div>"""
-        panel("activity", body, 960, grid_height(1, 900), raw, work)
-
-        # Share card and text.
-        text = html.escape((raw / "share-text.txt").read_text().split("\n\n")[0])
-        body = f"""{eyebrow("Copy Card")}<div class="shot card"><img src="{raw}/share-card-claude.png"></div>
-          <div class="row"><div>{eyebrow("Copy Snapshot")}<div class="shot card"><img src="{raw}/share-snapshot.png"></div></div>
-          <div>{eyebrow("Copy as Text")}<pre>{text}</pre></div></div>"""
-        inner = 960 - 68
-        card_h = round(inner * 675 / 1200)
-        snap_h = round((inner - 26) * 1.15 / 2.15 * 675 / 1200)
-        share_h = 72 + 30 + card_h + 30 + 30 + snap_h
-        panel("share", body, 960, share_h, raw, work, f"""
-.card {{ border-radius: 18px; box-shadow: 0 0 0 1px rgba(255,255,255,.08), 0 20px 40px rgba(0,0,0,.4); }}
-.row {{ display: grid; grid-template-columns: 1.15fr 1fr; gap: 26px; margin-top: 30px; }}
-pre {{ height: {snap_h}px; overflow: hidden; border-radius: 18px; padding: 22px 22px; background: #0A0B0E;
-  box-shadow: inset 0 0 0 1px rgba(255,255,255,.08); font: 13px/1.75 ui-monospace, "SF Mono", Menlo, monospace; color: #D7D9E0; white-space: pre-wrap; }}""")
-
-        # Agent runs: the Runs tab as it leads (a question, your turn, the day's receipt), and in light.
-        def run_grid(name, cells):
-            files = [raw / f"{f}.png" for _, f, _ in cells]
-            grid = "".join(f"<div>{eyebrow(t, c)}<div class='shot'><img src='{raw}/{f}.png'></div></div>" for t, f, c in cells)
-            panel(name, f'<div class="grid" style="grid-template-columns:1fr 1fr;align-items:start">{grid}</div>', 960,
-                  uneven_height(files, 2, cell_w), raw, work)
-
-        run_grid("runs", [("Runs · a question leads", "runs-mixed-dark", None), ("Your turn", "runs-your-turn-dark", None),
-                          ("Nothing running · the day's receipt", "runs-settled-dark", None), ("Light appearance", "runs-working-light", None)])
-
-        # A run's own page, as a Briefing and as Lanes.
-        run_grid("run-page", [("Run page · Briefing", "runpage-mixed-4-briefing-dark", STATE["plenty"]),
-                              ("Lanes · now, the limit's pause and the finish", "runpage-timeline-1-lanes-dark", STATE["plenty"])])
-
+        self.grid("runs", [("Runs · a question leads", "runs-mixed-dark"), ("Your turn", "runs-your-turn-dark"),
+                           ("Nothing running · the day's receipt", "runs-settled-dark"), ("Light appearance", "runs-working-light")])
+        self.grid("run-page", [("Run page · Briefing", "runpage-mixed-4-briefing-dark", STATE["plenty"]),
+                               ("Lanes · now, the limit's pause and the finish", "runpage-timeline-1-lanes-dark", STATE["plenty"])])
         # What a run page says when it needs you, it's your turn, it pauses, or the session ended.
-        run_grid("run-states", [("An agent is asking", "runpage-input-1-briefing-dark", STATE["verytight"]),
-                                ("Your turn · what's left", "runpage-your-turn-1-briefing-dark", None),
-                                ("Paused at the 5-hour limit", "runpage-limit-1-briefing-dark", STATE["tight"]),
-                                ("Left at 95% · a receipt", "runpage-left-1-briefing-dark", None)])
-
+        self.grid("run-states", [("An agent is asking", "runpage-input-1-briefing-dark", STATE["verytight"]),
+                                 ("Your turn · what's left", "runpage-your-turn-1-briefing-dark"),
+                                 ("Paused at the 5-hour limit", "runpage-limit-1-briefing-dark", STATE["tight"]),
+                                 ("Left at 95% · a receipt", "runpage-left-1-briefing-dark")])
         # Runs beside the meters in the menu bar.
-        indicators = [("One run with a plan", "runs-one"), ("No plan: agents finished", "runs-observed"),
-                      ("Several runs", "runs-several"), ("One needs you", "runs-input"),
-                      ("Two need you", "runs-two-input"), ("Gone quiet", "runs-quiet")]
-        rows = "".join(f"""<div class="opt"><span>{html.escape(t)}</span><div class="wall"><div class="mb">
-            <img src="{raw}/statusitem-{o}-dark.png"><em>Tue 10:02</em></div></div></div>""" for t, o in indicators)
-        panel("runs-menubar", rows, 960, 72 + len(indicators) * 64 - 14, raw, work, MENU_ROWS_CSS)
+        self.menu_rows("runs-menubar", [("One run with a plan", "runs-one"), ("No plan: agents finished", "runs-observed"),
+                                        ("Several runs", "runs-several"), ("One needs you", "runs-input"),
+                                        ("Two need you", "runs-two-input"), ("Gone quiet", "runs-quiet")])
 
-        # Terminal.
-        def c(t, hexc): return f'<span style="color:{hexc}">{t}</span>'
-        term = (f"{c('$', '#6E7487')} <b>headroom</b>\n"
-                f"<b>Claude</b>  🟦🟦🟦🟦⬛   82% · renews in 20h ⏳\n"
-                f"  ↳ {c('plenty', '#6AA8FF')} · 80% renews unused at this rate\n"
-                f"  ↳ {c('⚠ 5-hour session 16% left · resets 10:48 AM · runs out ~10:41 AM, 7m early', '#FFC248')}\n"
-                f"<b>Codex</b>   🟨🟨🟨⬛⬛   59% · renews in 4d\n"
-                f"  ↳ {c('tight', '#FFC248')} · runs out Fri 4 PM, 21h early\n"
-                f"  ↳ {c('5-hour session 90% left · resets 2:12 PM · ~38% spare at this rate', '#6E7487')}\n"
-                f"  ↳ {c('⏳ 1 reset credit lapses in 3d', '#8CC2FF')}\n\n"
-                f"{c('$', '#6E7487')} <b>headroom statusline</b>\n"
-                f"Claude 🟦🟦🟦🟦⬛ 82% {c('⏱48m', '#FFC248')}  Codex 🟨🟨🟨⬛⬛ 59%\n\n"
-                f"{c('$', '#6E7487')} <b>headroom wait</b> && claude -p \"continue the refactor\"\n"
-                f"{c('⏸ waiting on the 5-hour session · 10:48 AM (48m)', '#6E7487')}")
-        body = f"""<div class="term"><div class="tt"><i style="background:#FF5F57"></i><i style="background:#FEBC2E"></i>
-          <i style="background:#28C840"></i><span>Terminal</span></div><pre>{term}</pre></div>"""
-        panel("terminal", body, 960, 496, raw, work, """
-.term { border-radius: 16px; overflow: hidden; background: #0B0C0F; box-shadow: inset 0 0 0 1px rgba(255,255,255,.09), 0 18px 40px rgba(0,0,0,.35); }
-.tt { height: 34px; display: flex; align-items: center; gap: 8px; padding: 0 14px; background: linear-gradient(180deg,#1E1F25,#18191E);
-  box-shadow: inset 0 -1px 0 rgba(255,255,255,.05); }
-.tt i { width: 12px; height: 12px; border-radius: 50%; }
-.tt span { margin: 0 auto; transform: translateX(-30px); font: 600 12px -apple-system, system-ui; color: rgba(255,255,255,.45); }
-pre { padding: 18px 22px 22px; font: 14px/1.75 ui-monospace, "SF Mono", Menlo, monospace; color: #D7D9E0; }
-pre b { color: #fff; }""")
+        lights = "".join(f'<i style="background:{c}"></i>' for c in ("#FF5F57", "#FEBC2E", "#28C840"))
+        self.panel("terminal", f'<div class="term"><div class="tt">{lights}<span>Terminal</span></div><pre>{TERMINAL}</pre></div>', 496, TERMINAL_CSS)
+
+    def share(self):
+        """The share card, and under it the snapshot and the text version."""
+        card, snapshot = round(self.height("share-card-claude", INNER)), round(self.height("share-snapshot", (INNER - GAP) * 1.15 / 2.15))
+        text = html.escape((self.raw / "share-text.txt").read_text().split("\n\n")[0])
+        self.panel("share", f"""{label("Copy Card")}{shot(self.src("share-card-claude"), style=CARD)}
+          <div class="row"><div>{label("Copy Snapshot")}{shot(self.src("share-snapshot"), style=CARD)}</div>
+          <div>{label("Copy as Text")}<pre>{text}</pre></div></div>""", 72 + 30 + card + 30 + 30 + snapshot, f"""
+.row {{ display: grid; grid-template-columns: 1.15fr 1fr; gap: 26px; margin-top: 30px; }}
+pre {{ height: {snapshot}px; overflow: hidden; border-radius: 18px; padding: 22px; background: #0A0B0E;
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.08); font: 13px/1.75 ui-monospace, "SF Mono", Menlo, monospace; color: #D7D9E0; white-space: pre-wrap; }}""")
 
 
 if __name__ == "__main__":
