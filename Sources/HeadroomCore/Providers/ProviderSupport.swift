@@ -5,8 +5,8 @@ import Synchronization
 
 /// A read that failed, carrying the exact fault the card should name.
 public struct ProviderFailure: Error, Sendable, Hashable {
-    public var fault: Fault
-    public init(_ fault: Fault) { self.fault = fault }
+    var fault: Fault
+    init(_ fault: Fault) { self.fault = fault }
 }
 
 /// What one limit read produced. A read can return a reading and a fault together, e.g. the
@@ -15,8 +15,8 @@ public struct ProviderReadOutcome: Sendable, Hashable {
     public var reading: LimitReading?
     public var fault: Fault?
 
-    public static func success(_ reading: LimitReading) -> ProviderReadOutcome { .init(reading: reading) }
-    public static func failure(_ fault: Fault, fallback: LimitReading? = nil) -> ProviderReadOutcome {
+    static func success(_ reading: LimitReading) -> ProviderReadOutcome { .init(reading: reading) }
+    static func failure(_ fault: Fault, fallback: LimitReading? = nil) -> ProviderReadOutcome {
         .init(reading: fallback, fault: fault)
     }
 }
@@ -33,8 +33,8 @@ public enum AccountKey {
 
 /// Parses the ISO 8601 shapes providers send, including microsecond fractions
 /// (`2026-10-18T04:39:59.548985+00:00`) that `ISO8601DateFormatter` rejects.
-public enum ISODate {
-    public static func parse(_ string: String) -> Date? {
+enum ISODate {
+    static func parse(_ string: String) -> Date? {
         guard string.prefixMatch(of: /\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(\.\d*)?([Zz]|[+-]\d\d|\z)/) != nil else { return nil }
         var text = string
         return text.withUTF8(FastTimestamp.parse).map(Date.init(timeIntervalSince1970:))
@@ -74,12 +74,12 @@ func scratchDirectory(_ name: String, in parent: URL = FileManager.default.tempo
 public struct ProcessResult: Sendable, Hashable {
     public var status: Int32
     public var stdout: Data
-    public var stderr: Data = Data()
-    public var timedOut: Bool = false
+    var stderr: Data = Data()
+    var timedOut: Bool = false
 }
 
 /// Runs a short-lived child process. Injected so tests never spawn anything.
-public protocol ProcessRunning: Sendable {
+protocol ProcessRunning: Sendable {
     func run(
         _ executable: String,
         arguments: [String],
@@ -88,8 +88,8 @@ public protocol ProcessRunning: Sendable {
     ) async throws -> ProcessResult
 }
 
-public struct ProcessLaunchError: Error, Sendable, Hashable {
-    public var executable: String
+struct ProcessLaunchError: Error, Sendable, Hashable {
+    var executable: String
 }
 
 /// `Foundation.Process` with both pipes drained concurrently and a hard timeout.
@@ -171,21 +171,21 @@ private final class PipeDrain: Sendable {
 // MARK: - HTTP
 
 /// The only hosts Headroom ever talks to (PLAN §10).
-public enum HostAllowlist {
-    public static let hosts: Set<String> = ["api.anthropic.com", "status.claude.com", "status.openai.com"]
+enum HostAllowlist {
+    static let hosts: Set<String> = ["api.anthropic.com", "status.claude.com", "status.openai.com"]
 
-    public static func isAllowed(_ url: URL?) -> Bool {
+    static func isAllowed(_ url: URL?) -> Bool {
         guard let url, url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else { return false }
         return hosts.contains(host)
     }
 }
 
-public struct HTTPResponse: Sendable, Hashable {
-    public var status: Int
-    public var body: Data
+struct HTTPResponse: Sendable, Hashable {
+    var status: Int
+    var body: Data
 }
 
-public enum HTTPTransportError: Error, Sendable, Hashable {
+enum HTTPTransportError: Error, Sendable, Hashable {
     /// The URL is outside `HostAllowlist`; nothing was sent.
     case hostNotAllowed(String)
     case offline
@@ -193,16 +193,16 @@ public enum HTTPTransportError: Error, Sendable, Hashable {
 }
 
 /// GET-only HTTP. There is deliberately no way to send a body or another method.
-public protocol HTTPTransport: Sendable {
+protocol HTTPTransport: Sendable {
     func get(_ url: URL, headers: [String: String], timeout: TimeInterval) async throws -> HTTPResponse
 }
 
 /// `URLSession` transport: ephemeral, no cookies, no cache, no credential storage, and a delegate
 /// that refuses redirects or challenges for any host outside the allowlist.
-public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
+final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
     private let session: URLSession
 
-    public init() {
+    init() {
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
         config.httpShouldSetCookies = false
@@ -216,7 +216,7 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
 
     deinit { session.invalidateAndCancel() }
 
-    public func get(_ url: URL, headers: [String: String], timeout: TimeInterval) async throws -> HTTPResponse {
+    func get(_ url: URL, headers: [String: String], timeout: TimeInterval) async throws -> HTTPResponse {
         guard HostAllowlist.isAllowed(url) else { throw HTTPTransportError.hostNotAllowed(url.host ?? url.absoluteString) }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         request.allHTTPHeaderFields = headers
@@ -238,10 +238,10 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
 }
 
 /// Rejects any redirect or authentication challenge that leaves the allowlist.
-public final class AllowlistDelegate: NSObject, URLSessionTaskDelegate, Sendable {
-    override public init() {}
+final class AllowlistDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+    override init() {}
 
-    public func urlSession(
+    func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
         willPerformHTTPRedirection response: HTTPURLResponse,
@@ -250,7 +250,7 @@ public final class AllowlistDelegate: NSObject, URLSessionTaskDelegate, Sendable
         HostAllowlist.isAllowed(request.url) ? request : nil
     }
 
-    public func urlSession(
+    func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
         didReceive challenge: URLAuthenticationChallenge
@@ -264,11 +264,11 @@ public final class AllowlistDelegate: NSObject, URLSessionTaskDelegate, Sendable
 
 // MARK: - Clock
 
-public protocol ProviderClock: Sendable {
+protocol ProviderClock: Sendable {
     var now: Date { get }
 }
 
-public struct SystemClock: ProviderClock {
-    public init() {}
-    public var now: Date { Date() }
+struct SystemClock: ProviderClock {
+    init() {}
+    var now: Date { Date() }
 }

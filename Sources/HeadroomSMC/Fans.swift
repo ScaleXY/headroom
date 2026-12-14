@@ -79,7 +79,7 @@ public enum FanSensor: String, CaseIterable, Sendable {
     func includes(_ key: SMC.Key) -> Bool { about.prefixes.contains(where: key.description.hasPrefix) }
 
     /// Combines raw readings into this sensor's temperature, in °C.
-    public func temperature(_ readings: [SMC.Key: Double]) -> Double? {
+    func temperature(_ readings: [SMC.Key: Double]) -> Double? {
         // Unused sensors read 0; a few report garbage.
         let values = readings.filter { includes($0.key) && $0.value > 5 && $0.value < 130 }.map(\.value)
         guard !values.isEmpty else { return nil }

@@ -33,7 +33,7 @@ import HeadroomKit
         machine.recordOutcome(await c.read(), at: clock.now)
         #expect(machine.fault == .offline)
         #expect(machine.lastGood == good)
-        #expect(machine.lastGoodAge(at: clock.now) == 900)
+        #expect(machine.lastGood?.fetchedAt == clock.now.addingTimeInterval(-900))
         #expect(machine.retryPolicy?.onPathSatisfied == true)
         scheduler.recordLimitRead(.claude, at: clock.now, succeeded: false, retryAt: machine.nextRetryAt)
 

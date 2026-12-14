@@ -88,7 +88,6 @@ func statusJSON(components: [(String, String)], indicator: String = "none") -> D
         m.recordFailure(.offline, at: t0.addingTimeInterval(600))
         #expect(m.fault == .offline)
         #expect(m.lastGood?.fetchedAt == t0)
-        #expect(m.lastGoodAge(at: t0.addingTimeInterval(900)) == 900)
         m.recordSuccess(reading(t0.addingTimeInterval(1000)))
         #expect(m.fault == nil)
     }

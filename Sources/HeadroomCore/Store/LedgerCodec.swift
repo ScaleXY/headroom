@@ -22,18 +22,16 @@ enum LedgerCodec {
         var data = Data(count: 4 + table.count * recordSize)
         data.withUnsafeMutableBytes { raw in
             var o = 0
-            func put<each T: FixedWidthInteger>(_ values: repeat each T) {
-                for value in repeat each values {
-                    raw.storeBytes(of: value.littleEndian, toByteOffset: o, as: type(of: value))
-                    o += MemoryLayout.size(ofValue: value)
-                }
+            func put<T: FixedWidthInteger>(_ value: T) {
+                raw.storeBytes(of: value.littleEndian, toByteOffset: o, as: T.self)
+                o += MemoryLayout<T>.size
             }
             put(magic)
             table.forEachPackedSorted { p in
-                put(p.keyHash, p.timestamp.bitPattern, p.slot, p.file, p.model, p.project)
-                put(p.flags & 1, (p.flags >> 2) & 3, (p.flags >> 1) & 1, UInt8(0))
-                put(Int64(p.newInput), Int64(p.cacheWrite5m), Int64(p.cacheWrite1h), Int64(p.cacheRead), Int64(p.output))
-                put(Int64(p.costInput), Int64(p.costCacheWrite), Int64(p.costCacheRead), Int64(p.costOutput))
+                put(p.keyHash); put(p.timestamp.bitPattern); put(p.slot); put(p.file); put(p.model); put(p.project)
+                put(p.flags & 1); put((p.flags >> 2) & 3); put((p.flags >> 1) & 1); put(UInt8(0))
+                put(Int64(p.newInput)); put(Int64(p.cacheWrite5m)); put(Int64(p.cacheWrite1h)); put(Int64(p.cacheRead)); put(Int64(p.output))
+                put(Int64(p.costInput)); put(Int64(p.costCacheWrite)); put(Int64(p.costCacheRead)); put(Int64(p.costOutput))
             }
         }
         return data

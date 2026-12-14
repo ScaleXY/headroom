@@ -2,14 +2,14 @@ import Foundation
 import HeadroomKit
 
 /// What `account/read` says about the login.
-public enum CodexAccountStatus: Sendable, Hashable {
+enum CodexAccountStatus: Sendable, Hashable {
     case chatgpt(planType: String?)
     /// An API key, or another provider's login: neither has plan limits.
     case apiKeyLogin
     /// No account. `requiresAuth` distinguishes signed out from a provider that needs no login.
     case none(requiresAuth: Bool)
 
-    public var fault: Fault? {
+    var fault: Fault? {
         switch self {
         case .chatgpt(let plan): PlanCatalog.codex(planType: plan)?.isEnterprise == true ? .enterprise : nil
         case .apiKeyLogin: .apiKeyLogin
@@ -40,8 +40,8 @@ private struct CodexWindow {
 }
 
 /// Parses app-server results (schema: `codex app-server generate-json-schema`, 0.163.0).
-public enum CodexRateLimitParser {
-    public static func account(_ result: [String: Any]) -> CodexAccountStatus {
+enum CodexRateLimitParser {
+    static func account(_ result: [String: Any]) -> CodexAccountStatus {
         guard let account = result["account"] as? [String: Any], let type = account["type"] as? String else {
             return .none(requiresAuth: result["requiresOpenaiAuth"] as? Bool ?? true)
         }
@@ -49,9 +49,9 @@ public enum CodexRateLimitParser {
     }
 
     /// The ChatGPT account's email from `account/read`, for labelling synced accounts.
-    public static func email(_ result: [String: Any]) -> String? { nonEmpty((result["account"] as? [String: Any])?["email"]) }
+    static func email(_ result: [String: Any]) -> String? { nonEmpty((result["account"] as? [String: Any])?["email"]) }
 
-    public static func rateLimits(_ result: [String: Any], fetchedAt: Date) throws(ProviderFailure) -> LimitReading {
+    static func rateLimits(_ result: [String: Any], fetchedAt: Date) throws(ProviderFailure) -> LimitReading {
         let byID = result["rateLimitsByLimitId"] as? [String: [String: Any]] ?? [:]
         guard let main = byID["codex"] ?? (result["rateLimits"] as? [String: Any]) else { throw ProviderFailure(.schemaDrift) }
         var windows = CodexWindow.account([window(main["primary"]), window(main["secondary"])])

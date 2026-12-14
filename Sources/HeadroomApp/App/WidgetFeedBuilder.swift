@@ -20,18 +20,13 @@ extension WidgetFeedBuilder {
 /// reloads, so small moves wait a few minutes while a change of color goes out at once.
 @MainActor
 final class WidgetPublisher {
-    private var lastBody: Data?
+    private var file = FeedOutlet<WidgetFeed>(WidgetFeed.url, stamp: \.generatedAt)
     private var lastLook: [Int]?
     private var lastReload = Date.distantPast
     private var pending: DispatchWorkItem?
 
     func update(_ feed: WidgetFeed) {
-        var body = feed
-        body.generatedAt = .distantPast
-        guard let encoded = try? SnapshotFile.encoder().encode(body), encoded != lastBody else { return }
-        lastBody = encoded
-        try? writeAtomically(SnapshotFile.encoder().encode(feed), to: WidgetFeed.url, as: "widgets", mode: 0o644)
-
+        guard (try? file.write(feed)) != false else { return }
         let look = Self.look(feed), wait = 300 - Date().timeIntervalSince(lastReload)
         if look != lastLook || wait <= 0 {
             reload()

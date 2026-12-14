@@ -4,10 +4,10 @@ import HeadroomKit
 /// When to try again after a fault (PLAN §5.5).
 public struct RetryPolicy: Sendable, Hashable {
     /// Retry after this delay. Nil means "only on an event".
-    public var after: TimeInterval?
+    var after: TimeInterval?
     public var onPathSatisfied: Bool = false
     public var onLogActivity: Bool = false
-    public var onSettingsChange: Bool = false
+    var onSettingsChange: Bool = false
 }
 
 /// Per-provider fault state: the current fault, the last good reading, and the retry schedule.
@@ -44,7 +44,7 @@ public struct FaultMachine: Sendable, Hashable {
 
     /// Records a failed read. `fallback` (e.g. the `/usage` text) replaces the last good reading
     /// only when it is newer.
-    public mutating func recordFailure(_ fault: Fault, at now: Date, fallback: LimitReading? = nil) {
+    mutating func recordFailure(_ fault: Fault, at now: Date, fallback: LimitReading? = nil) {
         if let fallback, fallback.fetchedAt >= (lastGood?.fetchedAt ?? .distantPast) { lastGood = fallback }
         failureStreak = Self.isTransient(fault) && readFault.map(Self.isTransient) ?? true ? failureStreak + 1 : 1
         readFault = fault
@@ -61,10 +61,6 @@ public struct FaultMachine: Sendable, Hashable {
 
     public mutating func applyStatus(_ status: ServiceStatus?) {
         statusFault = status?.fault
-    }
-
-    public func lastGoodAge(at now: Date) -> TimeInterval? {
-        lastGood.map { now.timeIntervalSince($0.fetchedAt) }
     }
 
     static func isTransient(_ fault: Fault) -> Bool {

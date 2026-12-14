@@ -54,7 +54,7 @@ final class AppModel {
     private let gemini: GeminiUsageClient
     private var geminiPlan: GeminiPlan?
     private var readyToRead = false
-    private let statusClient = StatusClient()
+    private let statusClient = StatusClient.live
     private var scheduler: AdaptiveScheduler
     /// Waits for the scheduler's next deadline.
     private var alarm: Task<Void, Never>?
@@ -64,7 +64,7 @@ final class AppModel {
     private var codexAccountKey: String?
     private var pricing: PricingEngine
     private var pricingOverrideStamp: Date?
-    private var lastSnapshotBody: Data?
+    private var snapshotFile = FeedOutlet<Snapshot>(SnapshotFile.url, stamp: \.generatedAt)
     private let widgets = WidgetPublisher()
     /// iPhone & Watch sync (Settings → iPhone & Watch).
     let publisher = CloudPublisher()
@@ -92,7 +92,7 @@ final class AppModel {
         ingestor = LogIngestor(pricer: Self.pricer(pricing), state: nil)
         scheduler = AdaptiveScheduler(enabled: settings.enabledProviders, statusChecksEnabled: settings.statusChecks)
         refresher = ClaudeRefresher(lastRun: persisted.claudeRefreshLastRun) { [resolver] in await resolver.path(for: .claude) }
-        claude = ClaudeUsageClient(refresher: refresher)
+        claude = ClaudeUsageClient(refreshedBy: refresher)
         codex = CodexAppServerClient { [resolver] in await resolver.path(for: .codex) }
         gemini = GeminiUsageClient { [resolver] in await resolver.path(for: .agy) }
         for p in Provider.allCases { faults[p] = FaultMachine(provider: p, lastGood: persisted.lastGood[p.rawValue]) }
@@ -363,7 +363,7 @@ final class AppModel {
     private func finishRefreshWrite() {
         guard pendingRefreshWrite else { return }
         pendingRefreshWrite = false
-        lastSnapshotBody = nil
+        snapshotFile.forget()
         writeSnapshot()
     }
 
@@ -616,13 +616,7 @@ final class AppModel {
         // The parts of a provider's snapshot a run's outlook depends on.
         let moved = !limitInputs.providers.elementsEqual(runProviders) { $0.id == $1.id && $0.session == $1.session && $0.blocked == $1.blocked }
         limitInputs = TaskLimitInputs(providers: runProviders, spend: providerSpend(runProviders, now: snapshot.generatedAt))
-        var body = snapshot
-        body.generatedAt = .distantPast
-        let encoded = try? SnapshotFile.encoder().encode(body)
-        if encoded != lastSnapshotBody {
-            lastSnapshotBody = encoded
-            try? writeAtomically(SnapshotFile.encoder().encode(snapshot), to: SnapshotFile.url, as: "snapshot", mode: 0o644)
-        }
+        _ = try? snapshotFile.write(snapshot)
         return moved
     }
 

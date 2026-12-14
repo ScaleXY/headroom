@@ -2,32 +2,16 @@ import Foundation
 import HeadroomKit
 
 /// Reads Claude limits from the OAuth usage endpoint (PLAN §5.1, §14.1). GET only.
-public actor ClaudeUsageClient {
-    public static let usageURL = URL(string: "https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1")!
-    public static let betaHeader = "oauth-2025-04-20"
+public struct ClaudeUsageClient: Sendable {
+    static let usageURL = URL(string: "https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1")!
+    static let betaHeader = "oauth-2025-04-20"
 
-    let transport: any HTTPTransport
-    let credentials: any ClaudeCredentialSource
+    var transport: any HTTPTransport = URLSessionTransport()
+    var credentials: any ClaudeCredentialSource = ClaudeCredentialReader()
     let refresher: ClaudeRefresher?
-    let clock: any ProviderClock
-    let accountKey: @Sendable () -> String?
-    let accountEmail: @Sendable () -> String?
-
-    public init(
-        transport: any HTTPTransport = URLSessionTransport(),
-        credentials: any ClaudeCredentialSource = ClaudeCredentialReader(),
-        refresher: ClaudeRefresher?,
-        clock: any ProviderClock = SystemClock(),
-        accountKey: @escaping @Sendable () -> String? = { ClaudeAccountKey.read() },
-        accountEmail: @escaping @Sendable () -> String? = { ClaudeAccountKey.email() }
-    ) {
-        self.transport = transport
-        self.credentials = credentials
-        self.refresher = refresher
-        self.clock = clock
-        self.accountKey = accountKey
-        self.accountEmail = accountEmail
-    }
+    var clock: any ProviderClock = SystemClock()
+    var accountKey: @Sendable () -> String? = ClaudeAccountKey.read
+    var accountEmail: @Sendable () -> String? = ClaudeAccountKey.email
 
     /// One read. Refreshes through `claude -p /usage` at most once (and only when the throttle
     /// allows), then retries the API once. The `/usage` text is kept as a fallback reading.
@@ -79,4 +63,8 @@ public actor ClaudeUsageClient {
             return .failure(fault, fallback: fallback)
         }
     }
+}
+
+extension ClaudeUsageClient {
+    public init(refreshedBy refresher: ClaudeRefresher?) { self.init(refresher: refresher) }
 }

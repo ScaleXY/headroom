@@ -1,7 +1,7 @@
 import Foundation
 import HeadroomKit
 
-/// Service health from the provider's public status page (PLAN §5.4). Optional; no identifiers sent.
+/// Service health from the provider's status page (PLAN §5.4). Optional; no identifiers sent.
 public struct ServiceStatus: Sendable, Hashable {
     public enum Level: Int, Sendable, Comparable {
         case operational, degraded, partialOutage, majorOutage
@@ -12,7 +12,7 @@ public struct ServiceStatus: Sendable, Hashable {
     public var level: Level
     /// "Claude Code partial outage (status.claude.com)". Nil when operational.
     public var description: String?
-    public var checkedAt: Date
+    var checkedAt: Date
 
     public var isOutage: Bool { level >= .partialOutage }
 
@@ -29,24 +29,23 @@ public enum StatusPage {
         }
     }
 
-    /// The statuses a component can have, then the page indicator's.
-    private static let levels: [String: ServiceStatus.Level] = [
-        "degraded_performance": .degraded, "partial_outage": .partialOutage, "major_outage": .majorOutage,
-        "minor": .degraded, "major": .partialOutage, "critical": .majorOutage,
-    ]
+    /// What a component says of itself, and what the page's indicator says of them all.
+    private static let statuses: [String: ServiceStatus.Level] = ["degraded_performance": .degraded, "partial_outage": .partialOutage, "major_outage": .majorOutage]
+    private static let indicators: [String: ServiceStatus.Level] = ["minor": .degraded, "major": .partialOutage, "critical": .majorOutage]
 
     /// Parses a Statuspage-compatible `summary.json`. Claude: the "Claude Code" component.
     /// Codex: components whose name contains "Codex". Falls back to the page indicator.
-    public static func parse(_ data: Data, provider: Provider, checkedAt: Date) -> ServiceStatus? {
+    static func parse(_ data: Data, provider: Provider, checkedAt: Date) -> ServiceStatus? {
         guard let host = url(for: provider)?.host, let root = jsonObject(data) else { return nil }
         let isClaude = provider == .claude
         let components = (root["components"] as? [[String: Any]] ?? []).filter {
             let name = ($0["name"] as? String ?? "").lowercased()
             return isClaude ? name == "claude code" : name.contains("codex")
         }
-        let subject = components.isEmpty ? (isClaude ? "Claude" : "OpenAI") : (isClaude ? "Claude Code" : "Codex")
-        let words = components.isEmpty ? [(root["status"] as? [String: Any])?["indicator"]] : components.map { $0["status"] }
-        let level = words.compactMap { ($0 as? String).flatMap { levels[$0] } }.max() ?? .operational
+        let page = components.isEmpty
+        let subject = isClaude ? (page ? "Claude" : "Claude Code") : (page ? "OpenAI" : "Codex")
+        let words = page ? [(root["status"] as? [String: Any])?["indicator"]] : components.map { $0["status"] }
+        let level = words.compactMap { ($0 as? String).flatMap { (page ? indicators : statuses)[$0] } }.max() ?? .operational
         let trouble: String? = switch level {
         case .operational: nil
         case .degraded: "degraded performance"
@@ -57,14 +56,11 @@ public enum StatusPage {
     }
 }
 
-public actor StatusClient {
-    let transport: any HTTPTransport
-    let clock: any ProviderClock
+public struct StatusClient: Sendable {
+    public static let live = StatusClient()
 
-    public init(transport: any HTTPTransport = URLSessionTransport(), clock: any ProviderClock = SystemClock()) {
-        self.transport = transport
-        self.clock = clock
-    }
+    var transport: any HTTPTransport = URLSessionTransport()
+    var clock: any ProviderClock = SystemClock()
 
     /// Nil when the status page couldn't be read; the app then shows no status line.
     public func fetch(_ provider: Provider) async -> ServiceStatus? {

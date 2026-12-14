@@ -6,13 +6,13 @@ import HeadroomKit
 /// The generic `limits[]` array is the primary source and is classified on `kind`, never on a
 /// label: `session`, `weekly_all`, `weekly_scoped`. Legacy keys (`five_hour`, `seven_day`,
 /// `seven_day_opus`, `seven_day_sonnet`) fill in whatever `limits[]` lacks.
-public enum ClaudeUsageParser {
+enum ClaudeUsageParser {
     private static let legacyKeys: [(key: String, kind: LimitWindow.Kind, label: String?)] = [
         ("five_hour", .session, nil), ("seven_day", .weekly, nil),
         ("seven_day_opus", .modelWeekly, "Opus"), ("seven_day_sonnet", .modelWeekly, "Sonnet"),
     ]
 
-    public static func parse(
+    static func parse(
         _ data: Data,
         fetchedAt: Date,
         plan: PlanInfo? = nil,
@@ -78,8 +78,8 @@ public enum ClaudeUsageParser {
 ///     Current session: 51% used · resets Oct 18 at 10:10am (Asia/Calcutta)
 ///     Current week (all models): 18% used · resets Oct 21 at 6am (Asia/Calcutta)
 ///     Current week (Fable): 0% used · resets Oct 22 at 10:30pm (Asia/Calcutta)
-public enum ClaudeUsageTextParser {
-    public static func parse(_ text: String, now: Date, plan: PlanInfo? = nil, accountKey: String? = nil) -> LimitReading? {
+enum ClaudeUsageTextParser {
+    static func parse(_ text: String, now: Date, plan: PlanInfo? = nil, accountKey: String? = nil) -> LimitReading? {
         let windows = text.split(whereSeparator: \.isNewline).compactMap { window($0.trimmingCharacters(in: .whitespaces), now: now) }
         guard !windows.isEmpty else { return nil }
         return LimitReading(provider: .claude, fetchedAt: now, source: .cliText, plan: plan, windows: windows, accountKey: accountKey)

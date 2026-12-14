@@ -23,7 +23,7 @@ actor TaskFeedWriter {
     private var cache: [String: (files: Files, run: TaskRun?)] = [:]
     /// The events of the runs read last time: live ones, read again on every refresh.
     private var reader = TaskJournalReader()
-    private var lastBody: Data?
+    private var file: FeedOutlet<TasksFeed>
     private var lastRuns: [TaskRun]?
     private var prunedAt = Date.distantPast
     /// Folds done since launch, for tests and diagnostics.
@@ -31,6 +31,7 @@ actor TaskFeedWriter {
 
     init(home: URL, pid: Int32 = getpid(), writes: Bool = true, now: @escaping @Sendable () -> Date = { Date() }) {
         self.home = home
+        file = FeedOutlet(TasksFile.url(home: home), mode: 0o600, stamp: \.generatedAt)
         self.pid = pid
         self.writes = writes
         self.now = now
@@ -79,23 +80,15 @@ actor TaskFeedWriter {
         return Result(runs: runs.sortedForDisplay(), wrote: writes && write(TasksFeed(generatedAt: now, writerPID: pid, runs: runs)))
     }
 
-    /// Writes atomically, and only when the content apart from `generated_at` differs from what's on disk.
+    /// Writes only when the content apart from `generated_at` differs from what's on disk.
     private func write(_ feed: TasksFeed) -> Bool {
         // Cheaper than encoding a large feed to find it's the same.
-        if lastBody != nil, feed.runs == lastRuns { return false }
-        func body(_ feed: TasksFeed) -> Data? {
-            var feed = feed
-            feed.generatedAt = .distantPast
-            return try? TasksFile.encoder().encode(feed)
-        }
-        guard let encoded = body(feed) else { return false }
-        let url = TasksFile.url(home: home)
-        let changed = encoded != lastBody ?? TasksFile.read(from: url).flatMap(body)
-        if changed {
-            do { try writeAtomically(TasksFile.encoder().encode(feed), to: url, as: "tasks", mode: 0o600) } catch { return false }
-        }
-        (lastBody, lastRuns) = (encoded, feed.runs)
-        return changed
+        if feed.runs == lastRuns { return false }
+        // After a restart the file may already say this.
+        if lastRuns == nil { file.resume() }
+        guard let wrote = try? file.write(feed) else { return false }
+        lastRuns = feed.runs
+        return wrote
     }
 
     /// Size and modification time of a run's journal, then of its observed file.

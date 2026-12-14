@@ -37,7 +37,7 @@ final class RunHistory {
         let newest = Array(Self.newest(records.values.filter { Self.isRecent($0, now) }).prefix(Self.cap))
         guard newest != kept else { return }
         kept = newest
-        if let data = try? SnapshotFile.encoder().encode(kept) { try? writeAtomically(data, to: url, as: "run-history", mode: 0o644) }
+        if let data = try? SnapshotFile.encoder().encode(kept) { try? writeAtomically(data, to: url) }
     }
 
     /// Kept runs, newest first, hidden ones included (surfaces leave them out).

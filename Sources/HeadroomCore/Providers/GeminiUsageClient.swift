@@ -2,26 +2,12 @@ import Foundation
 import HeadroomKit
 
 /// Reads Antigravity quota without starting a model turn.
-public actor GeminiUsageClient {
-    let runner: any ProcessRunning
-    let clock: any ProviderClock
-    let home: URL
-    let temporaryDirectory: URL
+public struct GeminiUsageClient: Sendable {
+    var runner: any ProcessRunning = SystemProcessRunner()
+    var clock: any ProviderClock = SystemClock()
+    var home = FileManager.default.homeDirectoryForCurrentUser
+    var temporaryDirectory = FileManager.default.temporaryDirectory
     let locateAgy: @Sendable () async -> String?
-
-    public init(
-        runner: any ProcessRunning = SystemProcessRunner(),
-        clock: any ProviderClock = SystemClock(),
-        home: URL = FileManager.default.homeDirectoryForCurrentUser,
-        temporaryDirectory: URL = FileManager.default.temporaryDirectory,
-        locateAgy: @escaping @Sendable () async -> String?
-    ) {
-        self.runner = runner
-        self.clock = clock
-        self.home = home
-        self.temporaryDirectory = temporaryDirectory
-        self.locateAgy = locateAgy
-    }
 
     public func read() async -> ProviderReadOutcome {
         guard let agy = await locateAgy() else { return .failure(.cliMissing) }
@@ -43,4 +29,8 @@ public actor GeminiUsageClient {
             return .failure(error is ProcessLaunchError ? .cliMissing : GeminiUsageParser.unreadable)
         }
     }
+}
+
+extension GeminiUsageClient {
+    public init(locatedBy locate: @escaping @Sendable () async -> String?) { self.init(locateAgy: locate) }
 }

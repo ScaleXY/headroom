@@ -2,7 +2,7 @@ import Foundation
 import HeadroomKit
 
 /// Parses account quota from `agy usage --json`.
-public enum GeminiUsageParser {
+enum GeminiUsageParser {
     private struct Envelope: Decodable {
         struct Command: Decodable {
             struct Payload: Decodable { let groups: [Group] }
@@ -41,7 +41,7 @@ public enum GeminiUsageParser {
 
     static let unreadable: Fault = .failed(reason: "Antigravity couldn't read your quota.")
 
-    public static func parse(_ data: Data, fetchedAt: Date, stderr: Data = Data()) -> ProviderReadOutcome {
+    static func parse(_ data: Data, fetchedAt: Date, stderr: Data = Data()) -> ProviderReadOutcome {
         let body = jsonBody(data)
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
@@ -72,7 +72,7 @@ public enum GeminiUsageParser {
         (.signedOut, ["not signed in", "sign in", "signed out", "log in", "login", "not logged", "unauthenticated", "authenticat"]),
     ]
 
-    public static func classifyFailure(stdout: Data, stderr: Data) -> Fault {
+    static func classifyFailure(stdout: Data, stderr: Data) -> Fault {
         let message = [stdout, stderr].map { data in
             let error = (try? JSONDecoder().decode(Status.self, from: jsonBody(data)))?.error ?? ""
             return String(decoding: data, as: UTF8.self) + "\n" + error

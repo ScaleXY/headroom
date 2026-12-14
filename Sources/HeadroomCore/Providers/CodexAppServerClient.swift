@@ -4,26 +4,12 @@ import HeadroomKit
 /// Reads Codex limits through `codex app-server` with only the three allowlisted methods
 /// (PLAN §5.2, §14.2). Reuses the user's running daemon through `app-server proxy` when it is
 /// listening; otherwise spawns an isolated server and ends it when the read is done.
-public actor CodexAppServerClient {
-    let factory: any CodexChannelFactory
-    let daemon: any CodexDaemonProbe
+public struct CodexAppServerClient: Sendable {
+    var factory: any CodexChannelFactory = ProcessChannelFactory()
+    var daemon: any CodexDaemonProbe = UnixSocketDaemonProbe()
+    var clock: any ProviderClock = SystemClock()
+    var timeout: Duration = .seconds(10)
     let locateCodex: @Sendable () async -> String?
-    let clock: any ProviderClock
-    let timeout: Duration
-
-    public init(
-        factory: any CodexChannelFactory = ProcessChannelFactory(),
-        daemon: any CodexDaemonProbe = UnixSocketDaemonProbe(),
-        clock: any ProviderClock = SystemClock(),
-        timeout: Duration = .seconds(10),
-        locateCodex: @escaping @Sendable () async -> String?
-    ) {
-        self.factory = factory
-        self.daemon = daemon
-        self.clock = clock
-        self.timeout = timeout
-        self.locateCodex = locateCodex
-    }
 
     public func read() async -> ProviderReadOutcome {
         guard let codex = await locateCodex(), let folder = try? scratchDirectory("headroom-codex") else { return .failure(.cliMissing) }
@@ -90,4 +76,8 @@ public actor CodexAppServerClient {
             return .failure((error as? ProviderFailure)?.fault ?? .failed(reason: "Lost the connection to Codex app-server."))
         }
     }
+}
+
+extension CodexAppServerClient {
+    public init(locatedBy locate: @escaping @Sendable () async -> String?) { self.init(locateCodex: locate) }
 }

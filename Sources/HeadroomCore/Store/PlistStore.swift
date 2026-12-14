@@ -1,8 +1,9 @@
 import Foundation
+import HeadroomKit
 
 /// Writes `data` atomically (a `.<name>.<pid>.tmp` beside it, then a rename), so readers never see a partial file.
-public func writeAtomically(_ data: Data, to url: URL, as name: String, mode: mode_t) throws {
-    let folder = url.deletingLastPathComponent()
+public func writeAtomically(_ data: Data, to url: URL, mode: mode_t = 0o644) throws {
+    let folder = url.deletingLastPathComponent(), name = url.deletingPathExtension().lastPathComponent
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     let tmp = folder.appendingPathComponent(".\(name).\(getpid()).tmp")
     try data.write(to: tmp)
@@ -10,6 +11,41 @@ public func writeAtomically(_ data: Data, to url: URL, as name: String, mode: mo
     if rename(tmp.path, url.path) != 0 {
         try? FileManager.default.removeItem(at: tmp)
         throw CocoaError(.fileWriteUnknown)
+    }
+}
+
+/// A JSON file others watch, rewritten only when something in it other than its timestamp changed.
+public struct FeedOutlet<Feed: Codable> {
+    let url: URL
+    let mode: mode_t
+    let stamp: WritableKeyPath<Feed, Date>
+    /// What the file says apart from its timestamp; nil writes the next feed whatever it says.
+    private var body: Data?
+
+    public init(_ url: URL, mode: mode_t = 0o644, stamp: WritableKeyPath<Feed, Date>) {
+        (self.url, self.mode, self.stamp) = (url, mode, stamp)
+    }
+
+    private func unstamped(_ feed: Feed) -> Data? {
+        var feed = feed
+        feed[keyPath: stamp] = .distantPast
+        return try? SnapshotFile.encoder().encode(feed)
+    }
+
+    /// Takes what is on disk as written by this process.
+    public mutating func resume() {
+        body = (try? Data(contentsOf: url)).flatMap { try? SnapshotFile.decoder().decode(Feed.self, from: $0) }.flatMap(unstamped)
+    }
+
+    public mutating func forget() { body = nil }
+
+    /// Whether the file says something new now.
+    public mutating func write(_ feed: Feed) throws -> Bool {
+        let new = unstamped(feed)
+        guard new != body else { return false }
+        try writeAtomically(SnapshotFile.encoder().encode(feed), to: url, mode: mode)
+        body = new
+        return true
     }
 }
 
@@ -73,7 +109,7 @@ public actor DebouncedSaver {
         await save()
     }
 
-    public var isPending: Bool { pending != nil }
+    var isPending: Bool { pending != nil }
 
     /// Not `flush()`: cancelling the task this runs in would cancel the save with it.
     private func fire() async {

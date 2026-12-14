@@ -6,26 +6,26 @@ import IOKit
 /// Not thread-safe: use one per thread or queue.
 public final class SMC {
     /// A four-character SMC key such as `F0Ac` (fan 0, actual speed) as the 32-bit code the SMC uses.
-    public struct Key: Hashable, Sendable, CustomStringConvertible, ExpressibleByStringInterpolation {
-        public let code: UInt32
+    struct Key: Hashable, Sendable, CustomStringConvertible, ExpressibleByStringInterpolation {
+        let code: UInt32
 
-        public init(_ name: String) {
+        init(_ name: String) {
             code = name.utf8.prefix(4).reduce(0) { $0 << 8 | UInt32($1) }
         }
 
-        public init(stringLiteral name: String) { self.init(name) }
-        public init(stringInterpolation: DefaultStringInterpolation) { self.init(String(stringInterpolation: stringInterpolation)) }
-        public init(code: UInt32) { self.code = code }
+        init(stringLiteral name: String) { self.init(name) }
+        init(stringInterpolation: DefaultStringInterpolation) { self.init(String(stringInterpolation: stringInterpolation)) }
+        init(code: UInt32) { self.code = code }
 
-        public var description: String {
+        var description: String {
             String(decoding: [24, 16, 8, 0].map { UInt8(truncatingIfNeeded: code >> $0) }, as: UTF8.self)
         }
     }
 
     /// A key's size and data type (`flt `, `ui8 `, ...).
-    public struct KeyInfo: Sendable {
-        public let size: Int
-        public let type: Key
+    struct KeyInfo: Sendable {
+        let size: Int
+        let type: Key
     }
 
     public enum Failure: Error, Equatable {
@@ -39,7 +39,7 @@ public final class SMC {
     private var connection: io_connect_t = 0
     private var infos: [Key: KeyInfo] = [:]
 
-    public init() throws(Failure) {
+    init() throws(Failure) {
         let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSMC"))
         guard service != 0 else { throw .unavailable }
         defer { IOObjectRelease(service) }
@@ -49,7 +49,7 @@ public final class SMC {
 
     deinit { IOServiceClose(connection) }
 
-    public func info(_ key: Key) throws(Failure) -> KeyInfo {
+    func info(_ key: Key) throws(Failure) -> KeyInfo {
         if let known = infos[key] { return known }
         let out = try call(.info, key)
         let info = KeyInfo(size: Int(out.size), type: Key(code: out.type))
@@ -57,23 +57,23 @@ public final class SMC {
         return info
     }
 
-    public func read(_ key: Key) throws(Failure) -> [UInt8] {
+    func read(_ key: Key) throws(Failure) -> [UInt8] {
         let info = try info(key)
         guard info.size <= 32 else { throw .badSize }
         let out = try call(.read, key, size: info.size)
         return withUnsafeBytes(of: out.bytes) { Array($0.prefix(info.size)) }
     }
 
-    public func write(_ key: Key, _ bytes: [UInt8]) throws(Failure) {
+    func write(_ key: Key, _ bytes: [UInt8]) throws(Failure) {
         let info = try info(key)
         guard bytes.count == info.size, bytes.count <= 32 else { throw .badSize }
         _ = try call(.write, key, size: info.size, bytes: bytes)
     }
 
-    public func has(_ key: Key) -> Bool { (try? info(key)) != nil }
+    func has(_ key: Key) -> Bool { (try? info(key)) != nil }
 
     /// Every key the SMC knows, in its own order.
-    public func allKeys() throws(Failure) -> [Key] {
+    func allKeys() throws(Failure) -> [Key] {
         let count = try Self.uint(read("#KEY"))
         return (0..<count).compactMap { index in (try? call(.keyAtIndex, index: index)).map { Key(code: $0.key) } }
     }
@@ -81,12 +81,12 @@ public final class SMC {
     // MARK: Values
 
     /// Reads a number, whatever its type; nil for types this doesn't decode.
-    public func number(_ key: Key) throws(Failure) -> Double? {
+    func number(_ key: Key) throws(Failure) -> Double? {
         Self.decode(try read(key), type: try info(key).type)
     }
 
     /// Writes a number in the key's own type.
-    public func setNumber(_ key: Key, _ value: Double) throws(Failure) {
+    func setNumber(_ key: Key, _ value: Double) throws(Failure) {
         let info = try info(key)
         guard let bytes = Self.encode(value, type: info.type, size: info.size) else { throw .badSize }
         try write(key, bytes)

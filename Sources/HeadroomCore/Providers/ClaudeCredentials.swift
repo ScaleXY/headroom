@@ -3,49 +3,44 @@ import HeadroomKit
 
 /// The four fields Headroom copies out of Claude Code's Keychain item. The refresh token is not
 /// one of them: there is no field for it, so it can never be stored (PLAN §10).
-public struct ClaudeCredentials: Sendable, CustomStringConvertible, CustomDebugStringConvertible {
-    public let accessToken: String
-    public let expiresAt: Date?
-    public let subscriptionType: String?
-    public let rateLimitTier: String?
+public struct ClaudeCredentials: Sendable, CustomStringConvertible {
+    let accessToken: String
+    let expiresAt: Date?
+    let subscriptionType: String?
+    let rateLimitTier: String?
 
-    public func isExpired(at now: Date, margin: TimeInterval = 60) -> Bool {
+    func isExpired(at now: Date, margin: TimeInterval = 60) -> Bool {
         guard let expiresAt else { return false }
         return expiresAt.timeIntervalSince(now) < margin
     }
 
-    public var plan: PlanInfo? { PlanCatalog.claude(subscriptionType: subscriptionType, rateLimitTier: rateLimitTier) }
+    var plan: PlanInfo? { PlanCatalog.claude(subscriptionType: subscriptionType, rateLimitTier: rateLimitTier) }
 
-    /// Never prints the token.
+    /// Never prints the token (`debugPrint` and `String(reflecting:)` use this too).
     public var description: String {
         "ClaudeCredentials(token: <redacted>, subscriptionType: \(subscriptionType ?? "nil"), rateLimitTier: \(rateLimitTier ?? "nil"))"
     }
-
-    public var debugDescription: String { description }
 }
 
 /// The exact, only `security` invocation Headroom makes: a read of Claude Code's item through
 /// Apple's tool, which is already on the item's access list, so there is no Keychain prompt.
-public enum SecurityCommand {
-    public static let executable = "/usr/bin/security"
-    public static let service = "Claude Code-credentials"
-    public static let arguments: [String] = ["find-generic-password", "-s", service, "-w"]
+enum SecurityCommand {
+    static let executable = "/usr/bin/security"
+    static let service = "Claude Code-credentials"
+    static let arguments: [String] = ["find-generic-password", "-s", service, "-w"]
     /// `security` exits 44 when the item does not exist.
-    public static let itemNotFoundStatus: Int32 = 44
+    static let itemNotFoundStatus: Int32 = 44
 }
 
-public protocol ClaudeCredentialSource: Sendable {
+protocol ClaudeCredentialSource: Sendable {
     func read() async throws(ProviderFailure) -> ClaudeCredentials
 }
 
 /// Reads Claude Code's Keychain item via `/usr/bin/security`, parses it in memory, copies four
 /// fields and zeroes the raw buffer. The item also holds MCP OAuth tokens; none are kept.
 public struct ClaudeCredentialReader: ClaudeCredentialSource {
-    let runner: any ProcessRunning
-
-    public init(runner: any ProcessRunning = SystemProcessRunner()) {
-        self.runner = runner
-    }
+    public static let live = ClaudeCredentialReader()
+    var runner: any ProcessRunning = SystemProcessRunner()
 
     public func read() async throws(ProviderFailure) -> ClaudeCredentials {
         var result: ProcessResult
@@ -83,9 +78,9 @@ public struct ClaudeCredentialReader: ClaudeCredentialSource {
 
 /// The signed-in account in `~/.claude.json`: a hash of its organization + account UUIDs for keying
 /// state, and its email for labelling synced accounts.
-public enum ClaudeAccountKey {
-    public static func read() -> String? { config().flatMap(parse) }
-    public static func email() -> String? { config().flatMap(parseEmail) }
+enum ClaudeAccountKey {
+    static func read() -> String? { config().flatMap(parse) }
+    static func email() -> String? { config().flatMap(parseEmail) }
 
     private static func config() -> Data? { FileManager.default.contents(atPath: NSHomeDirectory() + "/.claude.json") }
     private static func account(_ data: Data) -> [String: Any]? { jsonObject(data)?["oauthAccount"] as? [String: Any] }
@@ -102,8 +97,8 @@ public enum ClaudeAccountKey {
 /// The exact, only `claude` invocation Headroom makes (PLAN §5.1). `/usage` is a local command:
 /// it sends no prompt, uses no tokens and leaves no session behind (verified in Phase 0). Claude
 /// Code refreshes its own credentials when it starts; Headroom never does.
-public enum ClaudeUsageCommand {
-    public static let arguments: [String] = [
+enum ClaudeUsageCommand {
+    static let arguments: [String] = [
         "-p", "/usage",
         "--no-session-persistence",
         "--strict-mcp-config",
@@ -120,30 +115,26 @@ public actor ClaudeRefresher {
     /// When `claude -p /usage` last ran (persisted so the throttle survives restarts).
     public private(set) var lastRun: Date?
 
-    public init(
-        runner: any ProcessRunning = SystemProcessRunner(),
-        clock: any ProviderClock = SystemClock(),
-        lastRun: Date? = nil,
-        locateClaude: @escaping @Sendable () async -> String?
-    ) {
-        self.runner = runner
-        self.clock = clock
-        self.lastRun = lastRun
-        self.locateClaude = locateClaude
+    init(runner: any ProcessRunning, clock: any ProviderClock, lastRun: Date? = nil, locateClaude: @escaping @Sendable () async -> String?) {
+        (self.runner, self.clock, self.lastRun, self.locateClaude) = (runner, clock, lastRun, locateClaude)
     }
 
-    public enum Outcome: Sendable, Hashable {
+    public init(lastRun: Date?, locateClaude: @escaping @Sendable () async -> String?) {
+        self.init(runner: SystemProcessRunner(), clock: SystemClock(), lastRun: lastRun, locateClaude: locateClaude)
+    }
+
+    enum Outcome: Sendable, Hashable {
         case ran(output: String)
         case throttled
         case cliMissing
         case failed
     }
 
-    public func canRun(popoverOpen: Bool) -> Bool {
+    func canRun(popoverOpen: Bool) -> Bool {
         lastRun.map { clock.now.timeIntervalSince($0) >= (popoverOpen ? 30 * 60 : 2 * 3600) } ?? true
     }
 
-    public func refreshIfAllowed(popoverOpen: Bool) async -> Outcome {
+    func refreshIfAllowed(popoverOpen: Bool) async -> Outcome {
         guard canRun(popoverOpen: popoverOpen) else { return .throttled }
         guard let claude = await locateClaude() else { return .cliMissing }
         // Locating suspends: another caller may have started the run meanwhile.
