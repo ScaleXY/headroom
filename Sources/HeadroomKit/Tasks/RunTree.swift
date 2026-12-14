@@ -108,7 +108,8 @@ extension RunBuilder {
     func settle(_ t: Task, now: Date, gone: Bool, staleAfter: TimeInterval) {
         let attempts = t.attempts.map(\.now), active = attempts.count(where: \.isActive), critical = t.node.importance == .critical
         let seen = attempts.reduce(t.node.lastActivityAt!) { max($0, $1.lastActivityAt, $1.endedAt ?? .distantPast) }
-        t.node.attempts = TaskAttemptsSummary(count: attempts.count, active: active, retries: t.node.attempts.retries, last: attempts.max { $0.startedAt < $1.startedAt })
+        t.node.attempts = TaskAttemptsSummary(count: attempts.count, active: active, retries: t.node.attempts.retries,
+                                             last: attempts.max { $0.startedAt < $1.startedAt })
         t.node.lastActivityAt = t.children.reduce(seen) { max($0, $1.node.lastActivityAt!) }
         t.liveAt = t.children.reduce(seen) { max($0, $1.liveAt) }
         t.node.tokens += attempts.sum(\.tokens)

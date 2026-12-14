@@ -84,9 +84,9 @@ public enum TaskFold {
     public static func fold(_ events: [TaskEvent], now: Date, staleAfter: TimeInterval = defaultStaleAfter,
                             tokensPerEffortUnit: Double? = nil, abandonAfter: TimeInterval = defaultAbandonAfter) -> [TaskRun] {
         Dictionary(grouping: events, by: \.run).map { run, events in
-            let ordered = events.enumerated().sorted { ($0.element.at, $0.offset) < ($1.element.at, $1.offset) }
-            var builder = RunBuilder(id: run, at: ordered[0].element.at, abandonAfter: abandonAfter)
-            for e in ordered { builder.apply(e.element) }
+            let ordered = events.ordered(by: \.at)
+            var builder = RunBuilder(id: run, at: ordered[0].at, abandonAfter: abandonAfter)
+            for e in ordered { builder.apply(e) }
             return builder.result(now: now, staleAfter: staleAfter, tokensPerEffort: tokensPerEffortUnit)
         }.sorted { ($0.updatedAt, $1.id) > ($1.updatedAt, $0.id) }
     }
@@ -149,5 +149,11 @@ extension [Range<Date>] {
 }
 
 extension Sequence {
+    /// Lowest `key` first, ties in the order they came.
+    public func ordered(by key: (Element) -> some Comparable) -> [Element] {
+        let all = Array(self), keys = all.map(key)
+        return all.indices.sorted { (keys[$0], $0) < (keys[$1], $1) }.map { all[$0] }
+    }
+
     func sum<T: AdditiveArithmetic>(_ value: (Element) -> T) -> T { reduce(.zero) { $0 + value($1) } }
 }

@@ -9,8 +9,7 @@ enum TaskEcho {
 
     /// Leaves still open that an agent can act on: running first, then waiting, then planned, each in plan order.
     static func open(_ r: TaskRun) -> [TaskNode] {
-        let open = r.nodes.filter(\.isOpenLeaf)
-        return open.filter { $0.state == .running } + open.filter { $0.state == .waiting } + open.filter { $0.state != .running && $0.state != .waiting }
+        r.nodes.filter(\.isOpenLeaf).ordered { $0.state == .running ? 0 : $0.state == .waiting ? 1 : 2 }
     }
 
     /// Up to three lines: what changed, the run's percent (the fold's best estimate) and what is
@@ -46,7 +45,9 @@ enum TaskEcho {
     /// A run as a compact tree for an agent: a header with the run id, then one line per task,
     /// `name  state  [steps]  [age or note]`, indented by depth. Finished groups are one line.
     /// Nil when nothing was reported to it.
-    static func status(_ run: String, titles: Bool = false, ctx: TaskContext) -> [String]? { ctx.fold(ctx.events(run)).map { status($0, titles: titles, now: ctx.now()) } }
+    static func status(_ run: String, titles: Bool = false, ctx: TaskContext) -> [String]? {
+        ctx.fold(ctx.events(run)).map { status($0, titles: titles, now: ctx.now()) }
+    }
 
     static func status(_ r: TaskRun, titles: Bool = false, now: Date) -> [String] {
         // The job the session is on; earlier ones are done with.

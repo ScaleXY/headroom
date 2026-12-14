@@ -65,7 +65,8 @@ struct Summary {
 
     private func notes(_ p: ProviderSnapshot) -> [String] {
         guard let w = p.weekly else { return p.fault.map { [style.paint("⚠ " + $0.message, Style.rose)] } ?? [] }
-        var notes = [p.blocked.map { style.paint("⏸ " + blocked($0), Style.rose) } ?? "\(style.paint(w.pacingState.word, w.pacingState.hex)) · \(verdict(w))"]
+        var notes = [p.blocked.map { style.paint("⏸ " + blocked($0), Style.rose) }
+            ?? "\(style.paint(w.pacingState.word, w.pacingState.hex)) · \(verdict(w))"]
         if let session = p.session, session.sessionLevel < .blocked, let line = sessionLine(session) { notes.append(line) }
         if p.blocked == nil, let lead = p.lead, let label = lead.label {
             // The model in use runs out before the week does.

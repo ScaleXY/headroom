@@ -74,7 +74,8 @@ public enum HeadroomCLI {
 
     /// The snapshot plus liveness fields, pretty-printed.
     static func jsonOutput(_ s: Snapshot, now: Date) -> String {
-        guard let data = try? SnapshotFile.encoder().encode(s), var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return "{}" }
+        guard let data = try? SnapshotFile.encoder().encode(s),
+              var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return "{}" }
         object["stale"] = !SnapshotFile.writerIsAlive(s)
         object["age_seconds"] = Int(now.timeIntervalSince(s.generatedAt))
         return jsonText(object, pretty: true) ?? "{}"

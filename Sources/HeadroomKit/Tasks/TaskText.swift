@@ -12,20 +12,16 @@ public enum TaskText {
     public static func clean(_ s: String?, limit: Int) -> String? {
         guard let s, !s.isEmpty else { return nil }
         var out = String.UnicodeScalarView()
-        var dirty = false
         for u in s.unicodeScalars {
             switch u.value {
             case 0x0A, 0x0D, 0x09, 0x0B, 0x0C, 0x85, 0x2028, 0x2029:
-                out.append(" "); dirty = true
+                out.append(" ")
             // Bidirectional overrides and isolates can make text read differently from what it says.
-            case 0x202A...0x202E, 0x2066...0x2069:
-                dirty = true
-            default:
-                if u.properties.generalCategory == .control { dirty = true } else { out.append(u) }
+            case 0x202A...0x202E, 0x2066...0x2069: break
+            default: if u.properties.generalCategory != .control { out.append(u) }
             }
         }
-        var t = dirty ? String(out) : s
-        t = t.trimmingCharacters(in: .whitespaces)
+        let t = String(out).trimmingCharacters(in: .whitespaces)
         guard !t.isEmpty else { return nil }
         guard t.count > limit else { return t }
         return String(t.prefix(max(1, limit - 1))).trimmingCharacters(in: .whitespaces) + "…"

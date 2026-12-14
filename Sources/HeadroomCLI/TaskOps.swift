@@ -133,8 +133,7 @@ enum TaskOps {
         let before = ctx.events(run), folded = ctx.fold(before)
         try check(q, verb, paths: paths, run: run, events: before, nodes: folded?.nodes ?? [])
         // Children first, so each keeps its own outcome when a parent closes in the same call.
-        let ordered = verb.closes == nil ? paths
-            : paths.enumerated().sorted { (-TaskPath.depth($0.element), $0.offset) < (-TaskPath.depth($1.element), $1.offset) }.map(\.element)
+        let ordered = verb.closes == nil ? paths : paths.ordered { -TaskPath.depth($0) }
         let now = ctx.now()
         var events: [TaskEvent] = []
         for p in ordered { events.append(TaskEvent(at: now, run: run, source: .agent, op: try verb.op(p, q))) }
@@ -291,8 +290,8 @@ enum TaskOps {
     /// `nested`), what to note, and the room left in the 5-hour window.
     static func declare(_ plan: Plan, run: String, heading: String, nested: Bool = false, room: Bool = true, ctx: TaskContext) throws(Failure) -> [String] {
         let before = ctx.events(run), now = ctx.now()
-        let events = withMeta(plan.tasks.map { TaskEvent(at: now, run: run, source: .agent, op: .add($0)) }, run: run, title: plan.title, project: plan.project,
-                              last: Place(recorded: before), ctx: ctx)
+        let events = withMeta(plan.tasks.map { TaskEvent(at: now, run: run, source: .agent, op: .add($0)) }, run: run,
+                              title: plan.title, project: plan.project, last: Place(recorded: before), ctx: ctx)
         try ctx.write(events)
         let tags = plan.tasks.map { t in
             String(repeating: "  ", count: nested ? TaskPath.depth(t.id) + 1 : 0) + TaskRef(run: run, path: t.id).tag + "  " + (t.title ?? TaskPath.last(t.id))
@@ -329,7 +328,8 @@ enum TaskOps {
 
     /// The run's metadata in front of its first event, so every run knows its project, harness,
     /// host app and folder; with the `last` place known, also whenever that changed.
-    static func withMeta(_ events: [TaskEvent], run: String, title: String? = nil, project: String? = nil, last: Place? = nil, ctx: TaskContext) -> [TaskEvent] {
+    static func withMeta(_ events: [TaskEvent], run: String, title: String? = nil, project: String? = nil, last: Place? = nil,
+                         ctx: TaskContext) -> [TaskEvent] {
         let first = !FileManager.default.fileExists(atPath: TaskJournal.url(run: run, stream: .journal, home: ctx.home).path)
         let here = Place(environment: ctx.environment, cwd: ctx.environment["PWD"]), moved = first || last.map(here.moved) ?? false
         guard moved || title != nil || project != nil else { return events }

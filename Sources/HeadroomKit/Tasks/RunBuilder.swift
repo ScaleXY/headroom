@@ -1,6 +1,6 @@
 import Foundation
 
-/// A run as its events leave it, one `apply` at a time in time order. `RunBuilder+Tree` then reads it once as a `TaskRun`.
+/// A run as its events leave it, one `apply` at a time in time order. `RunTree.swift` then reads it once as a `TaskRun`.
 struct RunBuilder {
     /// A question, or anything else, being waited on.
     struct Wait {
@@ -391,7 +391,8 @@ struct RunBuilder {
     }
 
     mutating func upsert(_ spec: TaskEvent.AttemptSpec, at: Date) {
-        let known = attempts[spec.key], a = known ?? Attempt(TaskAttempt(key: spec.key, startedAt: at, lastActivityAt: at)), title = TaskText.title(spec.title)
+        let known = attempts[spec.key], a = known ?? Attempt(TaskAttempt(key: spec.key, startedAt: at, lastActivityAt: at))
+        let title = TaskText.title(spec.title)
         attempts[spec.key] = a
         a.now.kind = spec.kind
         a.now.agentType = spec.agentType ?? a.now.agentType

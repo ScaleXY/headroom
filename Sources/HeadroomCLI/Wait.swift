@@ -67,7 +67,8 @@ enum WaitCommand {
                 continue
             }
             if json {
-                var answer: [String: Any] = ["run": run, "state": r?.state.rawValue ?? NSNull(), "wait_reason": r?.waitReason?.rawValue ?? NSNull(), "timed_out": !met]
+                var answer: [String: Any] = ["run": run, "state": r?.state.rawValue ?? NSNull(),
+                                             "wait_reason": r?.waitReason?.rawValue ?? NSNull(), "timed_out": !met]
                 answer["done"] = r?.progress.done
                 ctx.output(jsonText(answer) ?? "{}")
             } else {

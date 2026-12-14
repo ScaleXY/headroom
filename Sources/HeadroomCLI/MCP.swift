@@ -154,7 +154,8 @@ struct MCPServer {
             throw Failure("update_task needs action: one of \(TaskOps.actions.joined(separator: ", "))")
         }
         // An empty `ids` beside an `id` (callers fill unused lists with []) means the `id`.
-        let listed = (args["ids"] as? [Any])?.compactMap(TaskOps.string) ?? [], ids = listed.isEmpty ? [TaskOps.string(args["id"])].compactMap(\.self) : listed
+        let listed = (args["ids"] as? [Any])?.compactMap(TaskOps.string) ?? []
+        let ids = listed.isEmpty ? [TaskOps.string(args["id"])].compactMap(\.self) : listed
         guard !ids.isEmpty else { throw Failure("update_task needs id (or ids)") }
         // Nothing silently dropped: an option the verb doesn't take is a mistake.
         let takes = verb.options.map { $0 == "option" ? "options" : $0 }
@@ -171,7 +172,9 @@ struct MCPServer {
     // MARK: JSON-RPC
 
     func result(_ id: Any, _ value: Any) -> String? { encode(["jsonrpc": "2.0", "id": id, "result": value]) }
-    func error(_ id: Any?, _ code: Int, _ message: String) -> String? { encode(["jsonrpc": "2.0", "id": id ?? NSNull(), "error": ["code": code, "message": message]]) }
+    func error(_ id: Any?, _ code: Int, _ message: String) -> String? {
+        encode(["jsonrpc": "2.0", "id": id ?? NSNull(), "error": ["code": code, "message": message]])
+    }
 
     func encode(_ obj: [String: Any]) -> String? { jsonText(obj) }
 }

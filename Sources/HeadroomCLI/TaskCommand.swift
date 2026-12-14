@@ -47,7 +47,8 @@ enum TaskCommand {
     }
 
     /// A subcommand's flags and ids. A mistake stops with `NAME: what's wrong. USAGE`; `--help` prints `help` and stops.
-    static func parse(_ args: [String], _ name: String, usage: String? = nil, help: String? = nil, valued: [String] = [], flags: [String] = []) throws(Failure) -> Args {
+    static func parse(_ args: [String], _ name: String, usage: String? = nil, help: String? = nil,
+                      valued: [String] = [], flags: [String] = []) throws(Failure) -> Args {
         let a: Args
         do { a = try Args(args, valued: valued, flags: flags) } catch { throw Failure("\(name): \(error.message)" + (usage.map { ". \($0)" } ?? "")) }
         if let help, a.has("help") { throw .help(help) }
@@ -176,7 +177,8 @@ enum TaskCommand {
 
     /// `close` (and its old name, `abandon`): `run.abandon` in the run's journal.
     static func close(_ args: [String], ctx: TaskContext) throws(Failure) -> [String] {
-        let a = try parse(args, "close", usage: "Usage: headroom task close [--run ID] [--reason TEXT]", help: closeHelp, valued: ["run", "reason"], flags: ["quiet"])
+        let a = try parse(args, "close", usage: "Usage: headroom task close [--run ID] [--reason TEXT]", help: closeHelp,
+                          valued: ["run", "reason"], flags: ["quiet"])
         guard a.positional.isEmpty else { throw Failure("close takes no task ids: it closes the whole run. Usage: headroom task close [--run ID]") }
         guard let run = ctx.run(a["run"]) else { throw Failure("close needs a run: pass --run ID or set HEADROOM_RUN") }
         try ctx.requireReported(run)

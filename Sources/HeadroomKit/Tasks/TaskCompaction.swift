@@ -44,7 +44,7 @@ extension TaskCompaction {
     static func droppableActivity(journal: [TaskEvent], observed: [TaskEvent?]) -> Set<Int> {
         // Fold order: by time, ties in file order with the journal first.
         let items = (journal.map { ($0, nil) } + observed.enumerated().compactMap { line, e in e.map { ($0, line) } } as [(event: TaskEvent, line: Int?)])
-            .enumerated().sorted { ($0.element.event.at, $0.offset) < ($1.element.event.at, $1.offset) }.map(\.element)
+            .ordered(by: \.event.at)
         guard let first = items.first, let last = items.last else { return [] }
         let cutoff = last.event.at.addingTimeInterval(-(TaskFold.recentLookback + 3600))
 

@@ -91,7 +91,7 @@ struct HookCommand {
     private func unfinished() -> String? {
         guard !payload.flag("stop_hook_active"), (payload["background_tasks"] as? [Any])?.isEmpty ?? true else { return nil }
         let events = ctx.events(run)
-        let ordered = events.enumerated().sorted { ($0.element.at, $0.offset) < ($1.element.at, $1.offset) }.map(\.element)
+        let ordered = events.ordered(by: \.at)
         func isBlock(_ e: TaskEvent) -> Bool { e.op == .stop(blocked: true) }
         if let last = ordered.last, isBlock(last) { return nil }
         var block = ordered.last(where: isBlock)?.at
@@ -202,6 +202,7 @@ enum HooksCommand {
                 : "`headroom task …` may ask for permission: run `headroom hooks install` again to allow it.",
             "Agent instructions: " + (instructions.present ? "in \(instructions.path)." : "not in \(instructions.path); \(install) --instructions` adds them."),
         ]
-        return [title] + commands.map { "  \($0.command == nil ? "✗" : "✓") \($0.event.pad(18)) \($0.command ?? "not installed")" } + notes.compactMap(\.self)
+        let hooks = commands.map { "  \($0.command == nil ? "✗" : "✓") \($0.event.pad(18)) \($0.command ?? "not installed")" }
+        return [title] + hooks + notes.compactMap(\.self)
     }
 }
