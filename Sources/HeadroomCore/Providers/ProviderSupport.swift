@@ -239,8 +239,6 @@ final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
 
 /// Rejects any redirect or authentication challenge that leaves the allowlist.
 final class AllowlistDelegate: NSObject, URLSessionTaskDelegate, Sendable {
-    override init() {}
-
     func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
@@ -269,6 +267,5 @@ protocol ProviderClock: Sendable {
 }
 
 struct SystemClock: ProviderClock {
-    init() {}
     var now: Date { Date() }
 }

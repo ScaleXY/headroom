@@ -226,7 +226,8 @@ final class AppSettings {
     }, write: { AwakeMode.allCases.filter($0.contains).map(\.rawValue) }) var awakeModes: Set<AwakeMode>
 
     /// The last duration picked, so the menu can mark it.
-    @Setting("awakeDuration", .indefinitely, quiet: true) var awakeDuration: AwakeDuration
+    @Setting("awakeDuration", quiet: true, read: { ($0.object(forKey: $1) as? Int).flatMap(AwakeDuration.init) ?? .indefinitely },
+             write: { $0.rawValue }) var awakeDuration: AwakeDuration
 
     /// Keep Awake was on when Headroom last ran; it turns back on at launch.
     @Setting("awakeActive", quiet: true) var awakeActive: Bool

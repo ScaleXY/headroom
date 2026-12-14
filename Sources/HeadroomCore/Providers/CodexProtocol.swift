@@ -113,8 +113,6 @@ struct UnixSocketDaemonProbe: CodexDaemonProbe {
 
 /// Spawns the app-server with `Foundation.Process` and speaks newline-delimited JSON over stdio.
 struct ProcessChannelFactory: CodexChannelFactory {
-    init() {}
-
     func open(_ launch: CodexLaunch) async throws -> any JSONLineChannel {
         try ProcessLineChannel(launch)
     }

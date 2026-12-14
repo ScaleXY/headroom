@@ -118,16 +118,19 @@ public struct AdaptiveScheduler: Sendable, Hashable {
 
     public mutating func screenUnlocked(at now: Date) {
         isLocked = false
-        forceReads(agedAtLeast: limitInterval(at: now), at: now)
+        let interval = limitInterval(at: now)
+        forceReads(at: now) { $0 >= interval }
     }
 
     /// Opening the popover reads any provider whose reading is older than a minute.
     public mutating func popoverOpened(at now: Date) {
-        forceReads(agedAtLeast: policy.popoverStaleness, at: now)
+        let staleness = policy.popoverStaleness
+        forceReads(at: now) { $0 > staleness }
     }
 
-    private mutating func forceReads(agedAtLeast age: TimeInterval, at now: Date) {
-        forcedReads.formUnion(enabled.filter { now.timeIntervalSince(lastRead[$0] ?? .distantPast) >= age })
+    /// Forces a read of each enabled provider whose reading's age is `due`.
+    private mutating func forceReads(at now: Date, where due: (TimeInterval) -> Bool) {
+        forcedReads.formUnion(enabled.filter { due(now.timeIntervalSince(lastRead[$0] ?? .distantPast)) })
     }
 
     /// The network came back: retry providers whose fault waits on the path.
