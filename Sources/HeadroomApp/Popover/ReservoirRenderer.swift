@@ -15,7 +15,7 @@ enum ReservoirRenderer {
 
     static let capsFont = F.sf(8.5, 700)
     static let capsKern: CGFloat = 0.9
-    static let countFont = F.sf(17, 700, tabular: true)
+    static let countFont = F.tab(17, 700)
     static let countKern: CGFloat = -0.3
     static let dateFont = F.sf(11, 600)
 
@@ -121,7 +121,7 @@ enum ReservoirRenderer {
         // Drawn smaller over a two-line caption, or in a squeeze between a low level and a wide tag.
         let scale = CGFloat(l.placement.scale * (two ? Reservoir.twoLineScale : 1))
         let size = CGFloat(Reservoir.numberSize) * scale
-        let numFont = scale < 1 ? F.sf(size, 750, tabular: true) : numberFont
+        let numFont = scale < 1 ? F.tab(size, 750) : numberFont
         let pctFont = scale < 1 ? F.sf(size * CGFloat(Reservoir.percentScale), 700) : percentFont
         let digits = Text("\(h.percentLeft)", numFont, numberColor, kern: numberKern * scale)
         digits.draw(x: x, baseline: base, in: ctx)

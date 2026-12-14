@@ -567,11 +567,20 @@ final class CardsView: RegionView {
         let out = ctx == nil ? nil : out
         var y: CGFloat = 0
         cardRects.removeAll()
-        if page, let week = historyWeek, let records = weekRecords[week.provider], week.index < records.count || week.index == records.count {
-            let h = HistoryCardRenderer.draw(provider: week.provider, record: week.index < records.count ? records[week.index] : nil,
-                                             origin: CGPoint(x: pad, y: y), width: cw, theme: t, ctx: ctx)
-            cardRects.append((week.provider, CGRect(x: pad, y: y, width: cw, height: h)))
-            return y + h + 4
+        /// Stacks each provider's card 10 pt under the one before, remembering where it landed (for drags and right-clicks).
+        func stack<Card>(_ cards: [Card], _ provider: (Card) -> Provider, _ draw: (Card, CGPoint) -> CGFloat) {
+            for (i, card) in cards.enumerated() {
+                if i > 0 { y += 10 }
+                let h = draw(card, CGPoint(x: pad, y: y))
+                cardRects.append((provider(card), CGRect(x: pad, y: y, width: cw, height: h)))
+                y += h
+            }
+        }
+        if page, let week = historyWeek, let records = weekRecords[week.provider], week.index <= records.count {
+            stack([week], \.provider) {
+                HistoryCardRenderer.draw(provider: $0.provider, record: $0.index < records.count ? records[$0.index] : nil, origin: $1, width: cw, theme: t, ctx: ctx)
+            }
+            return y + 4
         }
         if tab == 0 {
             if paceCards.isEmpty {
@@ -582,12 +591,7 @@ final class CardsView: RegionView {
                 }
                 return h
             }
-            for (i, card) in paceCards.enumerated() {
-                if i > 0 { y += 10 }
-                let h = PaceCardRenderer.draw(card, origin: CGPoint(x: pad, y: y), width: cw, theme: t, ctx: ctx, out: out)
-                cardRects.append((card.provider, CGRect(x: pad, y: y, width: cw, height: h)))
-                y += h
-            }
+            stack(paceCards, \.provider) { PaceCardRenderer.draw($0, origin: $1, width: cw, theme: t, ctx: ctx, out: out) }
             return y + 2
         }
         if tab == PopoverRootView.runsTab {
@@ -596,27 +600,19 @@ final class CardsView: RegionView {
             }
             return RunListRenderer.drawPage(runsPage, showFinished: showFinished, origin: CGPoint(x: pad, y: y), width: cw, theme: t, ctx: ctx, out: out) + 2
         }
-        let mode = model.settings.activityMode, kind = model.settings.breakdown
         if let summary {
             y += SummaryCardRenderer.draw(summary, origin: CGPoint(x: pad, y: y), width: cw, theme: t, ctx: ctx, out: out) + 10
         }
-        for (i, card) in activityCards.enumerated() {
-            if i > 0 { y += 10 }
+        stack(activityCards, \.provider) { card, origin in
             var layout = ActivityCardRenderer.Layout()
-            let h = ActivityCardRenderer.draw(card, mode: mode, breakdown: kind, origin: CGPoint(x: pad, y: y), width: cw, theme: t, ctx: ctx, out: out, layout: &layout)
-            chartLayouts[card.provider] = layout
-            cardRects.append((card.provider, CGRect(x: pad, y: y, width: cw, height: h)))
-            y += h
+            defer { chartLayouts[card.provider] = layout }
+            return ActivityCardRenderer.draw(card, mode: model.settings.activityMode, breakdown: model.settings.breakdown, origin: origin, width: cw, theme: t,
+                                             ctx: ctx, out: out, layout: &layout)
         }
         y += 16
         if let ctx { PastWeeksRenderer.drawSectionHeader(x: pad, y: y, width: cw, theme: t, ctx: ctx) }
         y += PastWeeksRenderer.sectionHeaderHeight
-        for (i, wk) in weeks.enumerated() {
-            if i > 0 { y += 10 }
-            let h = PastWeeksRenderer.draw(wk, origin: CGPoint(x: pad, y: y), width: cw, theme: t, ctx: ctx, out: out)
-            cardRects.append((wk.provider, CGRect(x: pad, y: y, width: cw, height: h)))
-            y += h
-        }
+        stack(weeks, \.provider) { PastWeeksRenderer.draw($0, origin: $1, width: cw, theme: t, ctx: ctx, out: out) }
         if weeks.contains(where: { !$0.collecting }) {
             if let ctx { PastWeeksRenderer.drawLegend(x: pad, y: y, width: cw, theme: t, ctx: ctx) }
             y += PastWeeksRenderer.legendHeight

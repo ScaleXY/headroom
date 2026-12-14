@@ -9,8 +9,8 @@ enum SiblingRenderer {
     typealias Tile = Reservoir.Tile
     private static func color(_ c: Reservoir.Color) -> NSColor { ReservoirRenderer.color(c) }
 
-    private static let numberFont = F.sf(22, 700, tabular: true), percentFont = F.sf(10.5, 700)
-    private static let rowNumberFont = F.sf(17, 700, tabular: true), rowPercentFont = F.sf(9.5, 700)
+    private static let numberFont = F.tab(22, 700), percentFont = F.sf(10.5, 700)
+    private static let rowNumberFont = F.tab(17, 700), rowPercentFont = F.sf(9.5, 700)
     private static let nameFont = F.sf(12.5, 600)
     private static let lineFont = F.sf(11, 500), tightLineFont = F.sf(10.5, 500)
 
