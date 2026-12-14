@@ -4,7 +4,7 @@ import HeadroomKit
 /// Byte-pattern helpers shared by the parsers.
 enum Bytes {
     @inline(__always) static func contains(_ p: UnsafePointer<UInt8>, _ n: Int, _ needle: StaticString) -> Bool {
-        memmem(p, n, needle.utf8Start, needle.utf8CodeUnitCount) != nil
+        p.find(needle, to: n) != nil
     }
 
     /// A token count within what the ledger stores (`ContributionTable.Packed` keeps UInt32), so
@@ -13,11 +13,15 @@ enum Bytes {
         min(max(v ?? 0, 0), Int64(UInt32.max))
     }
 
+    /// FNV-1a, 64 bits: stable across launches, unlike `Hasher`.
+    static func hash(_ bytes: some Sequence<UInt8>) -> UInt64 {
+        bytes.reduce(0xCBF2_9CE4_8422_2325) { ($0 ^ UInt64($1)) &* 0x0000_0100_0000_01B3 }
+    }
+
     static func lastPathComponent(_ path: String) -> String? {
-        let trimmed = path.hasSuffix("/") ? String(path.dropLast()) : path
-        guard let slash = trimmed.lastIndex(of: "/") else { return trimmed.isEmpty ? nil : trimmed }
-        let name = String(trimmed[trimmed.index(after: slash)...])
-        return name.isEmpty ? nil : name
+        let trimmed = path.hasSuffix("/") ? path.dropLast() : path[...]
+        let name = trimmed[(trimmed.lastIndex(of: "/").map(trimmed.index(after:)) ?? trimmed.startIndex)...]
+        return name.isEmpty ? nil : String(name)
     }
 }
 
@@ -31,51 +35,35 @@ enum ClaudeLogParser {
         guard Bytes.contains(p, n, "\"usage\":{"), Bytes.contains(p, n, "\"type\":\"assistant\"") else { return nil }
         let s = JSONScan(p, n)
         var isAssistant = false
-        var model: String?
-        var messageID: String?
-        var requestID: String?
+        var model: String?, messageID: String?, requestID: String?, cwd: String?
         var timestamp: Double?
-        var cwd: String?
         var usage: ByteSpan?
-        let ok = s.forEachMember(0) { key, value in
-            if s.key(key, is: "message") {
-                s.forEachMember(value.start) { k, v in
-                    if s.key(k, is: "model") { model = s.string(v) }
-                    else if s.key(k, is: "id") { messageID = s.string(v) }
-                    else if s.key(k, is: "usage") { usage = v }
-                    return true
+        guard s.members({ key, value in
+            switch key {
+            case "message":
+                s.members(value) { key, value in
+                    switch key {
+                    case "model": model = s.string(value)
+                    case "id": messageID = s.string(value)
+                    case "usage": usage = value
+                    default: break
+                    }
                 }
-            } else if s.key(key, is: "type") {
-                if let raw = s.rawString(value) {
-                    isAssistant = raw.count == 9 && memcmp(raw.baseAddress!, "assistant", 9) == 0
-                }
-            } else if s.key(key, is: "requestId") {
-                requestID = s.string(value)
-            } else if s.key(key, is: "timestamp") {
-                timestamp = s.rawString(value).flatMap(FastTimestamp.parse)
-            } else if s.key(key, is: "cwd") {
-                cwd = s.string(value)
+            case "type" where s.rawString(value) != nil: isAssistant = s.string(value, is: "assistant")
+            case "requestId": requestID = s.string(value)
+            case "timestamp": timestamp = s.time(value)
+            case "cwd": cwd = s.string(value)
+            default: break
             }
-            return true
-        }
-        guard ok, isAssistant, let usage, let timestamp else { return nil }
-        guard let parsed = parseUsage(s, usage) else { return nil }
-        let tokens = parsed.tokens
-        guard tokens.total > 0 else { return nil }
-        let key: String
-        if let messageID {
-            key = requestID.map { messageID + ":" + $0 } ?? messageID
-        } else {
-            key = fallbackKey()
-        }
+        }), isAssistant, let usage, let timestamp, let parsed = parseUsage(s, usage), parsed.tokens.total > 0 else { return nil }
         return UsageEvent(
             provider: .claude,
             timestamp: Date(timeIntervalSince1970: timestamp),
             model: model ?? "unknown",
             project: cwd.flatMap(Bytes.lastPathComponent),
-            tokens: tokens,
+            tokens: parsed.tokens,
             speed: parsed.speed,
-            dedupeKey: key
+            dedupeKey: messageID.map { id in requestID.map { id + ":" + $0 } ?? id } ?? fallbackKey()
         )
     }
 
@@ -83,32 +71,30 @@ enum ClaudeLogParser {
         var input: Int64 = 0, creation: Int64 = 0, read: Int64 = 0, output: Int64 = 0
         var e5m: Int64?, e1h: Int64?
         var speed = Speed.standard
-        let ok = s.forEachMember(span.start) { k, v in
-            if s.key(k, is: "input_tokens") { input = Bytes.count(s.int(v)) }
-            else if s.key(k, is: "cache_creation_input_tokens") { creation = Bytes.count(s.int(v)) }
-            else if s.key(k, is: "cache_read_input_tokens") { read = Bytes.count(s.int(v)) }
-            else if s.key(k, is: "output_tokens") { output = Bytes.count(s.int(v)) }
-            else if s.key(k, is: "speed") {
-                if let raw = s.rawString(v), raw.count == 4, memcmp(raw.baseAddress!, "fast", 4) == 0 { speed = .fast }
-            } else if s.key(k, is: "cache_creation") {
-                s.forEachMember(v.start) { k2, v2 in
-                    if s.key(k2, is: "ephemeral_5m_input_tokens") { e5m = s.int(v2).map(Bytes.count) }
-                    else if s.key(k2, is: "ephemeral_1h_input_tokens") { e1h = s.int(v2).map(Bytes.count) }
-                    return true
+        guard s.members(span, { key, v in
+            switch key {
+            case "input_tokens": input = Bytes.count(s.int(v))
+            case "cache_creation_input_tokens": creation = Bytes.count(s.int(v))
+            case "cache_read_input_tokens": read = Bytes.count(s.int(v))
+            case "output_tokens": output = Bytes.count(s.int(v))
+            case "speed" where s.string(v, is: "fast"): speed = .fast
+            case "cache_creation":
+                s.members(v) { key, v in
+                    switch key {
+                    case "ephemeral_5m_input_tokens": e5m = s.int(v).map(Bytes.count)
+                    case "ephemeral_1h_input_tokens": e1h = s.int(v).map(Bytes.count)
+                    default: break
+                    }
                 }
+            default: break
             }
-            return true
-        }
-        guard ok else { return nil }
-        var w5 = creation, w1 = Int64(0)
-        if e5m != nil || e1h != nil {
-            w1 = max(e1h ?? 0, 0)
-            w5 = max(e5m ?? 0, 0)
-            // Any creation tokens the split doesn't account for are treated as 5-minute writes.
-            if w5 + w1 < creation { w5 = creation - w1 }
-        }
-        return (TokenCounts(newInput: max(input, 0), cacheWrite5m: max(w5, 0), cacheWrite1h: w1,
-                            cacheRead: max(read, 0), output: max(output, 0)), speed)
+        }) else { return nil }
+        // Without the split, every creation token is a 5-minute write; with it, so are any the
+        // split doesn't account for.
+        let split = e5m != nil || e1h != nil
+        let w1 = e1h ?? 0
+        return (TokenCounts(newInput: input, cacheWrite5m: split ? max(e5m ?? 0, creation - w1) : creation, cacheWrite1h: w1,
+                            cacheRead: read, output: output), speed)
     }
 }
 
@@ -175,43 +161,49 @@ enum CodexLogParser {
         let s = JSONScan(p, n)
         var timestamp: Double?
         var payload: ByteSpan?
-        s.forEachMember(0) { k, v in
-            if s.key(k, is: "timestamp") { timestamp = s.rawString(v).flatMap(FastTimestamp.parse) }
-            else if s.key(k, is: "payload") { payload = v }
-            return true
+        s.members { key, v in
+            switch key {
+            case "timestamp": timestamp = s.time(v)
+            case "payload": payload = v
+            default: break
+            }
         }
         guard let payload else { return .none }
 
-        if isMeta {
-            s.forEachMember(payload.start) { k, v in
-                if s.key(k, is: "cwd") { state.project = s.string(v).flatMap(Bytes.lastPathComponent) }
-                else if s.key(k, is: "model_provider") { state.provider = s.string(v) }
-                return true
-            }
-            return .none
-        }
-        if isTurn {
-            s.forEachMember(payload.start) { k, v in
-                if s.key(k, is: "model"), let m = s.string(v) { state.model = m }
-                return true
+        if isMeta || isTurn {
+            s.members(payload) { key, v in
+                switch key {
+                case "cwd" where isMeta: state.project = s.string(v).flatMap(Bytes.lastPathComponent)
+                case "model_provider" where isMeta: state.provider = s.string(v)
+                case "model" where isTurn: state.model = s.string(v) ?? state.model
+                default: break
+                }
             }
             return .none
         }
         guard let timestamp else { return .none }
         let date = Date(timeIntervalSince1970: timestamp)
+        func usageEvent(_ tokens: TokenCounts, key: String) -> UsageEvent {
+            UsageEvent(provider: .codex, timestamp: date, model: state.model ?? "unknown", project: state.project, tokens: tokens,
+                       speed: .standard, dedupeKey: key)
+        }
 
-        if isRecord {
-            var responseID: String?
-            var usage: ByteSpan?
-            s.forEachMember(payload.start) { k, v in
-                if s.key(k, is: "response_id") { responseID = s.string(v) }
-                else if s.key(k, is: "usage") { usage = v }
-                return true
+        var responseID: String?
+        var usage: ByteSpan?, info: ByteSpan?, limitsSpan: ByteSpan?
+        var isTokenCount = false
+        s.members(payload) { key, v in
+            switch key {
+            case "response_id": responseID = s.string(v)
+            case "usage": usage = v
+            case "type" where s.rawString(v) != nil: isTokenCount = s.string(v, is: "token_count")
+            case "info": info = s.isNull(v) ? nil : v
+            case "rate_limits": limitsSpan = s.isNull(v) ? nil : v
+            default: break
             }
+        }
+        if isRecord {
             guard let usage, let tokens = codexTokens(s, usage) else { return .none }
-            let key = responseID.map { "R:" + $0 } ?? "R@\(fileKey):\(timestamp)"
-            let event = UsageEvent(provider: .codex, timestamp: date, model: state.model ?? "unknown",
-                                   project: state.project, tokens: tokens, speed: .standard, dedupeKey: key)
+            let event = usageEvent(tokens, key: responseID.map { "R:" + $0 } ?? "R@\(fileKey):\(timestamp)")
             if !state.sawRecord {
                 state.sawRecord = true
                 let retract = state.legacyKeys
@@ -222,26 +214,18 @@ enum CodexLogParser {
         }
 
         // event_msg / token_count
-        var isTokenCount = false
-        var info: ByteSpan?
-        var limitsSpan: ByteSpan?
-        s.forEachMember(payload.start) { k, v in
-            if s.key(k, is: "type") {
-                if let raw = s.rawString(v) { isTokenCount = raw.count == 11 && memcmp(raw.baseAddress!, "token_count", 11) == 0 }
-            } else if s.key(k, is: "info") { info = s.isNull(v) ? nil : v }
-            else if s.key(k, is: "rate_limits") { limitsSpan = s.isNull(v) ? nil : v }
-            return true
-        }
         guard isTokenCount else { return .none }
         let limits = limitsSpan.flatMap { passiveLimits(s, $0, date: date, providerIsOpenAI: state.provider == "openai") }
 
-        var event: UsageEvent?
+        var legacy: UsageEvent?
         if !state.sawRecord, let info {
             var last: ByteSpan?, total: ByteSpan?
-            s.forEachMember(info.start) { k, v in
-                if s.key(k, is: "last_token_usage") { last = v }
-                else if s.key(k, is: "total_token_usage") { total = v }
-                return true
+            s.members(info) { key, v in
+                switch key {
+                case "last_token_usage": last = v
+                case "total_token_usage": total = v
+                default: break
+                }
             }
             let totalKey = total.flatMap { codexTotals(s, $0) }
             if let totalKey, totalKey == state.lastTotal {
@@ -250,39 +234,40 @@ enum CodexLogParser {
                 state.legacyCount += 1
                 let key = "L:\(fileKey)#\(state.legacyCount)"
                 state.legacyKeys.append(key)
-                event = UsageEvent(provider: .codex, timestamp: date, model: state.model ?? "unknown",
-                                   project: state.project, tokens: tokens, speed: .standard, dedupeKey: key)
+                legacy = usageEvent(tokens, key: key)
             }
             if let totalKey { state.lastTotal = totalKey }
         }
-        if event == nil, let limits { return .limits(limits) }
-        return .legacy(event, limits)
+        if legacy == nil, let limits { return .limits(limits) }
+        return .legacy(legacy, limits)
     }
 
     static func codexTokens(_ s: JSONScan, _ span: ByteSpan) -> TokenCounts? {
         var input: Int64 = 0, cached: Int64 = 0, write: Int64 = 0, output: Int64 = 0
-        let ok = s.forEachMember(span.start) { k, v in
-            if s.key(k, is: "input_tokens") { input = Bytes.count(s.int(v)) }
-            else if s.key(k, is: "cached_input_tokens") { cached = Bytes.count(s.int(v)) }
-            else if s.key(k, is: "cache_write_input_tokens") { write = Bytes.count(s.int(v)) }
-            else if s.key(k, is: "output_tokens") { output = Bytes.count(s.int(v)) }
-            return true
-        }
-        guard ok else { return nil }
-        return TokenCounts(newInput: max(input - cached - write, 0), cacheWrite5m: max(write, 0),
-                           cacheRead: max(cached, 0), output: max(output, 0))
+        guard s.members(span, { key, v in
+            switch key {
+            case "input_tokens": input = Bytes.count(s.int(v))
+            case "cached_input_tokens": cached = Bytes.count(s.int(v))
+            case "cache_write_input_tokens": write = Bytes.count(s.int(v))
+            case "output_tokens": output = Bytes.count(s.int(v))
+            default: break
+            }
+        }) else { return nil }
+        return TokenCounts(newInput: max(input - cached - write, 0), cacheWrite5m: write, cacheRead: cached, output: output)
     }
 
+    /// `[input, cached, output, total]` as the line has them.
     static func codexTotals(_ s: JSONScan, _ span: ByteSpan) -> [Int64]? {
-        var input: Int64 = 0, cached: Int64 = 0, output: Int64 = 0, total: Int64 = 0
-        let ok = s.forEachMember(span.start) { k, v in
-            if s.key(k, is: "input_tokens") { input = s.int(v) ?? 0 }
-            else if s.key(k, is: "cached_input_tokens") { cached = s.int(v) ?? 0 }
-            else if s.key(k, is: "output_tokens") { output = s.int(v) ?? 0 }
-            else if s.key(k, is: "total_tokens") { total = s.int(v) ?? 0 }
-            return true
-        }
-        return ok ? [input, cached, output, total] : nil
+        var totals: [Int64] = [0, 0, 0, 0]
+        return s.members(span, { key, v in
+            switch key {
+            case "input_tokens": totals[0] = s.int(v) ?? 0
+            case "cached_input_tokens": totals[1] = s.int(v) ?? 0
+            case "output_tokens": totals[2] = s.int(v) ?? 0
+            case "total_tokens": totals[3] = s.int(v) ?? 0
+            default: break
+            }
+        }) ? totals : nil
     }
 
     static func passiveLimits(_ s: JSONScan, _ span: ByteSpan, date: Date, providerIsOpenAI: Bool) -> PassiveCodexLimits? {
@@ -290,30 +275,34 @@ enum CodexLogParser {
         func window(_ v: ByteSpan) -> PassiveCodexLimits.Window? {
             if s.isNull(v) { return nil }
             var used: Double?, minutes: Int?, resets: Date?
-            s.forEachMember(v.start) { k, x in
-                if s.key(k, is: "used_percent") { used = s.double(x) }
-                else if s.key(k, is: "window_minutes") { minutes = s.int(x).map(Int.init) }
-                else if s.key(k, is: "resets_at") { resets = s.int(x).map { Date(timeIntervalSince1970: TimeInterval($0)) } }
-                return true
+            s.members(v) { key, x in
+                switch key {
+                case "used_percent": used = s.double(x)
+                case "window_minutes": minutes = s.int(x).map(Int.init)
+                case "resets_at": resets = s.int(x).map { Date(timeIntervalSince1970: TimeInterval($0)) }
+                default: break
+                }
             }
             return used.map { PassiveCodexLimits.Window(usedPercent: $0, windowMinutes: minutes, resetsAt: resets) }
         }
-        let ok = s.forEachMember(span.start) { k, v in
-            if s.key(k, is: "limit_id") { out.limitID = s.string(v) }
-            else if s.key(k, is: "primary") { out.primary = window(v) }
-            else if s.key(k, is: "secondary") { out.secondary = window(v) }
-            else if s.key(k, is: "plan_type") { out.planType = s.string(v) }
-            else if s.key(k, is: "rate_limit_reached_type") { out.rateLimitReachedType = s.string(v) }
-            else if s.key(k, is: "credits"), !s.isNull(v) {
-                s.forEachMember(v.start) { k2, v2 in
-                    if s.key(k2, is: "has_credits") { out.hasCredits = s.bool(v2) }
-                    else if s.key(k2, is: "unlimited") { out.unlimitedCredits = s.bool(v2) }
-                    else if s.key(k2, is: "balance") { out.creditBalance = s.string(v2) }
-                    return true
+        return s.members(span, { key, v in
+            switch key {
+            case "limit_id": out.limitID = s.string(v)
+            case "primary": out.primary = window(v)
+            case "secondary": out.secondary = window(v)
+            case "plan_type": out.planType = s.string(v)
+            case "rate_limit_reached_type": out.rateLimitReachedType = s.string(v)
+            case "credits" where !s.isNull(v):
+                s.members(v) { key, v in
+                    switch key {
+                    case "has_credits": out.hasCredits = s.bool(v)
+                    case "unlimited": out.unlimitedCredits = s.bool(v)
+                    case "balance": out.creditBalance = s.string(v)
+                    default: break
+                    }
                 }
+            default: break
             }
-            return true
-        }
-        return ok ? out : nil
+        }) ? out : nil
     }
 }

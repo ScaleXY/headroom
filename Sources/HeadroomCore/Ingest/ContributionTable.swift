@@ -75,6 +75,25 @@ struct ContributionTable: Sendable {
         mapped = m
     }
 
+    /// Builds from packed records (decode path). Sorts and collapses duplicates (the last wins,
+    /// matching dictionary insertion) when needed.
+    init(packed: [Packed]) {
+        sorted = packed
+        guard !zip(sorted, sorted.dropFirst()).allSatisfy({ $0.keyHash < $1.keyHash }) else { return }
+        sorted.sort { $0.keyHash < $1.keyHash }
+        var deduped: [Packed] = []
+        deduped.reserveCapacity(sorted.count)
+        for p in sorted {
+            if deduped.last?.keyHash == p.keyHash { deduped[deduped.count - 1] = p } else { deduped.append(p) }
+        }
+        sorted = deduped
+    }
+
+    /// Builds from records in bulk.
+    init(_ contributions: [Contribution]) {
+        self.init(packed: contributions.compactMap { Packed($0) })
+    }
+
     var isMapped: Bool { mapped != nil }
 
     var count: Int {
@@ -82,72 +101,65 @@ struct ContributionTable: Sendable {
         return mapped.count - removed.count + overflow.count - shadowing
     }
 
-    /// Converts a mapped table to plain in-memory storage (rare: prune, reprice).
+    /// Converts a mapped table to plain in-memory storage with nothing pending (rare: prune, reprice).
     private mutating func materialize() {
-        guard let m = mapped else { return }
+        guard mapped != nil || !overflow.isEmpty else { return }
         var all: [Packed] = []
-        all.reserveCapacity(m.count)
-        for i in 0..<m.count where !removed.contains(m.keyHash(at: i)) { all.append(m.packed(at: i)) }
-        let pending = overflow
-        mapped = nil
-        removed = []
-        shadowing = 0
-        overflow = [:]
-        sorted = all
-        for (h, p) in pending { if let i = index(of: h) { sorted[i] = p } else { overflow[h] = p } }
-        merge()
+        all.reserveCapacity(count)
+        forEachPackedSorted { all.append($0) }
+        self = ContributionTable(packed: all)
     }
 
-    private func index(of h: UInt64) -> Int? {
-        var lo = 0, hi = sorted.count
+    /// Where `h` is among `count` keys in ascending order.
+    fileprivate static func index(of h: UInt64, count: Int, key: (Int) -> UInt64) -> Int? {
+        var lo = 0, hi = count
         while lo < hi {
             let mid = (lo + hi) / 2
-            if sorted[mid].keyHash < h { lo = mid + 1 } else { hi = mid }
+            if key(mid) < h { lo = mid + 1 } else { hi = mid }
         }
-        return lo < sorted.count && sorted[lo].keyHash == h ? lo : nil
+        return lo < count && key(lo) == h ? lo : nil
     }
+
+    private func index(of h: UInt64) -> Int? { Self.index(of: h, count: sorted.count) { sorted[$0].keyHash } }
+
+    /// Where the mapped file holds `h`, unless that record was removed.
+    private func mappedIndex(of h: UInt64) -> Int? { removed.contains(h) ? nil : mapped?.index(of: h) }
 
     subscript(h: UInt64) -> Contribution? {
         get {
             if let o = overflow[h] { return o.contribution }
-            if let m = mapped {
-                guard !removed.contains(h), let i = m.index(of: h) else { return nil }
-                return m.packed(at: i).contribution
-            }
+            if let mapped { return mappedIndex(of: h).map { mapped.packed(at: $0).contribution } }
             return index(of: h).map { sorted[$0].contribution }
         }
         set {
-            if let newValue {
-                guard let p = Packed(newValue) else { return }
-                if let m = mapped {
-                    if overflow[h] == nil, !removed.contains(h), m.index(of: h) != nil { shadowing += 1 }
-                    if removed.remove(h) != nil { shadowing += 1 }
-                    overflow[h] = p
-                } else if let i = index(of: h) { sorted[i] = p } else {
-                    overflow[h] = p
-                    if overflow.count >= Self.mergeThreshold { merge() }
-                }
+            guard let newValue else {
+                removeValue(forKey: h)
+                return
+            }
+            guard let p = Packed(newValue) else { return }
+            if mapped != nil {
+                if overflow[h] == nil, mappedIndex(of: h) != nil { shadowing += 1 }
+                if removed.remove(h) != nil { shadowing += 1 }
+                overflow[h] = p
+            } else if let i = index(of: h) {
+                sorted[i] = p
             } else {
-                _ = removeValue(forKey: h)
+                overflow[h] = p
+                if overflow.count >= Self.mergeThreshold { materialize() }
             }
         }
     }
 
     @discardableResult
     mutating func removeValue(forKey h: UInt64) -> Contribution? {
-        if let m = mapped {
-            let inBase = !removed.contains(h) && m.index(of: h) != nil
-            if let o = overflow.removeValue(forKey: h) {
-                if inBase { shadowing -= 1; removed.insert(h) }
-                return o.contribution
-            }
-            guard inBase, let i = m.index(of: h) else { return nil }
+        let pending = overflow.removeValue(forKey: h)
+        if let mapped {
+            guard let i = mappedIndex(of: h) else { return pending?.contribution }
+            if pending != nil { shadowing -= 1 }
             removed.insert(h)
-            return m.packed(at: i).contribution
+            return (pending ?? mapped.packed(at: i)).contribution
         }
-        if let o = overflow.removeValue(forKey: h) { return o.contribution }
-        guard let i = index(of: h) else { return nil }
-        return sorted.remove(at: i).contribution
+        return (pending ?? index(of: h).map { sorted.remove(at: $0) })?.contribution
     }
 
     var values: [Contribution] {
@@ -160,20 +172,19 @@ struct ContributionTable: Sendable {
     /// Removes every record matching `predicate` and returns them.
     mutating func removeAll(where predicate: (Contribution) -> Bool) -> [Contribution] {
         materialize()
-        merge()
-        var removed: [Contribution] = []
+        var gone: [Contribution] = []
         sorted.removeAll { p in
             let c = p.contribution
-            if predicate(c) { removed.append(c); return true }
-            return false
+            guard predicate(c) else { return false }
+            gone.append(c)
+            return true
         }
-        return removed
+        return gone
     }
 
     /// Rewrites every record in place.
     mutating func update(_ body: (inout Contribution) -> Void) {
         materialize()
-        merge()
         for i in sorted.indices {
             var c = sorted[i].contribution
             body(&c)
@@ -181,80 +192,35 @@ struct ContributionTable: Sendable {
         }
     }
 
-    mutating func merge() {
-        guard mapped == nil, !overflow.isEmpty else { return }
-        sorted.append(contentsOf: overflow.values)
-        overflow = [:]
-        sorted.sort { $0.keyHash < $1.keyHash }
-    }
-
-    /// Builds from packed records (decode path). Sorts and collapses duplicates when needed.
-    init(packed: [Packed]) {
-        sorted = packed
-        if !zip(sorted, sorted.dropFirst()).allSatisfy({ $0.keyHash < $1.keyHash }) {
-            sorted.sort { $0.keyHash < $1.keyHash }
-            var deduped: [Packed] = []
-            deduped.reserveCapacity(sorted.count)
-            for p in sorted {
-                if let last = deduped.last, last.keyHash == p.keyHash { deduped[deduped.count - 1] = p } else { deduped.append(p) }
-            }
-            sorted = deduped
-        }
-    }
-
-    /// Visits every record in key order (merging the sorted base with the sorted overflow keys).
-    func forEachPackedSorted(_ body: (Packed) -> Void) {
-        let extra = overflow.keys.sorted()
+    /// Visits the base records still current, merging in the overflow records named by `extra`
+    /// (keys in ascending order) so that the visit stays in key order.
+    private func forEachBase(mergingOverflow extra: [UInt64] = [], _ body: (Packed) -> Void) {
         var j = 0
         func drainExtra(below h: UInt64?) {
-            while j < extra.count, h.map({ extra[j] < $0 }) ?? true { body(overflow[extra[j]]!); j += 1 }
+            while j < extra.count, h.map({ extra[j] < $0 }) ?? true {
+                body(overflow[extra[j]]!)
+                j += 1
+            }
         }
-        if let m = mapped {
-            for i in 0..<m.count {
-                let h = m.keyHash(at: i)
-                drainExtra(below: h)
-                if removed.contains(h) || overflow[h] != nil { continue }
-                body(m.packed(at: i))
-            }
-        } else {
-            for p in sorted {
-                drainExtra(below: p.keyHash)
-                if overflow[p.keyHash] != nil { continue }
-                body(p)
-            }
+        for i in 0..<(mapped?.count ?? sorted.count) {
+            let h = mapped?.keyHash(at: i) ?? sorted[i].keyHash
+            drainExtra(below: h)
+            // Only a mapped record can be removed or shadowed: an in-memory one is changed in place.
+            if mapped != nil, removed.contains(h) || overflow[h] != nil { continue }
+            body(mapped?.packed(at: i) ?? sorted[i])
         }
         drainExtra(below: nil)
     }
 
+    /// Visits every record in key order (merging the sorted base with the sorted overflow keys).
+    func forEachPackedSorted(_ body: (Packed) -> Void) { forEachBase(mergingOverflow: overflow.keys.sorted(), body) }
+
     /// Visits every record without materializing an array (sorted part, then recent inserts).
     func forEachPacked(_ body: (Packed) -> Void) {
-        if let m = mapped {
-            for i in 0..<m.count {
-                let h = m.keyHash(at: i)
-                if removed.contains(h) || overflow[h] != nil { continue }
-                body(m.packed(at: i))
-            }
-        } else {
-            for p in sorted { body(p) }
-        }
-        for p in overflow.values { body(p) }
-    }
-
-    /// Builds from records in bulk, reserving exactly.
-    init(_ contributions: [Contribution]) {
-        sorted.reserveCapacity(contributions.count)
-        for c in contributions { if let p = Packed(c) { sorted.append(p) } }
-        sorted.sort { $0.keyHash < $1.keyHash }
-        // Collapse duplicates (last wins), matching dictionary insertion semantics.
-        var deduped: [Packed] = []
-        deduped.reserveCapacity(sorted.count)
-        for p in sorted {
-            if let last = deduped.last, last.keyHash == p.keyHash { deduped[deduped.count - 1] = p } else { deduped.append(p) }
-        }
-        sorted = deduped
+        forEachBase(body)
+        overflow.values.forEach(body)
     }
 }
-
 
 /// A ledger file (`LedgerCodec` record format) mapped read-only.
 final class MappedLedger: @unchecked Sendable {
@@ -294,12 +260,5 @@ final class MappedLedger: @unchecked Sendable {
 
     func packed(at i: Int) -> ContributionTable.Packed { LedgerCodec.packed(raw, at: 4 + i * LedgerCodec.recordSize) }
 
-    func index(of h: UInt64) -> Int? {
-        var lo = 0, hi = count
-        while lo < hi {
-            let mid = (lo + hi) / 2
-            if keyHash(at: mid) < h { lo = mid + 1 } else { hi = mid }
-        }
-        return lo < count && keyHash(at: lo) == h ? lo : nil
-    }
+    func index(of h: UInt64) -> Int? { ContributionTable.index(of: h, count: count, key: keyHash(at:)) }
 }
