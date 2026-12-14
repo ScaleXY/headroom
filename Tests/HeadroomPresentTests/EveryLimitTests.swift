@@ -94,7 +94,7 @@ import Testing
                 p.options.showPercent = true
                 let left = try #require(p.paceCard(input).hero?.percentLeft)
                 let bar = try #require(p.menuBar(input)?.model)
-                let feed = WidgetFeedBuilder(now: now).provider(input, presenter: p, outage: nil)
+                let feed = p.widget(input)
                 #expect(bar.percent == "\(left)%", "\(s.name)")
                 #expect(bar.scope == feed.week?.scope, "\(s.name)")
                 #expect(Int(((feed.week?.left ?? -1) * 100).rounded()) == left, "\(s.name)")

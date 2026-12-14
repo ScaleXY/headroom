@@ -12,7 +12,7 @@ import Testing
     }
     let now = Demo.now
     var presenter: Presenter { Presenter(now: now, calendar: Self.calendar, locale: Locale(identifier: "en_US")) }
-    func clock(_ d: Date) -> String { TimeFormat.clock(d, calendar: Self.calendar, locale: Locale(identifier: "en_US")) }
+    func clock(_ d: Date) -> String { presenter.clock(d) }
 
     // MARK: Session lane
 
@@ -93,7 +93,7 @@ import Testing
             GlideModel.Point(t: 30, used: 0.32),    // Tuesday: 30% (heavy)
             GlideModel.Point(t: nowT, used: 0.36),  // Wednesday so far: 4%
         ]
-        let g = GlideModel(hours: 168, windowStart: start, nowT: nowT, points: points, projectionEnd: (168, 0.2), runsOut: false, state: .onPace)
+        let g = GlideModel(hours: 168, windowStart: start, nowT: nowT, points: points, projectionEnd: .init(t: 168, remaining: 0.2), runsOut: false, state: .onPace)
         let p = Presenter(now: start.addingTimeInterval(nowT * 3600), calendar: cal, locale: Locale(identifier: "en_US"))
         let lane = p.dailyLane(g)
         #expect(lane.kind == .daily)

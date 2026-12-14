@@ -8,7 +8,14 @@ struct PacingVerdictTests {
 
     func verdict(_ window: LimitWindow, _ samples: [UsageSample] = []) -> Verdict {
         let a = PacingEngine.analyze(window: window, samples: samples, now: now)
-        return VerdictWriter.verdict(for: a, window: window, now: now, calendar: PT.calendar, locale: PT.locale)
+        return verdict(a)
+    }
+
+    /// The verdict for `a`, in the state `held` when the tracker holds one.
+    func verdict(_ a: PacingAnalysis, held: PacingState? = nil) -> Verdict {
+        var a = a
+        a.held = held
+        return Presenter(now: a.now, calendar: PT.calendar, locale: PT.locale).verdict(for: a)
     }
 
     @Test func plenty() {
@@ -91,7 +98,7 @@ struct PacingVerdictTests {
         let r = runOut.timeIntervalSince(now) / PT.week
         let w = PT.weekly(used: 1 - r, resetsAt: reset)
         let a = PacingEngine.analyze(window: w, samples: [], now: now)
-        let v = VerdictWriter.verdict(for: a, window: w, now: now, calendar: PT.calendar, locale: PT.locale)
+        let v = verdict(a)
         #expect(a.state == .veryTight)
         #expect(v.primary == "At an even rate you run out Wed 6 PM, 20 hours early.")
         #expect(v.secondary == "Slow to about 75% of your usual rate.")
@@ -104,18 +111,18 @@ struct PacingVerdictTests {
         let r = runOut.timeIntervalSince(now) / PT.week
         let w = PT.weekly(used: 1 - r, resetsAt: reset)
         let a = PacingEngine.analyze(window: w, samples: [], now: now)
-        let v = VerdictWriter.verdict(for: a, window: w, now: now, calendar: PT.calendar, locale: PT.locale)
+        let v = verdict(a)
         #expect(abs(a.multiple - 0.5) < 0.01)
         #expect(v.primary == "At an even rate you run out today 6 PM, 15 hours early.")
         #expect(v.secondary == "Slow to about half your usual rate.")
     }
 
     @Test func fractionWords() {
-        #expect(VerdictWriter.fractionPhrase(0.5) == "half")
-        #expect(VerdictWriter.fractionPhrase(0.34) == "a third of")
-        #expect(VerdictWriter.fractionPhrase(0.66) == "two-thirds of")
-        #expect(VerdictWriter.fractionPhrase(0.6) == "60% of")
-        #expect(VerdictWriter.fractionPhrase(0.02) == "5% of")
+        #expect(Verdict.fractionPhrase(0.5) == "half")
+        #expect(Verdict.fractionPhrase(0.34) == "a third of")
+        #expect(Verdict.fractionPhrase(0.66) == "two-thirds of")
+        #expect(Verdict.fractionPhrase(0.6) == "60% of")
+        #expect(Verdict.fractionPhrase(0.02) == "5% of")
     }
 
     @Test func exhausted() {
@@ -137,9 +144,9 @@ struct PacingVerdictTests {
     }
 
     @Test func infiniteMultipleShowsDash() {
-        #expect(VerdictWriter.multipleText(.infinity) == "—")
-        #expect(VerdictWriter.multipleText(12.4) == "12.4× what's needed")
-        #expect(VerdictWriter.multipleText(0.6) == "40% short")
+        #expect(NumberFormat.headroom(.infinity) == "—")
+        #expect(NumberFormat.headroom(12.4) == "12.4× what's needed")
+        #expect(NumberFormat.headroom(0.6) == "40% short")
     }
 
     // The tracker holds "tight" through the hysteresis band while today's burn lasts well past renewal.
@@ -151,7 +158,7 @@ struct PacingVerdictTests {
         let a = PacingEngine.analyze(window: w, samples: samples, now: now)
         #expect(a.state == .onPace)
         #expect(try #require(a.projectedRunOut) > reset)
-        let v = VerdictWriter.verdict(for: a, window: w, now: now, calendar: PT.calendar, locale: PT.locale, state: .tight)
+        let v = verdict(a, held: .tight)
         #expect(v.primary == "Just off track for the week.")
         #expect(v.secondary == "Ease off a little to reach Saturday.")
     }
@@ -161,7 +168,7 @@ struct PacingVerdictTests {
         let w = PT.weekly(used: 0.7, resetsAt: now.addingTimeInterval(1.5 * 86400))
         let a = PacingEngine.analyze(window: w, samples: [], now: now)
         #expect(abs(a.multiple - 1.4) < 0.01)
-        let v = VerdictWriter.verdict(for: a, window: w, now: now, calendar: PT.calendar, locale: PT.locale, state: .veryTight)
+        let v = verdict(a, held: .veryTight)
         #expect(v.title == "Very tight")
         #expect(v.primary == "Just off track for the week.")
         #expect(v.secondary == "Ease off a little to reach tomorrow.")
@@ -178,14 +185,14 @@ struct PacingVerdictTests {
         for later in [reset.addingTimeInterval(-1800), reset.addingTimeInterval(3600)] {
             let a = PacingEngine.analyze(window: w, samples: [], now: later)
             #expect(a.multiple == .infinity)
-            let v = VerdictWriter.verdict(for: a, window: w, now: later, calendar: PT.calendar, locale: PT.locale, state: tracker.shown)
+            let v = verdict(a, held: tracker.shown)
             #expect(v.title == "Very tight")
             #expect(v.primary == "Just off track for the week.")
         }
         // Getting tight with a sliver left: even pace still runs out early, but 1 − ∞ is no percent.
         let sliver = PT.weekly(used: 0.995, resetsAt: now.addingTimeInterval(59 * 60))
         let a = PacingEngine.analyze(window: sliver, samples: [], now: now)
-        let v = VerdictWriter.verdict(for: a, window: sliver, now: now, calendar: PT.calendar, locale: PT.locale, state: .tight)
+        let v = verdict(a, held: .tight)
         #expect(v.secondary == "Ease off a little to reach renewal.")
     }
 
@@ -193,7 +200,7 @@ struct PacingVerdictTests {
         let reset = now.addingTimeInterval(PT.week / 2)
         let w = PT.weekly(used: 0.4, resetsAt: reset)
         let a = PacingEngine.analyze(window: w, samples: [], now: now)
-        let v = VerdictWriter.verdict(for: a, window: w, now: now, calendar: PT.calendar, locale: PT.locale, state: .tight)
+        let v = verdict(a, held: .tight)
         #expect(v.state == .tight)
         #expect(v.title == "Getting tight")
     }

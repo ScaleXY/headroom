@@ -9,7 +9,7 @@ extension Palette {
     /// chart is built from the card's own `GlideModel`, so the lane's hours (since the same window
     /// start) land on the same x.
     func limitsChart(_ glide: GlideModel, _ lane: LimitsLaneModel?, plotHeight: CGFloat) -> some View {
-        let chart = WidgetFeedBuilder(now: Date()).chart(glide, limit: 400)
+        let chart = WidgetChart(glide, limit: 400)
         return ZStack(alignment: .topLeading) {
             self.glide(chart, tone(glide.state), lane: lane != nil, extras: glide)
             if let lane {

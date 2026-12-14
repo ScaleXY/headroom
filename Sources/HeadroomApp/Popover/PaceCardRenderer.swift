@@ -123,7 +123,7 @@ extension Canvas {
         draw(caption, x: right + 0.765, baseline: y + 9 + 15 + 3 + 9.5, align: .right)
     }
 
-    fileprivate func sessionBanner(_ s: SessionBannerModel) {
+    fileprivate func sessionBanner(_ s: SessionModuleModel) {
         y += 12
         let rect = CGRect(x, y, w, 48), c = t.session(s.level)
         warningBox(rect, 13, s.level, low: t.isDark ? 0.07 : 0.05, to: CGPoint(x: rect.maxX, y: rect.minY))
@@ -136,7 +136,7 @@ extension Canvas {
     /// The detailed 5-hour panel, `height` tall: the head, then the session's meter, timeline or glide, and where
     /// it's heading as a toned dot and one plain sentence.
     fileprivate func sessionModule(_ s: SessionModuleModel, height: CGFloat) {
-        let level = s.level >= .amber ? t.session(s.level) : nil, tone = t.pacing(s.tone).text, idle = s.outlook == .idle
+        let level = s.level >= .amber ? t.session(s.level) : nil, tone = t.pacing(s.pacingState).text, idle = s.outlook == .idle
         let rect = CGRect(x, y, w, height), inner = w - 24
         if level == nil {
             group(rect)
@@ -174,7 +174,7 @@ extension Canvas {
     /// The 5 hours as a track: used so far, where the recent burn takes it by the reset, and now.
     private func sessionTimeline(_ s: SessionModuleModel, _ rect: CGRect) {
         guard let ctx else { return }
-        let colors = s.level == .normal ? t.pacing(s.tone) : warning(s.level), used = rect.width * min(max(s.used, 0), 1)
+        let colors = s.level == .normal ? t.pacing(s.pacingState) : warning(s.level), used = rect.width * min(max(s.used, 0), 1)
         ctx.fill(rounded(rect, 3), black(t.isDark ? 0.32 : 0.07))
         if t.isDark { ctx.innerStroke(rounded(rect, 3), white(0.05), width: 0.5) }
         if let p = s.projectedUsed, p > s.used + 0.005 {
@@ -305,8 +305,8 @@ extension Canvas {
                 iconTile()
                 Glyph.ring(in: icon.insetBy(dx: 4, dy: 4), fraction: used, color: level == .normal ? t.ink.fade(t.isDark ? 0.93 : 0.8) : t.session(level),
                            track: t.tint(0.14, 0.12), ctx: ctx)
-            case .hourglass(let highlight):
-                let lit = highlight || row.highlight
+            case .hourglass:
+                let lit = row.highlight
                 iconTile(lit ? rgb(0x4A8EFF, 0.18) : nil)
                 Glyph.hourglass(in: icon.insetBy(dx: 6.8, dy: 5), color: lit ? t.azureLight : t.muted, ctx: ctx)
             case .coin(let p):

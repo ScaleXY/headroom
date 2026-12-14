@@ -8,6 +8,10 @@ struct TimeFormatTests {
     let loc = PT.locale
     let now = PT.date(2026, 10, 20, 10, 2) // Tuesday
 
+    func at(_ now: Date, _ calendar: Calendar = PT.calendar, loc: Locale = PT.locale) -> Presenter {
+        Presenter(now: now, calendar: calendar, locale: loc)
+    }
+
     @Test func compact() {
         #expect(TimeFormat.compact(20) == "<1m")
         #expect(TimeFormat.compact(48 * 60) == "48m")
@@ -56,30 +60,30 @@ struct TimeFormatTests {
 
     @Test func renewalDate() {
         // The tag's second line: the day and a short clock.
-        #expect(TimeFormat.renewAt(PT.date(2026, 10, 23, 14, 0), now: now, calendar: cal, locale: loc) == "Fri 2 PM")
-        #expect(TimeFormat.renewAt(PT.date(2026, 10, 21, 6, 0), now: now, calendar: cal, locale: loc) == "tomorrow 6 AM")
-        #expect(TimeFormat.renewAt(PT.date(2026, 10, 20, 16, 0), now: now, calendar: cal, locale: loc) == "today 4 PM")
-        #expect(TimeFormat.renewAt(PT.date(2026, 10, 23, 14, 30), now: now, calendar: cal, locale: loc) == "Fri 2:30 PM")
-        #expect(TimeFormat.renewAt(PT.date(2026, 10, 27, 8, 0), now: now, calendar: cal, locale: loc) == "Oct 27 8 AM")
+        #expect(at(now).shortDayTime(PT.date(2026, 10, 23, 14, 0)) == "Fri 2 PM")
+        #expect(at(now).shortDayTime(PT.date(2026, 10, 21, 6, 0)) == "tomorrow 6 AM")
+        #expect(at(now).shortDayTime(PT.date(2026, 10, 20, 16, 0)) == "today 4 PM")
+        #expect(at(now).shortDayTime(PT.date(2026, 10, 23, 14, 30)) == "Fri 2:30 PM")
+        #expect(at(now).shortDayTime(PT.date(2026, 10, 27, 8, 0)) == "Oct 27 8 AM")
         // A 24-hour clock keeps its minutes: "Fri 14" would read as a date.
         var gb = cal
         gb.locale = Locale(identifier: "en_GB")
-        #expect(TimeFormat.renewAt(PT.date(2026, 10, 23, 14, 0), now: now, calendar: gb, locale: Locale(identifier: "en_GB")) == "Fri 14:00")
+        #expect(at(now, gb, loc: Locale(identifier: "en_GB")).shortDayTime(PT.date(2026, 10, 23, 14, 0)) == "Fri 14:00")
     }
 
     @Test func clocks() {
         let six = PT.date(2026, 10, 21, 6, 0)
         let halfPast = PT.date(2026, 10, 20, 12, 30)
-        #expect(TimeFormat.clock(six, calendar: cal, locale: loc) == "6:00 AM")
-        #expect(TimeFormat.shortClock(six, calendar: cal, locale: loc) == "6 AM")
-        #expect(TimeFormat.shortClock(halfPast, calendar: cal, locale: loc) == "12:30 PM")
+        #expect(at(now).clock(six) == "6:00 AM")
+        #expect(at(now).shortClock(six) == "6 AM")
+        #expect(at(now).shortClock(halfPast) == "12:30 PM")
         // A 24-hour clock keeps its minutes on the hour; a bare "15" reads as a date.
         var gb = cal
         gb.locale = Locale(identifier: "en_GB")
-        #expect(TimeFormat.shortClock(PT.date(2026, 10, 21, 15, 0), calendar: gb, locale: Locale(identifier: "en_GB")) == "15:00")
-        #expect(TimeFormat.weekdayShort(six, calendar: cal, locale: loc) == "Wed")
-        #expect(TimeFormat.weekdayLong(six, calendar: cal, locale: loc) == "Wednesday")
-        #expect(TimeFormat.monthDay(six, calendar: cal, locale: loc) == "Oct 21")
+        #expect(at(now, gb, loc: Locale(identifier: "en_GB")).shortClock(PT.date(2026, 10, 21, 15, 0)) == "15:00")
+        #expect(at(now).weekdayShort(six) == "Wed")
+        #expect(at(now).weekdayLong(six) == "Wednesday")
+        #expect(at(now).monthDay(six) == "Oct 21")
     }
 
     // On a 24-hour clock the hour alone is a bare number ("renews tomorrow at 06"): the minutes stay.
@@ -87,8 +91,8 @@ struct TimeFormatTests {
         let six = PT.date(2026, 10, 21, 6, 0)
         for (id, expected) in [("en_GB", "6:00"), ("en_US@hours=h23", "06:00"), ("sv_SE", "6:00")] {
             let loc = Locale(identifier: id)
-            #expect(TimeFormat.shortClock(six, calendar: cal, locale: loc) == expected, "\(id)")
-            #expect(TimeFormat.relative(six, now: now, calendar: cal, locale: loc) == "tomorrow at " + expected, "\(id)")
+            #expect(at(now, loc: loc).shortClock(six) == expected, "\(id)")
+            #expect(at(now, loc: loc).relative(six) == "tomorrow at " + expected, "\(id)")
         }
     }
 
@@ -102,21 +106,21 @@ struct TimeFormatTests {
     }
 
     @Test func renewalCaption() {
-        #expect(TimeFormat.renewalCaption(PT.date(2026, 10, 21, 6, 0), now: now, calendar: cal, locale: loc) == "renews Wed 6:00 AM")
-        #expect(TimeFormat.renewalCaption(PT.date(2026, 10, 24, 13, 0), now: now, calendar: cal, locale: loc) == "renews Sat 1:00 PM")
-        #expect(TimeFormat.renewalCaption(PT.date(2026, 11, 3, 13, 0), now: now, calendar: cal, locale: loc) == "renews Nov 3")
+        #expect(at(now).renewalCaption(PT.date(2026, 10, 21, 6, 0)) == "renews Wed 6:00 AM")
+        #expect(at(now).renewalCaption(PT.date(2026, 10, 24, 13, 0)) == "renews Sat 1:00 PM")
+        #expect(at(now).renewalCaption(PT.date(2026, 11, 3, 13, 0)) == "renews Nov 3")
     }
 
     @Test func relative() {
-        #expect(TimeFormat.relative(PT.date(2026, 10, 20, 12, 30), now: now, calendar: cal, locale: loc) == "today at 12:30 PM")
-        #expect(TimeFormat.relative(PT.date(2026, 10, 21, 6, 0), now: now, calendar: cal, locale: loc) == "tomorrow at 6 AM")
-        #expect(TimeFormat.relative(PT.date(2026, 10, 23, 16, 0), now: now, calendar: cal, locale: loc) == "Friday 4 PM")
-        #expect(TimeFormat.relative(PT.date(2026, 10, 30, 16, 0), now: now, calendar: cal, locale: loc) == "Oct 30 at 4 PM")
+        #expect(at(now).relative(PT.date(2026, 10, 20, 12, 30)) == "today at 12:30 PM")
+        #expect(at(now).relative(PT.date(2026, 10, 21, 6, 0)) == "tomorrow at 6 AM")
+        #expect(at(now).relative(PT.date(2026, 10, 23, 16, 0)) == "Friday 4 PM")
+        #expect(at(now).relative(PT.date(2026, 10, 30, 16, 0)) == "Oct 30 at 4 PM")
     }
 
     @Test func dayOffsetAcrossMidnight() {
         let lateNight = PT.date(2026, 10, 20, 23, 50)
-        #expect(TimeFormat.dayOffset(PT.date(2026, 10, 21, 0, 10), now: lateNight, calendar: cal) == 1)
-        #expect(TimeFormat.dayOffset(lateNight, now: lateNight, calendar: cal) == 0)
+        #expect(at(lateNight).dayOffset(PT.date(2026, 10, 21, 0, 10)) == 1)
+        #expect(at(lateNight).dayOffset(lateNight) == 0)
     }
 }

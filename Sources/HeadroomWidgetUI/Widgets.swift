@@ -472,7 +472,7 @@ extension WidgetContext {
                             if w.hourglass { Hourglass(p.azure, 17) }
                             p.number(TimeFormat.compact(max(0, w.resetsAt.timeIntervalSince(copy.now))), 26)
                         }
-                        Text(TimeFormat.renewalCaption(w.resetsAt, now: copy.now, calendar: copy.calendar, locale: copy.locale)).line(10.5, p.muted)
+                        Text(copy.renewalCaption(w.resetsAt)).line(10.5, p.muted)
                     }
                 }
                 .padding(.top, 10)

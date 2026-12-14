@@ -102,10 +102,7 @@ extension Palette {
 
     /// The last seven days' 5-hour sessions are counted when the account has a 5-hour limit.
     private func weeks(_ account: MergedAccount, now: Date) -> PastWeeksModel {
-        let input = account.paceInput(now: now), history = account.history
-        return HistoryPresenter.pastWeeks(input, records: Array(history.weeks.suffix(7)), sessionHitsThisWindow: history.sessionHitsThisWindow,
-                                          earlyResetAt: history.earlyResetAt,
-                                          sessions: input.reading?.session != nil ? history.recentSessions(now: now) : nil, now: now)
+        Presenter(now: now, calendar: .current, locale: .current).pastWeeks(account.paceInput(now: now), account.history)
     }
 
     /// ‖ hit 5-hour limit · ✦ early reset · ran out (hours early) · projected.

@@ -93,8 +93,7 @@ struct PacingTrackerTests {
         #expect(tracker.update(analysis(multiple: 1.5, at: t0), now: t0) == .onPace)
         let t1 = t0.addingTimeInterval(60)
         var escalated = analysis(multiple: 1.5, at: t1)
-        escalated.state = .tight
-        escalated.rule = .projection
+        escalated.burnPerHour = 0.5 // gone within two hours
         #expect(tracker.update(escalated, now: t1) == .tight)
         let t2 = t1.addingTimeInterval(120)
         #expect(tracker.update(analysis(multiple: 1.5, at: t2), now: t2) == .tight)

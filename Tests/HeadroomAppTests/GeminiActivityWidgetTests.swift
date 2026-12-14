@@ -1,5 +1,5 @@
 import Foundation
-import HeadroomKit
+@testable import HeadroomKit
 import HeadroomWidgetUI
 import Testing
 

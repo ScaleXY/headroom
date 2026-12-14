@@ -37,7 +37,6 @@ public struct ClassMicros: Sendable, Hashable {
 }
 
 /// Builds Activity cards from hourly aggregates for a range and a selection.
-@MainActor
 public struct ActivityPresenter {
     public var now: Date
     public var calendar: Calendar = Display.calendar

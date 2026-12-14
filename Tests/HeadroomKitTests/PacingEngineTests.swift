@@ -18,7 +18,7 @@ struct PacingEngineTests {
         #expect(a.rule == .sustainable)
         #expect(a.cells == 4)
         #expect(a.hourglass)
-        #expect(abs(a.evenPaceMarker - 0.119) < 0.002)
+        #expect(abs(a.timeFraction - 0.119) < 0.002)
         let unused = try! #require(a.projectedUnusedAtReset)
         #expect(abs(unused - 0.80) < 0.01)
     }

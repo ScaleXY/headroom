@@ -43,11 +43,10 @@ import HeadroomKit
         let merged = try #require(snapshot.accounts.first)
         var phone = try #require(ReaderFeed.build(snapshot, now: now).providers.first)
 
-        let builder = WidgetFeedBuilder(now: now)
+        let presenter = Presenter(now: now, policy: .sessionWarning(at: 0.75))
         let micros = reading.headline?.windowStart.map { merged.micros(from: $0, to: now) }
-        let mac = builder.build([macInput(demo.provider, reading: reading, history: history, now: now, micros: micros)],
-                                presenter: Presenter(now: now, policy: .sessionWarning(at: 0.75)),
-                                hourly: { _ in merged.bins(edges: builder.hourEdges) }).providers[0]
+        let mac = presenter.widget(macInput(demo.provider, reading: reading, history: history, now: now, micros: micros),
+                                   hours: merged.bins(edges: presenter.hourEdges))
 
         // The phone adds its own fields; everything the Mac fills must match exactly.
         #expect(phone.account == "\(demo.provider.rawValue):\(which)-parity")

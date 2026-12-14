@@ -5,20 +5,12 @@ import Foundation
 public struct Snapshot: Codable, Sendable, Hashable {
     public static let currentSchema = 1
 
-    public var schema: Int
+    public var schema = currentSchema
     public var generatedAt: Date
     public var appVersion: String
     /// PID of the writing app, so readers can tell a live snapshot from a stale one.
     public var appPID: Int32
     public var providers: [ProviderSnapshot]
-
-    public init(generatedAt: Date, appVersion: String, appPID: Int32, providers: [ProviderSnapshot]) {
-        self.schema = Self.currentSchema
-        self.generatedAt = generatedAt
-        self.appVersion = appVersion
-        self.appPID = appPID
-        self.providers = providers
-    }
 
     public func provider(_ p: Provider) -> ProviderSnapshot? { providers.first { $0.id == p } }
 
@@ -56,15 +48,9 @@ public struct ProviderSnapshot: Codable, Sendable, Hashable {
     }
 }
 
-extension ProviderSnapshot {
-    /// What the builder starts from; in an extension, so the kit keeps the memberwise one.
-    public init(id: Provider) { self.init(id: id, plan: nil) }
-}
-
 public struct FaultSnapshot: Codable, Sendable, Hashable {
     public var code: String
     public var message: String
-    public init(code: String, message: String) { self.code = code; self.message = message }
 }
 
 public struct WeeklySnapshot: Codable, Sendable, Hashable {
@@ -83,16 +69,9 @@ public struct WeeklySnapshot: Codable, Sendable, Hashable {
     public var unusedAtReset: Double?
     public var verdict: VerdictSnapshot
 
-    public init(label: String?, used: Double, left: Double, resetsAt: Date, windowHours: Double, state: String, multiple: Double?,
-                cells: Int, hourglass: Bool, runsOutAt: Date?, unusedAtReset: Double?, verdict: VerdictSnapshot) {
-        self.label = label; self.used = used; self.left = left; self.resetsAt = resetsAt; self.windowHours = windowHours
-        self.state = state; self.multiple = multiple; self.cells = cells; self.hourglass = hourglass
-        self.runsOutAt = runsOutAt; self.unusedAtReset = unusedAtReset; self.verdict = verdict
-    }
 
     static let stateCodes = ["plenty", "on_pace", "tight", "very_tight"]
     public var pacingState: PacingState { Self.stateCodes.firstIndex(of: state).flatMap(PacingState.init) ?? .onPace }
-    public static func stateCode(_ s: PacingState) -> String { stateCodes[s.rawValue] }
 
     enum CodingKeys: String, CodingKey {
         case label, used, left, state, multiple, cells, hourglass, verdict
@@ -107,7 +86,6 @@ public struct VerdictSnapshot: Codable, Sendable, Hashable {
     public var title: String
     public var primary: String
     public var secondary: String
-    public init(title: String, primary: String, secondary: String) { self.title = title; self.primary = primary; self.secondary = secondary }
 }
 
 public struct SessionSnapshot: Codable, Sendable, Hashable {
@@ -122,18 +100,9 @@ public struct SessionSnapshot: Codable, Sendable, Hashable {
     public var runsOutAt: Date?
     /// Share left at the reset at the recent burn.
     public var leftAtReset: Double?
-    public init(used: Double, left: Double, resetsAt: Date?, level: String, outlook: String? = nil, runsOutAt: Date? = nil, leftAtReset: Double? = nil) {
-        self.used = used; self.left = left; self.resetsAt = resetsAt; self.level = level
-        self.outlook = outlook; self.runsOutAt = runsOutAt; self.leftAtReset = leftAtReset
-    }
 
     static let levelCodes = ["normal", "amber", "rose", "blocked"]
     public var sessionLevel: SessionLevel { Self.levelCodes.firstIndex(of: level).flatMap(SessionLevel.init) ?? .normal }
-    public static func levelCode(_ l: SessionLevel) -> String { levelCodes[l.rawValue] }
-
-    public static func outlookCode(_ o: SessionForecast.Outlook) -> String {
-        switch o { case .idle: "idle"; case .comfortable: "comfortable"; case .lasts: "lasts"; case .runsOut: "runs_out"; case .blocked: "blocked" }
-    }
 
     enum CodingKeys: String, CodingKey {
         case used, left, level, outlook
@@ -148,7 +117,6 @@ public struct CapSnapshot: Codable, Sendable, Hashable {
     public var used: Double
     public var resetsAt: Date?
     public var active: Bool
-    public init(label: String, used: Double, resetsAt: Date?, active: Bool) { self.label = label; self.used = used; self.resetsAt = resetsAt; self.active = active }
     enum CodingKeys: String, CodingKey {
         case label, used, active
         case resetsAt = "resets_at"
@@ -162,9 +130,6 @@ public struct CreditsSnapshot: Codable, Sendable, Hashable {
     public var nextExpiryCount: Int?
     /// Credits expiring within 7 days.
     public var expiringSoon: Int
-    public init(available: Int, nextExpiry: Date?, nextExpiryCount: Int? = nil, expiringSoon: Int) {
-        self.available = available; self.nextExpiry = nextExpiry; self.nextExpiryCount = nextExpiryCount; self.expiringSoon = expiringSoon
-    }
     enum CodingKeys: String, CodingKey {
         case available
         case nextExpiry = "next_expiry"
@@ -178,14 +143,12 @@ public struct BlockedSnapshot: Codable, Sendable, Hashable {
     public var by: String
     public var detail: String?
     public var until: Date?
-    public init(by: String, detail: String?, until: Date?) { self.by = by; self.detail = detail; self.until = until }
 }
 
 public struct ActivitySnapshot: Codable, Sendable, Hashable {
     public var tokens: Int64
     public var newTokens: Int64
     public var costUSD: Double
-    public init(tokens: Int64, newTokens: Int64, costUSD: Double) { self.tokens = tokens; self.newTokens = newTokens; self.costUSD = costUSD }
     enum CodingKeys: String, CodingKey {
         case tokens
         case newTokens = "new_tokens"

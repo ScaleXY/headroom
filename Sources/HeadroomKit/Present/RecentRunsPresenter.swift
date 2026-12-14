@@ -73,7 +73,7 @@ public struct RecentRunsModel: Sendable, Hashable {
 }
 
 /// The Activity tab's list of finished runs, newest first.
-public struct RecentRunsPresenter: Sendable {
+public struct RecentRunsPresenter: LocalTime, Sendable {
     public var now: Date
     public var calendar: Calendar
     public var locale: Locale
@@ -114,13 +114,13 @@ public struct RecentRunsPresenter: Sendable {
 
     /// "today 2:10 PM", "yesterday 9 PM", "Tue 4 PM", then "Nov 2".
     func when(_ d: Date) -> String {
-        let time = TimeFormat.shortClock(d, calendar: calendar, locale: locale)
+        let time = shortClock(d)
         let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: d), to: calendar.startOfDay(for: now)).day ?? 0
         switch days {
         case ...0: return "today " + time
         case 1: return "yesterday " + time
-        case 2...6: return TimeFormat.weekdayShort(d, calendar: calendar, locale: locale) + " " + time
-        default: return TimeFormat.monthDay(d, calendar: calendar, locale: locale)
+        case 2...6: return weekdayShort(d) + " " + time
+        default: return monthDay(d)
         }
     }
 }

@@ -27,7 +27,7 @@ extension WidgetProvider {
         return [session].compactMap { $0 } + (limits ?? []).map { l in
             let renewed = l.resetsAt.map { $0 <= copy.now } ?? false
             let day = renewed ? nil : l.resetsAt.map {
-                "renews " + (copy.isToday($0) ? copy.when($0) : TimeFormat.weekdayShort($0, calendar: copy.calendar, locale: copy.locale))
+                "renews " + (copy.isToday($0) ? copy.when($0) : copy.weekdayShort($0))
             }
             return LimitLine(name: l.name, short: l.short, left: renewed ? 1 : l.left, detail: l.inUse == false ? "not in use" : day,
                              warning: renewed ? nil : l.warning)

@@ -296,12 +296,8 @@ final class PopoverRootView: RegionView {
 
     private func pastWeeks(_ p: Provider, now: Date) -> PastWeeksModel {
         let input = model.paceInput(p), account = input.reading.flatMap { model.history.account(p, $0.accountKey) }
-        let records = (account?.weeks ?? []).suffix(7)
-        weekRecords[p] = Array(records)
-        // The old 5-hour sessions section's count lives on here, for accounts with a 5-hour limit.
-        let sessions = input.reading?.session != nil ? account?.recentSessions(now: now) ?? [] : nil
-        return HistoryPresenter.pastWeeks(input, records: Array(records), sessionHitsThisWindow: account?.sessionHitsThisWindow ?? 0,
-                                          earlyResetAt: account?.earlyResetAt, sessions: sessions, now: now)
+        weekRecords[p] = Array((account?.weeks ?? []).suffix(7))
+        return Presenter(now: now, calendar: .current, locale: .current).pastWeeks(input, account)
     }
 
     // MARK: Size and scrolling

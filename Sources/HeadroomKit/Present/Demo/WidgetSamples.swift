@@ -1,5 +1,4 @@
 import Foundation
-import HeadroomKit
 
 /// Sample feeds: the widget gallery's preview and every state the review renders cover.
 public enum WidgetSamples {
@@ -48,9 +47,9 @@ public enum WidgetSamples {
 
     /// A believable week: busy days, quiet nights.
     private static func week(now: Date, left: Double, burn: Double, average: Double) -> WidgetWeek {
-        let cal = Calendar.current
+        let here = Presenter(now: now, calendar: .current, locale: .current)
         // The week renews at the next 6 AM, five days from now: two and a bit days in.
-        let resetsAt = (cal.nextDate(after: now, matching: DateComponents(hour: 6, minute: 0), matchingPolicy: .nextTime) ?? now) + 4 * 86400
+        let resetsAt = (here.calendar.nextDate(after: now, matching: DateComponents(hour: 6, minute: 0), matchingPolicy: .nextTime) ?? now) + 4 * 86400
         let start = resetsAt - 7 * 86400, nowT = now.timeIntervalSince(start) / 3600, hoursLeft = 168 - nowT
         let lasting = left / hoursLeft, multiple = lasting * 168, runsOut = burn >= 1
         let state: PacingState = multiple >= 1.35 ? .plenty : multiple >= 0.95 ? .onPace : multiple >= 0.75 ? .tight : .veryTight
@@ -62,8 +61,8 @@ public enum WidgetSamples {
             return (t, sum)
         }
         let verdict = runsOut
-            ? "At this rate you run out \(TimeFormat.shortDayTime(now + hoursLeft / burn * 3600, now: now, calendar: cal, locale: .current)), ahead of the renewal."
-            : "On track to renew with room to spare. Spend it before it renews \(TimeFormat.weekdayShort(resetsAt, calendar: cal, locale: .current))."
+            ? "At this rate you run out \(here.shortDayTime(now + hoursLeft / burn * 3600)), ahead of the renewal."
+            : "On track to renew with room to spare. Spend it before it renews \(here.weekdayShort(resetsAt))."
         return WidgetWeek(
             caption: "left this week", left: left, state: state, multiple: (multiple * 10).rounded() / 10, cells: PacingEngine.cells(remaining: left),
             caret: hoursLeft / 168, resetsAt: resetsAt, hourglass: false, verdictTitle: state.title, verdict: verdict,
