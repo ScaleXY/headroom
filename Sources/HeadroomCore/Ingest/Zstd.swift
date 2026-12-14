@@ -27,764 +27,483 @@ public enum ZstdError: Error, Equatable, CustomStringConvertible, Sendable {
 /// predefined/RLE/FSE/repeat sequence tables, repeat offsets, content checksums,
 /// skippable frames and concatenated frames.
 public enum Zstd {
-    public static let frameMagic: UInt32 = 0xFD2F_B528
-
-    /// True when the buffer starts with a zstd or skippable frame magic.
-    public static func isZstd(_ data: Data) -> Bool {
-        guard data.count >= 4 else { return false }
-        let m = data.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }
-        return m == frameMagic || (m & 0xFFFF_FFF0) == 0x184D_2A50
-    }
+    /// The most a block may hold, compressed or not.
+    static let maxBlock = 1 << 17
 
     /// Decodes every frame in `data`.
-    public static func decompress(_ data: Data, verifyChecksum: Bool = true) throws -> Data {
+    public static func decompress(_ data: Data) throws -> Data {
         try data.withUnsafeBytes { raw in
-            try decompress(raw, verifyChecksum: verifyChecksum)
+            guard let base = raw.bindMemory(to: UInt8.self).baseAddress, raw.count > 0 else { throw ZstdError.notZstd }
+            var src = ByteReader(p: base, count: raw.count)
+            let out = ZstdOutput()
+            while src.count > 0 {
+                let isFirst = src.p == base, magic = try src.int(4)
+                if magic == 0xFD2F_B528 {
+                    try ZstdFrame(out).decode(&src)
+                } else if magic & ~0xF == 0x184D_2A50 {
+                    let skipped = try src.int(4)
+                    _ = try src.bytes(skipped)
+                } else {
+                    throw isFirst ? ZstdError.notZstd : ZstdError.corrupt("bad frame magic")
+                }
+            }
+            return out.takeData()
         }
-    }
-
-    public static func decompress(_ raw: UnsafeRawBufferPointer, verifyChecksum: Bool = true) throws -> Data {
-        guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self), raw.count > 0 else {
-            throw ZstdError.notZstd
-        }
-        let decoder = ZstdDecoder(verifyChecksum: verifyChecksum)
-        return try decoder.decodeAll(base, raw.count)
     }
 }
 
-/// The `count` (at most eight) little-endian bytes at `p`.
-@inline(__always) private func littleEndian(_ p: UnsafePointer<UInt8>, _ count: Int) -> Int {
-    var value = 0
-    for i in 0..<count { value |= Int(p[i]) << (8 * i) }
-    return value
+/// How many bits `value` takes: one more than the position of its highest set bit.
+@inline(__always) private func bitLength(_ value: Int) -> Int { Int.bitWidth - value.leadingZeroBitCount }
+
+// MARK: - Reading and writing
+
+/// Bytes read front to back. Running out of them throws.
+private struct ByteReader {
+    var p: UnsafePointer<UInt8>
+    var count: Int
+
+    mutating func bytes(_ n: Int) throws -> UnsafePointer<UInt8> {
+        guard count >= n else { throw ZstdError.truncated }
+        defer { p += n; count -= n }
+        return p
+    }
+
+    /// The next `n` (at most eight) bytes, little-endian.
+    mutating func int(_ n: Int) throws -> Int {
+        let p = try bytes(n)
+        return (0..<n).reduce(0) { $0 | Int(p[$1]) << (8 * $1) }
+    }
+
+    mutating func slice(_ n: Int) throws -> ByteReader { ByteReader(p: try bytes(n), count: n) }
 }
 
-// MARK: - Output buffer
+/// Backward bit reader: zstd's bitstreams are read from the last byte, below its highest set bit,
+/// toward the first.
+private struct BitReader {
+    private let start: UnsafePointer<UInt8>
+    /// Bits not read yet; negative once more were asked for than there were.
+    private(set) var left: Int
+    /// The next bits, from the top: at least 57 of them after a `reload`.
+    private var window: UInt64 = 0
+
+    init(_ src: ByteReader) throws {
+        guard src.count > 0, src.p[src.count - 1] != 0 else { throw ZstdError.corrupt("missing bitstream end mark") }
+        start = src.p
+        left = 8 * (src.count - 1) + bitLength(Int(src.p[src.count - 1])) - 1
+        reload()
+    }
+
+    /// Loads the eight bytes that end with the next bit. They may start before the stream: a frame's
+    /// magic, its descriptor and a block header, eight bytes, come before any bitstream.
+    @inline(__always) mutating func reload() {
+        guard left >= 0 else { return }
+        window = UnsafeRawPointer(start + ((left + 7) >> 3) - 8).loadUnaligned(as: UInt64.self) &<< UInt64(truncatingIfNeeded: -left & 7)
+    }
+
+    @inline(__always) func peek(_ n: Int) -> Int { Int(truncatingIfNeeded: (window &>> 1) &>> UInt64(truncatingIfNeeded: 63 - n)) }
+
+    @inline(__always) mutating func read(_ n: Int) -> Int {
+        defer { skip(n) }
+        return peek(n)
+    }
+
+    @inline(__always) mutating func skip(_ n: Int) {
+        window = window &<< UInt64(truncatingIfNeeded: n)
+        left &-= n
+    }
+}
 
 /// Growable malloc'd output that hands its bytes to `Data` without copying.
-final class ZstdOutput {
-    var base: UnsafeMutablePointer<UInt8>
-    var count = 0
-    private(set) var capacity: Int
-    private var owned = true
-    /// Slack after `capacity` so match copies may write a few bytes past the end.
-    static let slack = 64
+private final class ZstdOutput {
+    private(set) var base: UnsafeMutablePointer<UInt8>?
+    private var capacity = 0
+    private(set) var count = 0
+    /// Match copies may write this far past what they append.
+    static let slack = 16
 
-    init(capacity: Int) {
-        let cap = max(capacity, 4096)
-        self.capacity = cap
-        base = malloc(cap + Self.slack)!.assumingMemoryBound(to: UInt8.self)
+    deinit { free(base) }
+
+    /// Makes room for `n` more bytes and returns where they go.
+    @inline(__always) func room(for n: Int) -> UnsafeMutablePointer<UInt8> {
+        if count + n + Self.slack > capacity {
+            capacity = max(count + n + Self.slack, 2 * capacity)
+            base = realloc(base, capacity)!.assumingMemoryBound(to: UInt8.self)
+        }
+        return base! + count
     }
 
-    deinit { if owned { free(base) } }
-
-    @inline(__always) func ensure(_ extra: Int) {
-        if count + extra > capacity { grow(count + extra) }
-    }
-
-    private func grow(_ needed: Int) {
-        var cap = capacity
-        while cap < needed { cap = cap &* 2 }
-        base = realloc(base, cap + Self.slack)!.assumingMemoryBound(to: UInt8.self)
-        capacity = cap
-    }
+    /// Counts in `n` bytes written where `room` said.
+    @inline(__always) func advance(_ n: Int) { count += n }
 
     func append(_ bytes: UnsafePointer<UInt8>, _ n: Int) {
-        ensure(n)
-        (base + count).update(from: bytes, count: n)
+        room(for: n).update(from: bytes, count: n)
         count += n
     }
 
     func takeData() -> Data {
-        owned = false
-        if count == 0 {
-            free(base)
-            return Data()
-        }
-        return Data(bytesNoCopy: base, count: count, deallocator: .free)
-    }
-}
-
-// MARK: - Bit readers
-
-/// Backward bit reader (zstd's BIT_DStream): bitstreams are read from the last byte toward the first.
-struct BackBits {
-    var container: UInt64 = 0
-    var consumed: UInt64 = 0
-    var ptr: UnsafePointer<UInt8>
-    let start: UnsafePointer<UInt8>
-
-    init(_ start: UnsafePointer<UInt8>, _ size: Int) throws {
-        guard size > 0 else { throw ZstdError.corrupt("empty bitstream") }
-        self.start = start
-        let last = start[size - 1]
-        guard last != 0 else { throw ZstdError.corrupt("missing bitstream end mark") }
-        let highBit = UInt64(7 - last.leadingZeroBitCount)
-        if size >= 8 {
-            ptr = start + (size - 8)
-            container = UnsafeRawPointer(ptr).loadUnaligned(as: UInt64.self)
-            consumed = 8 - highBit
-        } else {
-            ptr = start
-            var c: UInt64 = 0
-            for i in 0..<size { c |= UInt64(start[i]) << (8 * UInt64(i)) }
-            container = c
-            consumed = 8 - highBit + UInt64(8 - size) * 8
-        }
-    }
-
-    @inline(__always) func peek(_ n: Int) -> UInt64 {
-        ((container &<< consumed) &>> 1) &>> UInt64(truncatingIfNeeded: 63 - n)
-    }
-
-    @inline(__always) mutating func skip(_ n: Int) { consumed &+= UInt64(truncatingIfNeeded: n) }
-
-    @inline(__always) mutating func read(_ n: Int) -> Int {
-        defer { skip(n) }
-        return Int(truncatingIfNeeded: peek(n))
-    }
-
-    @inline(__always) mutating func reload() {
-        if consumed > 64 { return }
-        if ptr >= start + 8 {
-            ptr -= Int(consumed >> 3)
-            consumed &= 7
-            container = UnsafeRawPointer(ptr).loadUnaligned(as: UInt64.self)
-        } else if ptr == start {
-            return
-        } else {
-            var nb = Int(consumed >> 3)
-            let avail = ptr - start
-            if nb > avail { nb = avail }
-            ptr -= nb
-            consumed -= UInt64(nb * 8)
-            container = UnsafeRawPointer(ptr).loadUnaligned(as: UInt64.self)
-        }
-    }
-
-    /// All bits consumed exactly.
-    var finished: Bool { ptr == start && consumed == 64 }
-    var overflowed: Bool { consumed > 64 }
-}
-
-/// Forward little-endian bit reader for FSE table headers.
-struct ForwardBits {
-    let base: UnsafePointer<UInt8>
-    let size: Int
-    var bitPos = 0
-
-    init(_ base: UnsafePointer<UInt8>, _ size: Int) {
-        self.base = base
-        self.size = size
-    }
-
-    mutating func read(_ n: Int) throws -> Int {
-        var v = 0
-        for i in 0..<n {
-            let byte = (bitPos + i) >> 3
-            guard byte < size else { throw ZstdError.truncated }
-            v |= Int((base[byte] >> UInt8((bitPos + i) & 7)) & 1) << i
-        }
-        bitPos += n
-        return v
-    }
-
-    mutating func rewind(_ n: Int) { bitPos -= n }
-    var bytesUsed: Int { (bitPos + 7) >> 3 }
-}
-
-// MARK: - Decoder
-
-final class ZstdDecoder {
-    private let verifyChecksum: Bool
-
-    /// An FSE decoding table. Entry = symbol << 24 | nbBits << 16 | baseline.
-    private struct FSE {
-        let table = UnsafeMutablePointer<UInt32>.allocate(capacity: 512)
-        var log = 0
-        var have = false
-    }
-    private var ll = FSE(), of = FSE(), ml = FSE()
-
-    // Huffman table: entry = symbol << 8 | nbBits, size 1 << huffBits.
-    private let huffTable = UnsafeMutablePointer<UInt16>.allocate(capacity: 1 << 11)
-    private var huffBits = 0
-    private var haveHuff = false
-
-    private let weightTable = UnsafeMutablePointer<UInt32>.allocate(capacity: 64)
-    private let literals = UnsafeMutablePointer<UInt8>.allocate(capacity: (1 << 17) + 64)
-    private var rep: (Int, Int, Int) = (1, 4, 8)
-
-    static let maxBlock = 1 << 17
-
-    init(verifyChecksum: Bool) {
-        self.verifyChecksum = verifyChecksum
-    }
-
-    deinit {
-        for fse in [ll, of, ml] { fse.table.deallocate() }
-        huffTable.deallocate()
-        weightTable.deallocate()
-        literals.deallocate()
-    }
-
-    func decodeAll(_ src: UnsafePointer<UInt8>, _ size: Int) throws -> Data {
-        var p = 0
-        let out = ZstdOutput(capacity: estimateSize(src, size))
-        var frames = 0
-        while p < size {
-            guard size - p >= 4 else { throw ZstdError.truncated }
-            let magic = UnsafeRawPointer(src + p).loadUnaligned(as: UInt32.self)
-            p += 4
-            if magic == Zstd.frameMagic {
-                p = try decodeFrame(src, p, size, out)
-                frames += 1
-            } else if (magic & 0xFFFF_FFF0) == 0x184D_2A50 {
-                guard size - p >= 4 else { throw ZstdError.truncated }
-                let len = littleEndian(src + p, 4)
-                guard size - p - 4 >= len else { throw ZstdError.truncated }
-                p += 4 + len
-                frames += 1
-            } else {
-                throw frames == 0 ? ZstdError.notZstd : ZstdError.corrupt("bad frame magic")
-            }
-        }
-        return out.takeData()
-    }
-
-    /// What a frame header's first byte says about the fields after it.
-    private struct Descriptor {
-        let single: Bool
-        let dictSize: Int, sizeBytes: Int
-
-        init(_ byte: UInt8) {
-            single = (byte >> 5) & 1 == 1
-            dictSize = [0, 1, 2, 4][Int(byte & 3)]
-            sizeBytes = [single ? 1 : 0, 2, 4, 8][Int(byte >> 6)]
-        }
-
-        /// The declared content size at `p`: negative when it does not fit an Int.
-        func contentSize(_ p: UnsafePointer<UInt8>) -> Int { littleEndian(p, sizeBytes) + (sizeBytes == 2 ? 256 : 0) }
-    }
-
-    /// Sum of declared frame content sizes, for a single allocation in the common case.
-    private func estimateSize(_ src: UnsafePointer<UInt8>, _ size: Int) -> Int {
-        guard size >= 6, UnsafeRawPointer(src).loadUnaligned(as: UInt32.self) == Zstd.frameMagic else {
-            return size * 4
-        }
-        let header = Descriptor(src[4])
-        let at = 5 + (header.single ? 0 : 1) + header.dictSize
-        guard header.sizeBytes > 0, size >= at + header.sizeBytes else { return size * 6 }
-        return min(max(header.contentSize(src + at), 0), 1 << 32)
-    }
-
-    private func decodeFrame(_ src: UnsafePointer<UInt8>, _ start: Int, _ size: Int, _ out: ZstdOutput) throws -> Int {
-        var p = start
-        guard p < size else { throw ZstdError.truncated }
-        let fhd = src[p], header = Descriptor(fhd)
-        p += 1
-        guard (fhd >> 3) & 1 == 0 else { throw ZstdError.corrupt("reserved frame header bit") }
-        let hasChecksum = (fhd >> 2) & 1 == 1
-        if !header.single {
-            guard p < size else { throw ZstdError.truncated }
-            p += 1 // window descriptor: the whole output is kept, so the window needs no tracking
-        }
-        guard size - p >= header.dictSize else { throw ZstdError.truncated }
-        guard littleEndian(src + p, header.dictSize) == 0 else { throw ZstdError.unsupported("dictionary") }
-        p += header.dictSize
-        guard size - p >= header.sizeBytes else { throw ZstdError.truncated }
-        var contentSize: Int? = nil
-        if header.sizeBytes > 0 {
-            let declared = header.contentSize(src + p)
-            guard 0..<(1 << 40) ~= declared else { throw ZstdError.unsupported("frame larger than 1 TB") }
-            contentSize = declared
-            p += header.sizeBytes
-        }
-        let frameStart = out.count
-        if let contentSize { out.ensure(contentSize) }
-
-        rep = (1, 4, 8)
-        ll.have = false; of.have = false; ml.have = false; haveHuff = false
-
-        while true {
-            guard size - p >= 3 else { throw ZstdError.truncated }
-            let h = littleEndian(src + p, 3)
-            p += 3
-            let last = h & 1 == 1
-            let type = (h >> 1) & 3
-            let bsize = h >> 3
-            switch type {
-            case 0:
-                guard size - p >= bsize else { throw ZstdError.truncated }
-                out.append(src + p, bsize)
-                p += bsize
-            case 1:
-                guard p < size else { throw ZstdError.truncated }
-                guard bsize <= Self.maxBlock else { throw ZstdError.corrupt("RLE block too large") }
-                out.ensure(bsize)
-                (out.base + out.count).initialize(repeating: src[p], count: bsize)
-                out.count += bsize
-                p += 1
-            case 2:
-                guard bsize <= Self.maxBlock else { throw ZstdError.corrupt("block too large") }
-                guard size - p >= bsize else { throw ZstdError.truncated }
-                try decodeCompressedBlock(src + p, bsize, out, frameStart: frameStart)
-                p += bsize
-            default:
-                throw ZstdError.corrupt("reserved block type")
-            }
-            if last { break }
-        }
-
-        if let contentSize, out.count - frameStart != contentSize {
-            throw ZstdError.corrupt("frame content size mismatch")
-        }
-        if hasChecksum {
-            guard size - p >= 4 else { throw ZstdError.truncated }
-            if verifyChecksum {
-                let expected = UnsafeRawPointer(src + p).loadUnaligned(as: UInt32.self)
-                let actual = UInt32(truncatingIfNeeded: XXH64.hash(out.base + frameStart, out.count - frameStart))
-                guard expected == actual else { throw ZstdError.checksumMismatch }
-            }
-            p += 4
-        }
-        return p
-    }
-
-    // MARK: Compressed block
-
-    private func decodeCompressedBlock(_ src: UnsafePointer<UInt8>, _ size: Int, _ out: ZstdOutput, frameStart: Int) throws {
-        let (litPtr, litCount, used) = try decodeLiterals(src, size)
-        try decodeSequences(src + used, size - used, litPtr, litCount, out, frameStart: frameStart)
-    }
-
-    /// Returns a pointer to the regenerated literals (inside `src` for raw literals),
-    /// their count, and the bytes of `src` consumed.
-    private func decodeLiterals(_ src: UnsafePointer<UInt8>, _ size: Int) throws -> (UnsafePointer<UInt8>, Int, Int) {
-        guard size >= 1 else { throw ZstdError.truncated }
-        let b0 = Int(src[0])
-        let type = b0 & 3
-        let format = (b0 >> 2) & 3
-        switch type {
-        case 0, 1:
-            let hdr = [1, 2, 1, 3][format]
-            guard size >= hdr else { throw ZstdError.truncated }
-            let regen = littleEndian(src, hdr) >> (hdr == 1 ? 3 : 4)
-            guard regen <= Self.maxBlock else { throw ZstdError.corrupt("literals too large") }
-            if type == 0 {
-                guard size - hdr >= regen else { throw ZstdError.truncated }
-                return (src + hdr, regen, hdr + regen)
-            }
-            guard size - hdr >= 1 else { throw ZstdError.truncated }
-            literals.initialize(repeating: src[hdr], count: regen)
-            return (UnsafePointer(literals), regen, hdr + 1)
-        default:
-            // Both sizes are `width` bits wide, packed after the four type and format bits.
-            let hdr = [3, 3, 4, 5][format], width = [10, 10, 14, 18][format]
-            guard size >= hdr else { throw ZstdError.truncated }
-            let h = littleEndian(src, hdr), mask = (1 << width) - 1
-            let regen = (h >> 4) & mask, comp = (h >> (4 + width)) & mask
-            guard regen <= Self.maxBlock else { throw ZstdError.corrupt("literals too large") }
-            guard size - hdr >= comp else { throw ZstdError.truncated }
-            var q = src + hdr
-            var remain = comp
-            if type == 2 {
-                let used = try readHuffmanTable(q, remain)
-                q += used
-                remain -= used
-            } else if !haveHuff {
-                throw ZstdError.corrupt("treeless literals without a table")
-            }
-            if format != 0 {
-                try decodeHuffman4(q, remain, regen)
-            } else {
-                try decodeHuffman1(q, remain, literals, regen)
-            }
-            return (UnsafePointer(literals), regen, hdr + comp)
-        }
-    }
-
-    // MARK: Huffman
-
-    private func readHuffmanTable(_ src: UnsafePointer<UInt8>, _ size: Int) throws -> Int {
-        guard size >= 1 else { throw ZstdError.truncated }
-        let header = Int(src[0])
-        var weights = [UInt8](repeating: 0, count: 256)
-        var nWeights = 0
-        var used = 0
-        if header >= 128 {
-            nWeights = header - 127
-            let bytes = (nWeights + 1) / 2
-            guard size - 1 >= bytes else { throw ZstdError.truncated }
-            for i in 0..<nWeights {
-                let byte = src[1 + i / 2]
-                weights[i] = i % 2 == 0 ? byte >> 4 : byte & 0xF
-            }
-            used = 1 + bytes
-        } else {
-            guard size - 1 >= header, header > 0 else { throw ZstdError.truncated }
-            var fb = ForwardBits(src + 1, header)
-            let log = try readFSEHeader(&fb, maxLog: 6, maxSymbol: 255, into: weightTable)
-            let hsize = fb.bytesUsed
-            guard header > hsize else { throw ZstdError.corrupt("huffman weights") }
-            var bits = try BackBits(src + 1 + hsize, header - hsize)
-            var s1 = bits.read(log)
-            var s2 = bits.read(log)
-            let mask = (1 << log) - 1
-            // Two states take turns; when the stream runs dry the other one still holds the last weight.
-            repeat {
-                guard nWeights < 255 else { throw ZstdError.corrupt("too many huffman weights") }
-                let e = weightTable[s1 & mask]
-                weights[nWeights] = UInt8(e >> 24)
-                nWeights += 1
-                bits.reload()
-                s1 = Int(e & 0xFFFF) + bits.read(Int((e >> 16) & 0xFF))
-                swap(&s1, &s2)
-            } while !bits.overflowed
-            weights[nWeights] = UInt8(weightTable[s1 & mask] >> 24)
-            nWeights += 1
-            used = 1 + header
-        }
-        // Derive the last weight from the power-of-two total.
-        var total = 0
-        for i in 0..<nWeights {
-            guard weights[i] <= 11 else { throw ZstdError.corrupt("huffman weight") }
-            if weights[i] > 0 { total += 1 << (Int(weights[i]) - 1) }
-        }
-        guard total > 0 else { throw ZstdError.corrupt("huffman weights sum") }
-        let maxBits = (Int.bitWidth - 1 - total.leadingZeroBitCount) + 1
-        guard maxBits <= 11 else { throw ZstdError.corrupt("huffman depth") }
-        let leftover = (1 << maxBits) - total
-        guard leftover > 0, leftover & (leftover - 1) == 0 else { throw ZstdError.corrupt("huffman weights") }
-        guard nWeights < 256 else { throw ZstdError.corrupt("huffman symbols") }
-        weights[nWeights] = UInt8((Int.bitWidth - 1 - leftover.leadingZeroBitCount) + 1)
-        let nSymbols = nWeights + 1
-
-        // Build the decoding table: symbols with the most bits fill the lowest indices.
-        var rankCount = [Int](repeating: 0, count: 13)
-        var bitsFor = [Int](repeating: 0, count: nSymbols)
-        for s in 0..<nSymbols where weights[s] > 0 {
-            bitsFor[s] = maxBits + 1 - Int(weights[s])
-            rankCount[bitsFor[s]] += 1
-        }
-        var rankIdx = [Int](repeating: 0, count: 13)
-        rankIdx[maxBits] = 0
-        var i = maxBits
-        while i >= 1 {
-            rankIdx[i - 1] = rankIdx[i] + rankCount[i] * (1 << (maxBits - i))
-            i -= 1
-        }
-        guard rankIdx[0] == 1 << maxBits else { throw ZstdError.corrupt("huffman table size") }
-        for s in 0..<nSymbols where bitsFor[s] > 0 {
-            let nb = bitsFor[s]
-            let code = rankIdx[nb]
-            let len = 1 << (maxBits - nb)
-            let entry = UInt16(s) << 8 | UInt16(nb)
-            (huffTable + code).initialize(repeating: entry, count: len)
-            rankIdx[nb] += len
-        }
-        huffBits = maxBits
-        haveHuff = true
-        return used
-    }
-
-    private func decodeHuffman1(_ src: UnsafePointer<UInt8>, _ size: Int, _ dst: UnsafeMutablePointer<UInt8>, _ count: Int) throws {
-        var bits = try BackBits(src, size)
-        let table = huffTable
-        let n = huffBits
-        var i = 0
-        // Four symbols per reload: 4 × 11 bits fit after any reload.
-        while i + 4 <= count {
-            bits.reload()
-            var e = table[Int(bits.peek(n))]; dst[i] = UInt8(e >> 8); bits.skip(Int(e & 0xFF))
-            e = table[Int(bits.peek(n))]; dst[i + 1] = UInt8(e >> 8); bits.skip(Int(e & 0xFF))
-            e = table[Int(bits.peek(n))]; dst[i + 2] = UInt8(e >> 8); bits.skip(Int(e & 0xFF))
-            e = table[Int(bits.peek(n))]; dst[i + 3] = UInt8(e >> 8); bits.skip(Int(e & 0xFF))
-            i += 4
-        }
-        bits.reload()
-        while i < count {
-            let e = table[Int(bits.peek(n))]
-            dst[i] = UInt8(e >> 8)
-            bits.skip(Int(e & 0xFF))
-            i += 1
-        }
-        guard bits.finished else { throw ZstdError.corrupt("huffman stream length") }
-    }
-
-    private func decodeHuffman4(_ src: UnsafePointer<UInt8>, _ size: Int, _ count: Int) throws {
-        guard size >= 10 else { throw ZstdError.truncated }
-        let s1 = littleEndian(src, 2), s2 = littleEndian(src + 2, 2), s3 = littleEndian(src + 4, 2)
-        let s4 = size - 6 - s1 - s2 - s3
-        guard s4 > 0 else { throw ZstdError.corrupt("huffman jump table") }
-        let seg = (count + 3) / 4
-        guard count >= 3 * seg else { throw ZstdError.corrupt("huffman segment size") }
-        var q = src + 6
-        try decodeHuffman1(q, s1, literals, seg); q += s1
-        try decodeHuffman1(q, s2, literals + seg, seg); q += s2
-        try decodeHuffman1(q, s3, literals + 2 * seg, seg); q += s3
-        try decodeHuffman1(q, s4, literals + 3 * seg, count - 3 * seg)
-    }
-
-    // MARK: FSE
-
-    /// Reads an FSE normalized-count header and builds the decoding table. Returns the accuracy log.
-    private func readFSEHeader(_ fb: inout ForwardBits, maxLog: Int, maxSymbol: Int, into table: UnsafeMutablePointer<UInt32>) throws -> Int {
-        let log = try fb.read(4) + 5
-        guard log <= maxLog else { throw ZstdError.corrupt("FSE accuracy log") }
-        var remaining = 1 << log
-        var norm = [Int16](repeating: 0, count: maxSymbol + 1)
-        var symbol = 0
-        while remaining > 0 && symbol <= maxSymbol {
-            let bits = (Int.bitWidth - 1 - (remaining + 1).leadingZeroBitCount) + 1
-            var val = try fb.read(bits)
-            let lowerMask = (1 << (bits - 1)) - 1
-            let threshold = (1 << bits) - 1 - (remaining + 1)
-            if (val & lowerMask) < threshold {
-                fb.rewind(1)
-                val &= lowerMask
-            } else if val > lowerMask {
-                val -= threshold
-            }
-            let proba = val - 1
-            remaining -= proba < 0 ? -proba : proba
-            norm[symbol] = Int16(proba)
-            symbol += 1
-            if proba == 0 {
-                var repeatCount = try fb.read(2)
-                while true {
-                    var k = 0
-                    while k < repeatCount && symbol <= maxSymbol {
-                        norm[symbol] = 0
-                        symbol += 1
-                        k += 1
-                    }
-                    if repeatCount == 3 { repeatCount = try fb.read(2) } else { break }
-                }
-            }
-        }
-        guard remaining == 0 else { throw ZstdError.corrupt("FSE distribution") }
-        try buildFSETable(norm, symbol, log, table)
-        return log
-    }
-
-    func buildFSETable(_ norm: [Int16], _ nSymbols: Int, _ log: Int, _ table: UnsafeMutablePointer<UInt32>) throws {
-        let size = 1 << log
-        var symbols = [UInt8](repeating: 0, count: size)
-        var next = [Int](repeating: 0, count: max(nSymbols, 1))
-        var high = size
-        for s in 0..<nSymbols where norm[s] == -1 {
-            high -= 1
-            guard high >= 0 else { throw ZstdError.corrupt("FSE table") }
-            symbols[high] = UInt8(s)
-            next[s] = 1
-        }
-        let step = (size >> 1) + (size >> 3) + 3
-        let mask = size - 1
-        var pos = 0
-        for s in 0..<nSymbols where norm[s] > 0 {
-            next[s] = Int(norm[s])
-            for _ in 0..<Int(norm[s]) {
-                symbols[pos] = UInt8(s)
-                repeat { pos = (pos + step) & mask } while pos >= high
-            }
-        }
-        guard pos == 0 else { throw ZstdError.corrupt("FSE spread") }
-        for i in 0..<size {
-            let s = Int(symbols[i])
-            let desc = next[s]
-            next[s] += 1
-            guard desc > 0 else { throw ZstdError.corrupt("FSE state") }
-            let nb = log - (Int.bitWidth - 1 - desc.leadingZeroBitCount)
-            let base = (desc << nb) - size
-            table[i] = UInt32(s) << 24 | UInt32(nb) << 16 | UInt32(truncatingIfNeeded: base)
-        }
-    }
-
-    // MARK: Sequences
-
-    private func decodeSequences(
-        _ src: UnsafePointer<UInt8>, _ size: Int,
-        _ lit: UnsafePointer<UInt8>, _ litCount: Int,
-        _ out: ZstdOutput, frameStart: Int
-    ) throws {
-        guard size >= 1 else { throw ZstdError.truncated }
-        let b0 = Int(src[0])
-        if b0 == 0 {
-            out.append(lit, litCount)
-            guard size == 1 else { throw ZstdError.corrupt("data after empty sequences") }
-            return
-        }
-        var p = b0 < 128 ? 1 : b0 < 255 ? 2 : 3
-        guard size >= p else { throw ZstdError.truncated }
-        let nSeq = p == 1 ? b0 : p == 2 ? ((b0 - 128) << 8) + Int(src[1]) : littleEndian(src + 1, 2) + 0x7F00
-        guard size > p else { throw ZstdError.truncated }
-        let modes = Int(src[p])
-        p += 1
-        guard modes & 3 == 0 else { throw ZstdError.corrupt("reserved sequence mode bits") }
-        try readTable(mode: (modes >> 6) & 3, src, &p, size, &ll, maxLog: 9, maxSymbol: 35, ZstdTables.llDefault, log: 6)
-        try readTable(mode: (modes >> 4) & 3, src, &p, size, &of, maxLog: 8, maxSymbol: 31, ZstdTables.ofDefault, log: 5)
-        try readTable(mode: (modes >> 2) & 3, src, &p, size, &ml, maxLog: 9, maxSymbol: 52, ZstdTables.mlDefault, log: 6)
-
-        guard size > p else { throw ZstdError.truncated }
-        var bits = try BackBits(src + p, size - p)
-        var llState = bits.read(ll.log)
-        var ofState = bits.read(of.log)
-        var mlState = bits.read(ml.log)
-        bits.reload()
-
-        let llT = ll.table, ofT = of.table, mlT = ml.table
-        let llMask = (1 << ll.log) - 1, ofMask = (1 << of.log) - 1, mlMask = (1 << ml.log) - 1
-        var litPos = 0
-        var (r0, r1, r2) = rep
-
-        // Ensure room for the remaining literals plus every match up front, re-checking as we go.
-        out.ensure(litCount + ZstdDecoder.maxBlock)
-
-        for seq in 0..<nSeq {
-            let lle = llT[llState & llMask]
-            let ofe = ofT[ofState & ofMask]
-            let mle = mlT[mlState & mlMask]
-            let ofCode = Int(ofe >> 24)
-            let llCode = Int(lle >> 24)
-            let mlCode = Int(mle >> 24)
-            guard ofCode <= 31, llCode <= 35, mlCode <= 52 else { throw ZstdError.corrupt("sequence code") }
-
-            var offsetValue = 1 << ofCode
-            if ofCode > 0 { offsetValue += bits.read(ofCode) }
-            if ofCode > 25 { bits.reload() }
-            let mlBits = Int(ZstdTables.mlBits[mlCode])
-            var ml = Int(ZstdTables.mlBase[mlCode])
-            if mlBits > 0 { ml += bits.read(mlBits) }
-            let llBits = Int(ZstdTables.llBits[llCode])
-            var ll = Int(ZstdTables.llBase[llCode])
-            if llBits > 0 { ll += bits.read(llBits) }
-            bits.reload()
-
-            // Resolve the offset, updating the repeat-offset history.
-            let offset: Int
-            if offsetValue > 3 {
-                offset = offsetValue - 3
-                r2 = r1; r1 = r0; r0 = offset
-            } else {
-                // A repeat offset moves to the front of the history; with no literals the codes shift by one.
-                let idx = ll == 0 ? offsetValue + 1 : offsetValue
-                offset = idx == 1 ? r0 : idx == 2 ? r1 : idx == 3 ? r2 : max(r0 - 1, 1)
-                if idx > 2 { r2 = r1 }
-                if idx > 1 { r1 = r0; r0 = offset }
-            }
-
-            if seq + 1 < nSeq {
-                llState = Int(lle & 0xFFFF) + bits.read(Int((lle >> 16) & 0xFF))
-                mlState = Int(mle & 0xFFFF) + bits.read(Int((mle >> 16) & 0xFF))
-                ofState = Int(ofe & 0xFFFF) + bits.read(Int((ofe >> 16) & 0xFF))
-                bits.reload()
-            }
-
-            guard ll <= litCount - litPos else { throw ZstdError.corrupt("literal length") }
-            out.ensure(ll + ml)
-            var dst = out.base + out.count
-            if ll > 0 {
-                dst.update(from: lit + litPos, count: ll)
-                litPos += ll
-                dst += ll
-            }
-            let produced = out.count + ll - frameStart
-            guard offset >= 1, offset <= produced else { throw ZstdError.corrupt("match offset") }
-            var from = UnsafePointer(dst - offset)
-            if offset >= 16 {
-                // Non-overlapping 16-byte chunks; the output keeps slack past its capacity.
-                var left = ml
-                while left > 0 {
-                    UnsafeMutableRawPointer(dst).storeBytes(
-                        of: UnsafeRawPointer(from).loadUnaligned(as: (UInt64, UInt64).self),
-                        as: (UInt64, UInt64).self)
-                    dst += 16; from += 16; left -= 16
-                }
-            } else if offset >= 8 {
-                var left = ml
-                while left > 0 {
-                    UnsafeMutableRawPointer(dst).storeBytes(of: UnsafeRawPointer(from).loadUnaligned(as: UInt64.self), as: UInt64.self)
-                    dst += 8; from += 8; left -= 8
-                }
-            } else {
-                for k in 0..<ml { dst[k] = from[k] }
-            }
-            out.count += ll + ml
-        }
-        guard bits.finished else { throw ZstdError.corrupt("sequence bitstream length") }
-        rep = (r0, r1, r2)
-        out.append(lit + litPos, litCount - litPos)
-    }
-
-    private func readTable(
-        mode: Int, _ src: UnsafePointer<UInt8>, _ p: inout Int, _ size: Int, _ fse: inout FSE,
-        maxLog: Int, maxSymbol: Int, _ predefined: [Int16], log predefinedLog: Int
-    ) throws {
-        switch mode {
-        case 0:
-            try buildFSETable(predefined, predefined.count, predefinedLog, fse.table)
-            fse.log = predefinedLog
-        case 1:
-            guard p < size else { throw ZstdError.truncated }
-            guard Int(src[p]) <= maxSymbol else { throw ZstdError.corrupt("RLE symbol") }
-            fse.table[0] = UInt32(src[p]) << 24
-            fse.log = 0
-            p += 1
-        case 2:
-            var fb = ForwardBits(src + p, size - p)
-            fse.log = try readFSEHeader(&fb, maxLog: maxLog, maxSymbol: maxSymbol, into: fse.table)
-            p += fb.bytesUsed
-        default:
-            guard fse.have else { throw ZstdError.corrupt("repeat table without a previous table") }
-        }
-        fse.have = true
+        defer { base = nil }
+        return base.map { Data(bytesNoCopy: $0, count: count, deallocator: .free) } ?? Data()
     }
 }
 
 // MARK: - Tables
 
-enum ZstdTables {
-    static let llDefault: [Int16] = [
-        4, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1,
-        2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 2, 1, 1, 1, 1, 1,
-        -1, -1, -1, -1,
-    ]
-    static let mlDefault: [Int16] = [
-        1, 4, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1,
-        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1,
-        -1, -1, -1, -1, -1,
-    ]
-    static let ofDefault: [Int16] = [
-        1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1,
-        1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1,
-    ]
-    static let llBase: [UInt32] = [
-        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
-        16, 18, 20, 22, 24, 28, 32, 40, 48, 64, 128, 256, 512, 1024, 2048, 4096,
-        8192, 16384, 32768, 65536,
-    ]
-    static let llBits: [UInt8] = [
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        1, 1, 1, 1, 2, 2, 3, 3, 4, 6, 7, 8, 9, 10, 11, 12,
-        13, 14, 15, 16,
-    ]
-    static let mlBase: [UInt32] = [
-        3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
-        19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34,
-        35, 37, 39, 41, 43, 47, 51, 59, 67, 83, 99, 131, 259, 515, 1027, 2051,
-        4099, 8195, 16387, 32771, 65539,
-    ]
-    static let mlBits: [UInt8] = [
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        1, 1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 7, 8, 9, 10, 11,
-        12, 13, 14, 15, 16,
-    ]
+/// A decoding table, for FSE states or Huffman prefixes.
+private final class ZstdTable {
+    struct Entry {
+        /// What the symbol stands for, and how many more bits of the stream add to it.
+        var value: UInt32 = 0
+        var extraBits: UInt8 = 0
+        /// Where the next state starts and the bits that choose it; a Huffman code has only its length.
+        var bits: UInt8 = 0
+        var next: UInt16 = 0
+    }
+
+    /// The number of bits that index the table; nil until one has been read.
+    private(set) var log: Int?
+    let entries: UnsafeMutablePointer<Entry>
+    private let maxLog: Int
+    private let symbols: [Entry]
+    private let predefined: [Int]
+
+    /// A table whose symbols stand for consecutive ranges of values from `first` up, each as long
+    /// as its `extraBits` can tell apart.
+    init(maxLog: Int, first: Int = 0, extraBits: [Int], predefined: [Int] = []) {
+        self.maxLog = maxLog
+        self.predefined = predefined
+        var value = first
+        symbols = extraBits.map { bits in
+            defer { value += 1 << bits }
+            return Entry(value: UInt32(value), extraBits: UInt8(bits))
+        }
+        entries = .allocate(capacity: 1 << maxLog)
+    }
+
+    deinit { entries.deallocate() }
+
+    /// Reads the table in the way a sequences section's header names.
+    func read(mode: Int, _ src: inout ByteReader) throws {
+        switch mode {
+        case 0:
+            buildFSE(predefined)
+        case 1:
+            let symbol = try src.int(1)
+            guard symbol < symbols.count else { throw ZstdError.corrupt("RLE symbol") }
+            entries[0] = symbols[symbol]
+            log = 0
+        case 2:
+            try readFSE(&src)
+        default:
+            guard log != nil else { throw ZstdError.corrupt("repeat table without a previous table") }
+        }
+    }
+
+    /// Reads an FSE table's header: how many of the states each symbol has (-1: one, at the end).
+    func readFSE(_ src: inout ByteReader) throws {
+        var at = 0
+        /// The next `n` bits, from the lowest of the first byte up.
+        func read(_ n: Int) throws -> Int {
+            var bytes = src
+            _ = try bytes.bytes(at >> 3)
+            defer { at += n }
+            return try bytes.int(((at & 7) + n + 7) >> 3) >> (at & 7) & (1 << n - 1)
+        }
+        let log = try read(4) + 5
+        guard log <= maxLog else { throw ZstdError.corrupt("FSE accuracy log") }
+        var states: [Int] = [], remaining = 1 << log
+        while remaining > 0, states.count < symbols.count {
+            // A value in 0...remaining + 1, the smallest ones in a bit less.
+            let bits = bitLength(remaining + 1), low = 1 << (bits - 1) - 1, short = 1 << bits - 2 - remaining
+            var value = try read(bits)
+            if value & low < short {
+                at -= 1
+                value &= low
+            } else if value > low {
+                value -= short
+            }
+            states.append(value - 1)
+            remaining -= abs(value - 1)
+            if value == 1 {
+                var zeros = 3
+                while zeros == 3 {
+                    zeros = try read(2)
+                    states += repeatElement(0, count: zeros)
+                }
+            }
+        }
+        guard remaining == 0 else { throw ZstdError.corrupt("FSE distribution") }
+        _ = try src.bytes((at + 7) >> 3)
+        buildFSE(states)
+    }
+
+    /// `states` add up to a power of two.
+    private func buildFSE(_ states: [Int]) {
+        let size = states.reduce(0) { $0 + abs($1) }, log = bitLength(size) - 1
+        var spread = [Int](repeating: 0, count: size), end = size, at = 0
+        for (symbol, count) in states.enumerated() where count < 0 {
+            end -= 1
+            spread[end] = symbol
+        }
+        for (symbol, count) in states.enumerated() where count > 0 {
+            for _ in 0..<count {
+                spread[at] = symbol
+                repeat { at = (at + size / 2 + size / 8 + 3) & (size - 1) } while at >= end
+            }
+        }
+        var next = states.map(abs)
+        for (i, symbol) in spread.enumerated() {
+            let bits = log + 1 - bitLength(next[symbol])
+            entries[i] = symbols[symbol]
+            entries[i].bits = UInt8(bits)
+            entries[i].next = UInt16(next[symbol] << bits - size)
+            next[symbol] += 1
+        }
+        self.log = log
+    }
+
+    /// Builds a Huffman table from all but the last symbol's weight, which brings the total to a power of two.
+    func buildHuffman(_ weights: [Int]) throws {
+        guard weights.allSatisfy({ $0 <= maxLog }) else { throw ZstdError.corrupt("huffman weight") }
+        let total = weights.reduce(0) { $0 + (1 << $1) >> 1 }, depth = bitLength(total), last = 1 << depth - total
+        guard total > 0, depth <= maxLog, last.nonzeroBitCount == 1, weights.count < symbols.count else { throw ZstdError.corrupt("huffman weights") }
+        // The longest codes, which have the lowest weight, come first.
+        var at = entries
+        for weight in 1...depth {
+            for (symbol, w) in (weights + [bitLength(last)]).enumerated() where w == weight {
+                var entry = symbols[symbol]
+                entry.bits = UInt8(depth + 1 - weight)
+                at.initialize(repeating: entry, count: 1 << (weight - 1))
+                at += 1 << (weight - 1)
+            }
+        }
+        log = depth
+    }
 }
 
-// MARK: - XXH64
+/// `[(value, count)]` written out.
+private func runs(_ runs: [(Int, Int)]) -> [Int] { runs.flatMap { repeatElement($0, count: $1) } }
+
+// MARK: - Frames
+
+/// One frame's decoder: its tables, the last literals and the repeat offsets carry over from block to block.
+private final class ZstdFrame {
+    private let out: ZstdOutput
+    private let start: Int
+    private let literals = UnsafeMutablePointer<UInt8>.allocate(capacity: Zstd.maxBlock)
+    private var repeated = (1, 4, 8)
+
+    private let huffman = ZstdTable(maxLog: 11, extraBits: runs([(0, 256)]))
+    private let literalLengths = ZstdTable(
+        maxLog: 9, extraBits: runs([(0, 16), (1, 4), (2, 2), (3, 2), (4, 1)]) + (6...16),
+        predefined: runs([(4, 1), (3, 1), (2, 11), (1, 3), (2, 9), (3, 1), (2, 1), (1, 5), (-1, 4)]))
+    private let offsets = ZstdTable(maxLog: 8, first: 1, extraBits: Array(0...31), predefined: runs([(1, 6), (2, 3), (1, 15), (-1, 5)]))
+    private let matchLengths = ZstdTable(
+        maxLog: 9, first: 3, extraBits: runs([(0, 32), (1, 4), (2, 2), (3, 2), (4, 2), (5, 1)]) + (7...16),
+        predefined: runs([(1, 1), (4, 1), (3, 1), (2, 6), (1, 37), (-1, 7)]))
+
+    init(_ out: ZstdOutput) {
+        self.out = out
+        start = out.count
+    }
+
+    deinit { literals.deallocate() }
+
+    /// Decodes the frame after its magic.
+    func decode(_ src: inout ByteReader) throws {
+        let descriptor = try src.int(1), single = descriptor & 0x20 != 0
+        guard descriptor & 8 == 0 else { throw ZstdError.corrupt("reserved frame header bit") }
+        // The window's size: the whole output is kept, so it needs no tracking.
+        if !single { _ = try src.int(1) }
+        guard try src.int([0, 1, 2, 4][descriptor & 3]) == 0 else { throw ZstdError.unsupported("dictionary") }
+        let sizeBytes = [single ? 1 : 0, 2, 4, 8][descriptor >> 6]
+        let size = try src.int(sizeBytes) + (sizeBytes == 2 ? 256 : 0)
+        guard 0..<(1 << 40) ~= size else { throw ZstdError.unsupported("frame larger than 1 TB") }
+        // One allocation when the size is known, with what the last block asks for; a guess at it when not.
+        _ = out.room(for: (sizeBytes == 0 ? 6 * src.count : size) + 2 * Zstd.maxBlock)
+
+        var last = false
+        while !last {
+            let header = try src.int(3), count = header >> 3
+            last = header & 1 == 1
+            switch header >> 1 & 3 {
+            case 0:
+                out.append(try src.bytes(count), count)
+            case 1:
+                guard count <= Zstd.maxBlock else { throw ZstdError.corrupt("RLE block too large") }
+                out.room(for: count).initialize(repeating: try src.bytes(1)[0], count: count)
+                out.advance(count)
+            case 2:
+                guard count <= Zstd.maxBlock else { throw ZstdError.corrupt("block too large") }
+                var block = try src.slice(count)
+                let literals = try decodeLiterals(&block)
+                try decodeSequences(&block, literals)
+            default:
+                throw ZstdError.corrupt("reserved block type")
+            }
+        }
+
+        let count = out.count - start
+        guard sizeBytes == 0 || count == size else { throw ZstdError.corrupt("frame content size mismatch") }
+        if descriptor & 4 != 0 {
+            let checksum = try src.int(4)
+            guard checksum == Int(XXH64.hash(out.room(for: 0) - count, count) & 0xFFFF_FFFF) else { throw ZstdError.checksumMismatch }
+        }
+    }
+
+    // MARK: Literals
+
+    /// Reads a block's literals section: where its literals are (in the block itself when stored raw) and how many.
+    private func decodeLiterals(_ src: inout ByteReader) throws -> ByteReader {
+        guard src.count > 0 else { throw ZstdError.truncated }
+        let type = Int(src.p[0] & 3), format = Int(src.p[0] >> 2 & 3)
+        func checked(_ size: Int) throws -> Int {
+            guard size <= Zstd.maxBlock else { throw ZstdError.corrupt("literals too large") }
+            return size
+        }
+        if type < 2 {
+            let size = try checked(try src.int([1, 2, 1, 3][format]) >> (format & 1 == 0 ? 3 : 4))
+            if type == 0 { return try src.slice(size) }
+            literals.initialize(repeating: try src.bytes(1)[0], count: size)
+            return ByteReader(p: literals, count: size)
+        }
+        // Both sizes are `width` bits wide, packed after the four type and format bits.
+        let header = try src.int([3, 3, 4, 5][format]), width = [10, 10, 14, 18][format]
+        let size = try checked(header >> 4 & (1 << width - 1))
+        var coded = try src.slice(header >> (4 + width))
+        if type == 2 { try readHuffmanTable(&coded) }
+        if format == 0 {
+            try decodeHuffman(coded, to: literals, size)
+        } else {
+            // Four streams, with the sizes of the first three in front.
+            let sizes = [try coded.int(2), try coded.int(2), try coded.int(2)], quarter = (size + 3) / 4
+            guard size >= 3 * quarter else { throw ZstdError.corrupt("huffman segment size") }
+            for (i, bytes) in sizes.enumerated() { try decodeHuffman(try coded.slice(bytes), to: literals + i * quarter, quarter) }
+            try decodeHuffman(coded, to: literals + 3 * quarter, size - 3 * quarter)
+        }
+        return ByteReader(p: literals, count: size)
+    }
+
+    private func readHuffmanTable(_ src: inout ByteReader) throws {
+        let header = try src.int(1)
+        var weights: [Int] = []
+        if header >= 128 {
+            // Four bits each, the high ones first.
+            let bytes = try src.bytes((header - 126) / 2)
+            weights = (0..<header - 127).map { Int($0 % 2 == 0 ? bytes[$0 / 2] >> 4 : bytes[$0 / 2] & 15) }
+        } else {
+            var coded = try src.slice(header)
+            let table = ZstdTable(maxLog: 6, extraBits: runs([(0, 256)]))
+            try table.readFSE(&coded)
+            var bits = try BitReader(coded)
+            var states = (bits.read(table.log!), bits.read(table.log!))
+            // Two states take turns; when the stream runs dry the other one still holds the last weight.
+            repeat {
+                guard weights.count < 255 else { throw ZstdError.corrupt("too many huffman weights") }
+                let entry = table.entries[states.0]
+                weights.append(Int(entry.value))
+                bits.reload()
+                states = (states.1, Int(entry.next) + bits.read(Int(entry.bits)))
+            } while bits.left >= 0
+            weights.append(Int(table.entries[states.0].value))
+        }
+        try huffman.buildHuffman(weights)
+    }
+
+    private func decodeHuffman(_ src: ByteReader, to out: UnsafeMutablePointer<UInt8>, _ count: Int) throws {
+        guard let depth = huffman.log else { throw ZstdError.corrupt("treeless literals without a table") }
+        var bits = try BitReader(src), i = 0
+        let table = huffman.entries
+        @inline(__always) func symbol() {
+            let entry = table[bits.peek(depth)]
+            out[i] = UInt8(truncatingIfNeeded: entry.value)
+            bits.skip(Int(entry.bits))
+            i += 1
+        }
+        // Five codes of up to 11 bits fit in what a reload gives.
+        while i + 5 <= count {
+            bits.reload()
+            symbol(); symbol(); symbol(); symbol(); symbol()
+        }
+        bits.reload()
+        while i < count { symbol() }
+        guard bits.left == 0 else { throw ZstdError.corrupt("huffman stream length") }
+    }
+
+    // MARK: Sequences
+
+    /// Reads a block's sequences and writes what they say: some of the literals, then a copy of earlier output.
+    private func decodeSequences(_ src: inout ByteReader, _ source: ByteReader) throws {
+        var source = source
+        var count = try src.int(1)
+        if count == 0 {
+            guard src.count == 0 else { throw ZstdError.corrupt("data after empty sequences") }
+            return out.append(source.p, source.count)
+        }
+        if count == 255 { count = try src.int(2) + 0x7F00 } else if count >= 128 { count = try (count - 128) << 8 + src.int(1) }
+        let modes = try src.int(1)
+        guard modes & 3 == 0 else { throw ZstdError.corrupt("reserved sequence mode bits") }
+        try literalLengths.read(mode: modes >> 6, &src)
+        try offsets.read(mode: modes >> 4 & 3, &src)
+        try matchLengths.read(mode: modes >> 2 & 3, &src)
+
+        guard src.count > 0 else { throw ZstdError.truncated }
+        var bits = try BitReader(src)
+        var literalState = bits.read(literalLengths.log!), offsetState = bits.read(offsets.log!), matchState = bits.read(matchLengths.log!)
+        bits.reload()
+        let literalTable = literalLengths.entries, offsetTable = offsets.entries, matchTable = matchLengths.entries
+        var (r0, r1, r2) = repeated
+
+        for left in stride(from: count - 1, through: 0, by: -1) {
+            let l = literalTable[literalState], o = offsetTable[offsetState], m = matchTable[matchState]
+            let code = Int(o.value) + bits.read(Int(o.extraBits))
+            if o.extraBits > 25 { bits.reload() }
+            let matched = Int(m.value) + bits.read(Int(m.extraBits))
+            let copied = Int(l.value) + bits.read(Int(l.extraBits))
+            bits.reload()
+
+            let offset: Int
+            if code > 3 {
+                offset = code - 3
+                (r0, r1, r2) = (offset, r0, r1)
+            } else {
+                // A repeat offset moves to the front of the history; with no literals the codes shift by one.
+                let index = copied == 0 ? code + 1 : code
+                offset = index == 1 ? r0 : index == 2 ? r1 : index == 3 ? r2 : max(r0 - 1, 1)
+                (r0, r1, r2) = (offset, index == 1 ? r1 : r0, index > 2 ? r1 : r2)
+            }
+
+            if left > 0 {
+                literalState = Int(l.next) + bits.read(Int(l.bits))
+                matchState = Int(m.next) + bits.read(Int(m.bits))
+                offsetState = Int(o.next) + bits.read(Int(o.bits))
+                bits.reload()
+            }
+
+            guard copied <= source.count else { throw ZstdError.corrupt("literal length") }
+            guard offset <= out.count + copied - start else { throw ZstdError.corrupt("match offset") }
+            var to = out.room(for: copied + matched)
+            to.update(from: source.p, count: copied)
+            source.p += copied
+            source.count -= copied
+            to += copied
+            if offset >= 16 {
+                // Sixteen bytes at a time never overlap; the output has room for the excess.
+                for i in stride(from: 0, to: matched, by: 16) {
+                    let chunk = UnsafeRawPointer(to + i - offset).loadUnaligned(as: (UInt64, UInt64).self)
+                    UnsafeMutableRawPointer(to + i).storeBytes(of: chunk, as: (UInt64, UInt64).self)
+                }
+            } else {
+                for i in 0..<matched { to[i] = to[i - offset] }
+            }
+            out.advance(copied + matched)
+        }
+        guard bits.left == 0 else { throw ZstdError.corrupt("sequence bitstream length") }
+        repeated = (r0, r1, r2)
+        out.append(source.p, source.count)
+    }
+}
+
+// MARK: - Checksum
 
 enum XXH64 {
     private static let p1: UInt64 = 11_400_714_785_074_694_791
@@ -795,53 +514,35 @@ enum XXH64 {
 
     @inline(__always) private static func rotl(_ x: UInt64, _ r: UInt64) -> UInt64 { (x &<< r) | (x &>> (64 - r)) }
 
-    @inline(__always) private static func round(_ acc: UInt64, _ input: UInt64) -> UInt64 {
-        rotl(acc &+ input &* p2, 31) &* p1
-    }
+    @inline(__always) private static func round(_ acc: UInt64, _ input: UInt64) -> UInt64 { rotl(acc &+ input &* p2, 31) &* p1 }
 
-    @inline(__always) private static func merge(_ acc: UInt64, _ val: UInt64) -> UInt64 {
-        (acc ^ round(0, val)) &* p1 &+ p4
-    }
-
-    static func hash(_ ptr: UnsafePointer<UInt8>, _ len: Int, seed: UInt64 = 0) -> UInt64 {
+    static func hash(_ ptr: UnsafePointer<UInt8>, _ count: Int) -> UInt64 {
         let raw = UnsafeRawPointer(ptr)
-        var i = 0
-        var h: UInt64
-        if len >= 32 {
-            var v1 = seed &+ p1 &+ p2, v2 = seed &+ p2, v3 = seed, v4 = seed &- p1
-            while i + 32 <= len {
-                v1 = round(v1, raw.loadUnaligned(fromByteOffset: i, as: UInt64.self))
-                v2 = round(v2, raw.loadUnaligned(fromByteOffset: i + 8, as: UInt64.self))
-                v3 = round(v3, raw.loadUnaligned(fromByteOffset: i + 16, as: UInt64.self))
-                v4 = round(v4, raw.loadUnaligned(fromByteOffset: i + 24, as: UInt64.self))
+        var i = 0, h = p5
+        if count >= 32 {
+            var lanes = SIMD4(p1 &+ p2, p2, 0, 0 &- p1)
+            while i + 32 <= count {
+                for j in 0..<4 { lanes[j] = round(lanes[j], raw.loadUnaligned(fromByteOffset: i + 8 * j, as: UInt64.self)) }
                 i += 32
             }
-            h = rotl(v1, 1) &+ rotl(v2, 7) &+ rotl(v3, 12) &+ rotl(v4, 18)
-            h = merge(h, v1); h = merge(h, v2); h = merge(h, v3); h = merge(h, v4)
-        } else {
-            h = seed &+ p5
+            h = rotl(lanes[0], 1) &+ rotl(lanes[1], 7) &+ rotl(lanes[2], 12) &+ rotl(lanes[3], 18)
+            for j in 0..<4 { h = (h ^ round(0, lanes[j])) &* p1 &+ p4 }
         }
-        h = h &+ UInt64(len)
-        while i + 8 <= len {
-            h ^= round(0, raw.loadUnaligned(fromByteOffset: i, as: UInt64.self))
-            h = rotl(h, 27) &* p1 &+ p4
+        h = h &+ UInt64(count)
+        while i + 8 <= count {
+            h = rotl(h ^ round(0, raw.loadUnaligned(fromByteOffset: i, as: UInt64.self)), 27) &* p1 &+ p4
             i += 8
         }
-        if i + 4 <= len {
-            h ^= UInt64(raw.loadUnaligned(fromByteOffset: i, as: UInt32.self)) &* p1
-            h = rotl(h, 23) &* p2 &+ p3
+        if i + 4 <= count {
+            h = rotl(h ^ UInt64(raw.loadUnaligned(fromByteOffset: i, as: UInt32.self)) &* p1, 23) &* p2 &+ p3
             i += 4
         }
-        while i < len {
-            h ^= UInt64(ptr[i]) &* p5
-            h = rotl(h, 11) &* p1
+        while i < count {
+            h = rotl(h ^ UInt64(ptr[i]) &* p5, 11) &* p1
             i += 1
         }
-        h ^= h >> 33
-        h = h &* p2
-        h ^= h >> 29
-        h = h &* p3
-        h ^= h >> 32
-        return h
+        h = (h ^ h >> 33) &* p2
+        h = (h ^ h >> 29) &* p3
+        return h ^ h >> 32
     }
 }
