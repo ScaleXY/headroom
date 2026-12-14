@@ -72,28 +72,7 @@ public struct TaskEvent: Sendable, Hashable {
         /// A person gave up on the run from the app: open tasks are cancelled and it ends.
         case abandon(reason: String?)
 
-        public var name: String {
-            switch self {
-            case .meta: "run.meta"
-            case .add: "task.add"
-            case .start: "task.start"
-            case .progress: "task.progress"
-            case .wait: "task.wait"
-            case .done: "task.done"
-            case .fail: "task.fail"
-            case .skip: "task.skip"
-            case .cancel: "task.cancel"
-            case .attempt: "attempt.upsert"
-            case .activity: "attempt.activity"
-            case .attemptEnd: "attempt.end"
-            case .stop: "run.stop"
-            case .resume: "run.resume"
-            case .end: "run.end"
-            case .planMirror: "plan.mirror"
-            case .hide: "run.hide"
-            case .abandon: "run.abandon"
-            }
-        }
+        public var name: String { wire.name }
 
         /// The task path the op names directly, if any.
         public var task: String? {
@@ -167,70 +146,76 @@ extension TaskEvent: Codable {
         let name: String = try c.required(.op)
         op = switch name {
         case "run.meta":
-            .meta(title: try c.optional(.title), project: try c.optional(.project), harness: try c.optional(.harness), host: try c.optional(.host),
-                  cwd: try c.optional(.cwd), sessionTitle: try c.optional(.sessionTitle), repo: try c.optional(.repo), branch: try c.optional(.branch))
+            try .meta(title: c.optional(.title), project: c.optional(.project), harness: c.optional(.harness), host: c.optional(.host),
+                      cwd: c.optional(.cwd), sessionTitle: c.optional(.sessionTitle), repo: c.optional(.repo), branch: c.optional(.branch))
         case "task.add":
-            .add(TaskSpec(id: try c.required(.task), title: try c.optional(.title), effort: try c.optional(.effort),
-                          importance: try c.optional(.importance), steps: try c.optional(.steps)))
-        case "task.start": .start(task: try c.required(.task))
+            try .add(TaskSpec(id: c.required(.task), title: c.optional(.title), effort: c.optional(.effort), importance: c.optional(.importance),
+                              steps: c.optional(.steps)))
+        case "task.start": try .start(task: c.required(.task))
         case "task.progress":
-            .progress(task: try c.required(.task), step: try c.optional(.step), total: try c.optional(.steps), fraction: try c.optional(.fraction),
-                      note: try c.optional(.note))
+            try .progress(task: c.required(.task), step: c.optional(.step), total: c.optional(.steps), fraction: c.optional(.fraction),
+                          note: c.optional(.note))
         case "task.wait":
-            .wait(task: try c.optional(.task), attempt: try c.optional(.attempt), reason: try c.optional(.waitFor) ?? .dependency,
-                  note: try c.optional(.note), options: try c.optional(.options))
-        case "task.done": .done(task: try c.required(.task), evidence: try c.optional(.evidence))
-        case "task.fail": .fail(task: try c.required(.task), reason: try c.optional(.reason), instead: try c.optional(.instead))
-        case "task.skip": .skip(task: try c.required(.task), reason: try c.optional(.reason))
-        case "task.cancel": .cancel(task: try c.required(.task), reason: try c.optional(.reason))
+            try .wait(task: c.optional(.task), attempt: c.optional(.attempt), reason: c.optional(.waitFor) ?? .dependency, note: c.optional(.note),
+                      options: c.optional(.options))
+        case "task.done": try .done(task: c.required(.task), evidence: c.optional(.evidence))
+        case "task.fail": try .fail(task: c.required(.task), reason: c.optional(.reason), instead: c.optional(.instead))
+        case "task.skip": try .skip(task: c.required(.task), reason: c.optional(.reason))
+        case "task.cancel": try .cancel(task: c.required(.task), reason: c.optional(.reason))
         case "attempt.upsert":
-            .attempt(AttemptSpec(key: try c.required(.attempt), kind: try c.optional(.kind) ?? .agent, agentType: try c.optional(.agentType),
-                                 model: try c.optional(.model), provider: try c.optional(.provider), tag: try c.optional(.tag),
-                                 parentKey: try c.optional(.parent), title: try c.optional(.title)))
-        case "attempt.activity": .activity(attempt: try c.required(.attempt), at: try c.optional(.at), tokens: try c.optional(.tokens))
-        case "attempt.end": .attemptEnd(attempt: try c.required(.attempt), outcome: try c.optional(.outcome))
-        case "run.stop": .stop(blocked: try c.optional(.blocked) ?? false)
+            try .attempt(AttemptSpec(key: c.required(.attempt), kind: c.optional(.kind) ?? .agent, agentType: c.optional(.agentType),
+                                     model: c.optional(.model), provider: c.optional(.provider), tag: c.optional(.tag),
+                                     parentKey: c.optional(.parent), title: c.optional(.title)))
+        case "attempt.activity": try .activity(attempt: c.required(.attempt), at: c.optional(.at), tokens: c.optional(.tokens))
+        case "attempt.end": try .attemptEnd(attempt: c.required(.attempt), outcome: c.optional(.outcome))
+        case "run.stop": try .stop(blocked: c.optional(.blocked) ?? false)
         case "run.resume": .resume
         case "run.end": .end
-        case "plan.mirror": .planMirror(items: try c.optional(.items) ?? [], tool: try c.optional(.tool))
-        case "run.hide": .hide(try c.optional(.hidden) ?? true)
-        case "run.abandon": .abandon(reason: try c.optional(.reason))
+        case "plan.mirror": try .planMirror(items: c.optional(.items) ?? [], tool: c.optional(.tool))
+        case "run.hide": try .hide(c.optional(.hidden) ?? true)
+        case "run.abandon": try .abandon(reason: c.optional(.reason))
         default: throw UnknownOp(op: name)
-        }
-    }
-
-    /// What the op writes after the keys every line has. A nil is left out.
-    var fields: [(Key, (any Encodable)?)] {
-        switch op {
-        case .meta(let title, let project, let harness, let host, let cwd, let sessionTitle, let repo, let branch):
-            [(.title, title), (.project, project), (.harness, harness), (.host, host), (.cwd, cwd), (.sessionTitle, sessionTitle), (.repo, repo),
-             (.branch, branch)]
-        case .add(let spec): [(.task, spec.id), (.title, spec.title), (.effort, spec.effort), (.importance, spec.importance), (.steps, spec.steps)]
-        case .start(let t): [(.task, t)]
-        case .progress(let t, let step, let total, let fraction, let note):
-            [(.task, t), (.step, step), (.steps, total), (.fraction, fraction), (.note, note)]
-        case .wait(let t, let a, let reason, let note, let options):
-            [(.task, t), (.attempt, a), (.waitFor, reason), (.note, note), (.options, options?.isEmpty == false ? options : nil)]
-        case .done(let t, let evidence): [(.task, t), (.evidence, evidence)]
-        case .fail(let t, let reason, let instead): [(.task, t), (.reason, reason), (.instead, instead)]
-        case .skip(let t, let reason), .cancel(let t, let reason): [(.task, t), (.reason, reason)]
-        case .attempt(let a):
-            [(.attempt, a.key), (.kind, a.kind), (.agentType, a.agentType), (.model, a.model), (.provider, a.provider), (.tag, a.tag),
-             (.parent, a.parentKey), (.title, a.title)]
-        case .activity(let a, let at, let tokens): [(.attempt, a), (.at, at), (.tokens, tokens)]
-        case .attemptEnd(let a, let outcome): [(.attempt, a), (.outcome, outcome)]
-        case .stop(let blocked): [(.blocked, blocked ? true : nil)]
-        case .resume, .end: []
-        case .planMirror(let items, let tool): [(.items, items), (.tool, tool)]
-        case .hide(let hidden): [(.hidden, hidden)]
-        case .abandon(let reason): [(.reason, reason)]
         }
     }
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: Key.self)
-        for case (let key, let value?) in [(.v, Self.version), (.ts, at), (.run, run), (.src, source), (.op, op.name)] + fields {
+        let wire = op.wire
+        for case (let key, let value?) in [(.v, Self.version), (.ts, at), (.run, run), (.src, source), (.op, wire.name)] + wire.fields {
             try c.encode(value, forKey: key)
+        }
+    }
+}
+
+extension TaskEvent.Op {
+    /// What a line calls the op, and what it carries after the keys every line has. A nil is left out.
+    var wire: (name: String, fields: [(TaskEvent.Key, (any Encodable)?)]) {
+        switch self {
+        case .meta(let title, let project, let harness, let host, let cwd, let sessionTitle, let repo, let branch):
+            ("run.meta", [(.title, title), (.project, project), (.harness, harness), (.host, host), (.cwd, cwd), (.sessionTitle, sessionTitle),
+                          (.repo, repo), (.branch, branch)])
+        case .add(let spec):
+            ("task.add", [(.task, spec.id), (.title, spec.title), (.effort, spec.effort), (.importance, spec.importance), (.steps, spec.steps)])
+        case .start(let t): ("task.start", [(.task, t)])
+        case .progress(let t, let step, let total, let fraction, let note):
+            ("task.progress", [(.task, t), (.step, step), (.steps, total), (.fraction, fraction), (.note, note)])
+        case .wait(let t, let a, let reason, let note, let options):
+            ("task.wait", [(.task, t), (.attempt, a), (.waitFor, reason), (.note, note), (.options, options?.isEmpty == false ? options : nil)])
+        case .done(let t, let evidence): ("task.done", [(.task, t), (.evidence, evidence)])
+        case .fail(let t, let reason, let instead): ("task.fail", [(.task, t), (.reason, reason), (.instead, instead)])
+        case .skip(let t, let reason): ("task.skip", [(.task, t), (.reason, reason)])
+        case .cancel(let t, let reason): ("task.cancel", [(.task, t), (.reason, reason)])
+        case .attempt(let a):
+            ("attempt.upsert", [(.attempt, a.key), (.kind, a.kind), (.agentType, a.agentType), (.model, a.model), (.provider, a.provider), (.tag, a.tag),
+                                (.parent, a.parentKey), (.title, a.title)])
+        case .activity(let a, let at, let tokens): ("attempt.activity", [(.attempt, a), (.at, at), (.tokens, tokens)])
+        case .attemptEnd(let a, let outcome): ("attempt.end", [(.attempt, a), (.outcome, outcome)])
+        case .stop(let blocked): ("run.stop", [(.blocked, blocked ? true : nil)])
+        case .resume: ("run.resume", [])
+        case .end: ("run.end", [])
+        case .planMirror(let items, let tool): ("plan.mirror", [(.items, items), (.tool, tool)])
+        case .hide(let hidden): ("run.hide", [(.hidden, hidden)])
+        case .abandon(let reason): ("run.abandon", [(.reason, reason)])
         }
     }
 }

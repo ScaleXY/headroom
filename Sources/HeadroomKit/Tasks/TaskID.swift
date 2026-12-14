@@ -23,6 +23,9 @@ public enum TaskPath {
         return (1..<max(1, parts.count)).map { parts[..<$0].joined(separator: "/") }
     }
 
+    /// Whether `other` is `path` or beneath it.
+    public static func contains(_ path: String, _ other: String) -> Bool { other == path || other.hasPrefix(path + "/") }
+
     public static func isValid(_ path: String) -> Bool {
         guard !path.isEmpty, path.count <= maxLength else { return false }
         return components(path).allSatisfy { part in
