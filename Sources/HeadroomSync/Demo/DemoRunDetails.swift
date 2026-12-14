@@ -17,7 +17,8 @@ extension DemoRecords {
             (r.etaLowSeconds, r.etaHighSeconds) = (20 * 60, 35 * 60)
             r.limitOutlook = TaskLimitOutlook(provider: .claude, pauseAt: at(30), resumeAt: at(80), finishAt: at(105), tokensNeeded: 1_100_000,
                                               roomTokens: 600_000, share: 0.62)
-            let shares = ["schema": 0.16, "api/client": 0.08, "api/routes/cart": 0.1, "api/routes/refunds/partial": 0.05, "api/routes/refunds/webhooks": 0.07,
+            let shares = ["schema": 0.16, "api/client": 0.08, "api/routes/cart": 0.1, "api/routes/refunds/partial": 0.05,
+                          "api/routes/refunds/webhooks": 0.07,
                           "api/routes/refunds/audit": 0.04, "api/routes/receipts": 0.08, "api/auth": 0.08, "tests": 0.24, "docs": 0.1]
             for i in r.nodes.indices { r.nodes[i].share = shares[r.nodes[i].id] ?? 0 }
         case "demo-limit":

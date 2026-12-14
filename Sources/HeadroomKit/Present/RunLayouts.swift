@@ -25,10 +25,12 @@ extension RunView {
 
     func page(showDone: Bool = false, opened: Set<String> = []) -> RunPageModel {
         let (groups, open, done, more) = groups(showDone: showDone, opened: opened), unsent = d?.moreRows ?? 0
-        let title = r.left || phase == .yourTurn ? "What's left" : r.isSettled ? "Didn't finish" : !planned ? "Agents" : r.mirrored ? "Open steps" : "Open tasks"
+        let title = r.left || phase == .yourTurn ? "What's left" : r.isSettled ? "Didn't finish"
+            : !planned ? "Agents" : r.mirrored ? "Open steps" : "Open tasks"
         let charted = !r.isSettled && (d == nil || (!away && r.nodes.contains { $0.startedAt != nil }))
         return RunPageModel(status: status, line: pageLine, facts: facts, limit: limit, groups: groups, groupsTitle: title, openCount: open + unsent,
-                            doneCount: done, showDone: showDone && done > 0, moreOpen: more + unsent, lanes: charted ? lanes : nil, listsDone: d == nil)
+                            doneCount: done, showDone: showDone && done > 0, moreOpen: more + unsent, lanes: charted ? lanes : nil,
+                            listsDone: d == nil)
     }
 
     // MARK: Status
@@ -81,7 +83,9 @@ extension RunView {
     /// The figures beside the percent: when it's done, the must-haves, the tokens; or how long it's
     /// worked; or, settled, how long it took and what it cost.
     private var facts: [RunFactModel] {
-        func fact(_ label: String, _ value: String?) -> RunFactModel? { value.map { RunFactModel(label: label, value: $0, mustHave: label == "Must-haves") } }
+        func fact(_ label: String, _ value: String?) -> RunFactModel? {
+            value.map { RunFactModel(label: label, value: $0, mustHave: label == "Must-haves") }
+        }
         if r.isSettled {
             return [fact("Worked", receipt?.duration), fact("Tokens", receipt?.tokens),
                     fact("Cost", receipt?.cost?.replacingOccurrences(of: "about ", with: "~"))].compactMap { $0 }
@@ -102,10 +106,11 @@ extension RunView {
     /// pause still ahead, its finish the run's own forecast when the window has none.
     var limit: RunLimitModel? {
         guard !r.isSettled, !away, let o = r.limitOutlook else { return nil }
-        let using = o.share.flatMap { share in
-            share <= 0 ? nil : "Using \(d == nil ? NumberFormat.percent(min(share, 1)) : "\(Int((share * 100).rounded()))%") of what \(o.provider.displayName) is spending now"
+        var using: String?, needs: String?
+        if let share = o.share, share > 0 {
+            let percent = d == nil ? NumberFormat.percent(min(share, 1)) : "\(Int((share * 100).rounded()))%"
+            using = "Using \(percent) of what \(o.provider.displayName) is spending now"
         }
-        var needs: String?
         if let need = o.tokensNeeded, d == nil ? need > 0 : o.roomTokens != nil {
             needs = "needs about \(NumberFormat.tokens(need)) more tokens"
                 + (o.roomTokens.map { ", the window has room for \(NumberFormat.tokens(max($0, 0)))" } ?? "")
@@ -133,7 +138,9 @@ extension RunView {
         let byID = Dictionary(r.nodes.map { ($0.id, $0) }, uniquingKeysWith: { $1 })
         func parent(_ n: TaskNode?) -> TaskNode? { n?.parent.flatMap { byID[$0] } }
         func isDone(_ n: TaskNode) -> Bool { n.state == .done || (r.isSettled && n.state == .skipped && n.replacedBy == nil) }
-        func rows(_ nodes: some Sequence<TaskNode>) -> [RunRowModel] { nodes.map { row($0, opened: opened.contains(RunsPresenter.rowKey(run: r.id, row: $0.id))) } }
+        func rows(_ nodes: some Sequence<TaskNode>) -> [RunRowModel] {
+            nodes.map { row($0, opened: opened.contains(RunsPresenter.rowKey(run: r.id, row: $0.id))) }
+        }
         let done = leaves.filter(isDone)
         // Live: what's still open, and apart from it what failed. Settled: whatever didn't finish.
         let listed = r.isSettled && !r.left ? leaves.filter { !isDone($0) } : open
@@ -153,7 +160,8 @@ extension RunView {
         }
         if !failed.isEmpty {
             // The first few; the count says how many in all.
-            groups.append(RunGroupModel(id: "~failed", title: failed.count > 3 ? "Didn't finish · \(failed.count)" : "Didn't finish", rows: rows(failed.prefix(3))))
+            groups.append(RunGroupModel(id: "~failed", title: failed.count > 3 ? "Didn't finish · \(failed.count)" : "Didn't finish",
+                                        rows: rows(failed.prefix(3))))
         }
         if showDone, !done.isEmpty { groups.append(RunGroupModel(id: "~done", title: "Done", rows: rows(done))) }
         // The jobs this session finished before this one: one row each, folded under "This session".
@@ -196,13 +204,14 @@ extension RunView {
         func line(_ label: String, _ value: String?) -> RunDetailLine? {
             value?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty.map { RunDetailLine(label: label, value: $0) }
         }
-        let a = n.attempts, agents = a.count > 0 ? RunWords.count(a.count, "agent") + " · " + (a.retries == 0 ? "no retries" : RunWords.retries(a.retries)) : nil
+        let a = n.attempts, retries = a.retries == 0 ? "no retries" : RunWords.retries(a.retries)
+        let took = dotted(Self.atLeastAMinute(n.workingSeconds), a.count > 0 ? RunWords.count(a.count, "agent") + " · " + retries : nil)
         let lines = [line(n.asks ? "Asking" : n.yours ? "Yours" : "Waiting", n.state == .waiting ? n.waitNote : nil), line("Evidence", n.evidence),
                      line("Replaced by", n.replacedBy.map(name(of:))),
                      line(n.dropped ? "Reason" : "Failed because", n.dropped || n.lost ? n.failure : nil),
                      line("Note", n.note != n.evidence ? n.note : nil),
                      line("Outcome", unconfirmed ? "Inferred from its agents ending, not reported" : nil),
-                     line(n.state.isTerminal ? "Took" : "So far", dotted(Self.atLeastAMinute(n.workingSeconds), agents))].compactMap { $0 }
+                     line(n.state.isTerminal ? "Took" : "So far", took)].compactMap { $0 }
         return lines.isEmpty || n.tokens <= 0 ? lines : lines + [RunDetailLine(label: "Tokens", value: NumberFormat.tokens(n.tokens))]
     }
 
@@ -270,15 +279,18 @@ extension RunView {
         /// Forecast from `from` to `to`, broken by the pause.
         func ahead(_ kind: RunLanesModel.BarKind, from: Double, to: Double) -> [Bar] {
             guard to > from + 0.002 else { return [] }
-            let pieces = band.map { $0.lowerBound < to && $0.upperBound > from ? [(from, $0.lowerBound), ($0.upperBound, to)] : [(from, to)] } ?? [(from, to)]
+            let pieces = band.map { $0.lowerBound < to && $0.upperBound > from ? [(from, $0.lowerBound), ($0.upperBound, to)] : [(from, to)] }
+                ?? [(from, to)]
             return pieces.filter { $0.0 < $0.1 }.map { Bar(kind: kind, start: $0.0, end: $0.1) }
         }
         /// Worked from when it began until `turned`, then `kind` until now.
         func worked(_ n: TaskNode, until turned: Date? = nil, then kind: RunLanesModel.BarKind) -> [Bar] {
             guard let began = n.startedAt.map(at) else { return [] }
             let stop = max(nowF, began + 0.01)
-            guard let turned = turned.map(at), turned > began + 0.004, turned < stop - 0.004 else { return [Bar(kind: kind, start: began, end: stop)] }
-            return [Bar(kind: .running, start: began, end: turned), Bar(kind: kind, start: turned, end: stop)]
+            if let turned = turned.map(at), turned > began + 0.004, turned < stop - 0.004 {
+                return [Bar(kind: .running, start: began, end: turned), Bar(kind: kind, start: turned, end: stop)]
+            }
+            return [Bar(kind: kind, start: began, end: stop)]
         }
 
         func lane(_ n: TaskNode) -> RunLanesModel.Lane {
@@ -298,7 +310,8 @@ extension RunView {
                  worked(n, until: pause?.from ?? moved, then: .held) + (band.map { forecastEnd > $0.upperBound } ?? false ? forecast : []))
             // Quiet, or waiting on something else: amber from when it last moved.
             case .running, .waiting:
-                (n.stale ? "Quiet" + (moved.map { " " + p.since($0) } ?? "") : "Waiting", n.stale ? tone : .quiet, worked(n, until: moved, then: .held))
+                (n.stale ? "Quiet" + (moved.map { " " + p.since($0) } ?? "") : "Waiting", n.stale ? tone : .quiet,
+                 worked(n, until: moved, then: .held))
             case .parked:
                 ("Parked", .quiet, n.startedAt.map(at).map { [Bar(kind: .held, start: $0, end: max(moved.map(at) ?? $0, $0 + 0.01))] } ?? [])
             // Not started: the stretch it's forecast to need, at the end of the forecast.
@@ -312,10 +325,13 @@ extension RunView {
         if !closed.isEmpty {
             func broke(_ n: TaskNode) -> Bool { n.state == .failed && n.replacedBy == nil }
             let failed = closed.count(where: broke)
-            let bars = closed.compactMap { n in
-                n.startedAt.map { Bar(kind: broke(n) ? .failed : .done, start: at($0), end: max(at(n.endedAt ?? n.lastActivityAt ?? $0), at($0) + 0.008)) }
+            let bars = closed.compactMap { n -> Bar? in
+                guard let began = n.startedAt else { return nil }
+                return Bar(kind: broke(n) ? .failed : .done, start: at(began),
+                           end: max(at(n.endedAt ?? n.lastActivityAt ?? began), at(began) + 0.008))
             }
-            lanes.append(.init(id: "~done", title: "\(closed.count + (r.finishedEarlier ?? 0)) finished", status: failed > 0 ? "\(failed) failed" : nil,
+            lanes.append(.init(id: "~done", title: "\(closed.count + (r.finishedEarlier ?? 0)) finished",
+                               status: failed > 0 ? "\(failed) failed" : nil,
                                statusTone: .alert, tone: .quiet, glyph: failed > 0 ? .failed : .done, bars: bars))
         }
 
@@ -324,7 +340,8 @@ extension RunView {
         if let pause { ticks += [pause.from, pause.to].map { .init(label: clock($0), at: at($0), kind: .limit) } }
         if let finish, forecastEnd > nowF { ticks.append(.init(label: "~" + clock(finish), at: forecastEnd, kind: .finish)) }
         // At most about five: whole hours, or whole days (named) for a run that spans days.
-        let hours = [1, 2, 3, 6, 12, 24, 48, 168].first { span / Double($0 * 3600) <= 5 } ?? 168, unit: Calendar.Component = hours >= 24 ? .day : .hour
+        let hours = [1, 2, 3, 6, 12, 24, 48, 168].first { span / Double($0 * 3600) <= 5 } ?? 168
+        let unit: Calendar.Component = hours >= 24 ? .day : .hour
         var plain: [RunLanesModel.Tick] = []
         var next = p.calendar.dateInterval(of: unit, for: start)?.end
         while let h = next, h < end {
@@ -334,8 +351,8 @@ extension RunView {
         }
         // A label needs about 9% of the width; keep the important ones.
         for t in plain where !ticks.contains(where: { abs($0.at - t.at) < 0.1 }) { ticks.append(t) }
-        return RunLanesModel(lanes: lanes, now: nowF, pause: band, finish: finish != nil && forecastEnd > nowF ? forecastEnd : nil, ticks: ticks.sorted { $0.at < $1.at },
-                             moreLanes: max(0, open.count - Self.laneCap))
+        return RunLanesModel(lanes: lanes, now: nowF, pause: band, finish: finish != nil && forecastEnd > nowF ? forecastEnd : nil,
+                             ticks: ticks.sorted { $0.at < $1.at }, moreLanes: max(0, open.count - Self.laneCap))
     }
 }
 
@@ -345,7 +362,8 @@ extension RunView {
         var line = RunLineModel(key: status.key, keyTone: workTone, detail: status.detail, figure: hero.number + hero.unit, time: hero.side)
         // "3 open · 1 for you · must-haves done".
         func open(_ yours: Int = 0, done: Bool) -> String? {
-            dotted(openCount > 0 ? "\(openCount) open" : nil, yours > 0 ? RunWords.forYou(yours) : nil, done && r.mustHavesDone ? RunWords.mustHavesDone : nil)
+            dotted(openCount > 0 ? "\(openCount) open" : nil, yours > 0 ? RunWords.forYou(yours) : nil,
+                   done && r.mustHavesDone ? RunWords.mustHavesDone : nil)
         }
         switch phase {
         case .working: break

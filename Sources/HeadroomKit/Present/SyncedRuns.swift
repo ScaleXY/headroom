@@ -72,7 +72,8 @@ extension RunsPresenter {
             let part = zip(leaves, weights).dropFirst(start).prefix(size), w = part.reduce(0) { $0 + $1.1 / sum }
             // The most pressing member speaks for a merged block.
             let lead = part.map(\.0).min { $0.attention < $1.attention }!, critical = part.contains { $0.0.importance == .critical }
-            return .init(weight: Self.share(w, places: 1000), fill: Self.share(w > 0 ? part.reduce(0) { $0 + $1.1 / sum * fill($1.0) } / w : 0, places: 100),
+            return .init(weight: Self.share(w, places: 1000),
+                         fill: Self.share(w > 0 ? part.reduce(0) { $0 + $1.1 / sum * fill($1.0) } / w : 0, places: 100),
                          state: lead.state, waitReason: lead.state == .waiting ? lead.waitReason : nil, stale: lead.stale,
                          importance: critical ? .critical : lead.importance)
         }
@@ -110,8 +111,8 @@ extension RunsPresenter {
             if steps == nil, depth == Self.maxDepth, case let rolled = subtree(i).dropFirst(), !rolled.isEmpty {
                 steps = TaskSteps(done: rolled.count { nodes[$0].state.isTerminal }, total: rolled.count)
             }
-            return RunDigest.Row(title: String(n.title.prefix(Self.maxTitle)), state: n.replacedBy != nil ? .skipped : n.state, waitReason: n.waitReason, stale: n.stale, depth: depth,
-                                 steps: steps, importance: n.importance, quiet: n.quiet,
+            return RunDigest.Row(title: String(n.title.prefix(Self.maxTitle)), state: n.replacedBy != nil ? .skipped : n.state,
+                                 waitReason: n.waitReason, stale: n.stale, depth: depth, steps: steps, importance: n.importance, quiet: n.quiet,
                                  startedAt: n.startedAt, endedAt: n.endedAt, lastActivityAt: n.lastActivityAt,
                                  estimate: n.state.isTerminal ? nil : Self.share(n.progress.estimate, places: 100))
         }
@@ -121,7 +122,8 @@ extension RunsPresenter {
     /// A run on a Mac that now waits for an answer: the question when the Mac shares it, else
     /// where to answer it. Either way it says which Mac.
     public func needsInputAlert(_ d: RunDigest) -> RunAlertCopy {
-        RunAlertCopy(title: RunWords.alertNeedsInput(RunView(self, d).title), body: d.question?.text.nonEmpty.map { "On \(d.mac): " + $0 } ?? "Answer it on \(d.mac)")
+        RunAlertCopy(title: RunWords.alertNeedsInput(RunView(self, d).title),
+                     body: d.question?.text.nonEmpty.map { "On \(d.mac): " + $0 } ?? "Answer it on \(d.mac)")
     }
 
     /// A run that finished, failed or finished with failures.

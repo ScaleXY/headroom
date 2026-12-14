@@ -55,7 +55,8 @@ public struct RunPublishGate: Sendable {
 
     /// The runs to put in the device payload now, and, when a newer version is being held back,
     /// how long until it may go.
-    public mutating func pass(_ fresh: [RunSummaryPayload]?, now: Date, force: Bool = false) -> (runs: [RunSummaryPayload]?, retryAfter: TimeInterval?) {
+    public mutating func pass(_ fresh: [RunSummaryPayload]?, now: Date,
+                              force: Bool = false) -> (runs: [RunSummaryPayload]?, retryAfter: TimeInterval?) {
         guard fresh != published else { return (published, nil) }
         let old = published ?? [], new = fresh ?? []
         let namesRemoved = old.contains(where: \.includesNames) && !new.contains(where: \.includesNames)

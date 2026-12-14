@@ -74,8 +74,8 @@ public struct AccountReader: Sendable {
         return MergedAccount(
             id: id, provider: provider, accountKey: accountKey, email: Self.newest(live, \.email), label: "", shortLabel: "",
             deviceIDs: macs.sorted { (devices[$0]?.lastSeenAt ?? .distantPast) > (devices[$1]?.lastSeenAt ?? .distantPast) },
-            sourceDevice: chosen.map { _ in device?.name ?? "Mac" }, reading: rolled?.reading, projected: rolled?.projected ?? false, history: history,
-            activity: Self.mergeActivity(g.activity), fault: Self.newest(faulty, \.fault),
+            sourceDevice: chosen.map { _ in device?.name ?? "Mac" }, reading: rolled?.reading, projected: rolled?.projected ?? false,
+            history: history, activity: Self.mergeActivity(g.activity), fault: Self.newest(faulty, \.fault),
             deviceFaults: Dictionary(live.compactMap { e in e.payload.fault.map { (e.deviceID, $0) } }, uniquingKeysWith: { $1 }),
             smoothedState: chosen?.payload.shownState, smoothedStates: chosen?.payload.shownStates ?? [:], policy: device?.policy ?? .standard,
             planMonthlyOverride: device?.planPriceOverrides[provider.rawValue], outage: device?.outages[provider.rawValue],
@@ -160,7 +160,8 @@ public struct AccountReader: Sendable {
     private static func fold<T>(_ lists: [[T]], by time: KeyPath<T, Date>, within slack: Double, keep: Int, merge: (inout T, T) -> Void) -> [T] {
         var out: [T] = []
         for x in lists.joined().sorted(by: { $0[keyPath: time] < $1[keyPath: time] }) {
-            if let i = out.lastIndex(where: { abs($0[keyPath: time].timeIntervalSince(x[keyPath: time])) <= slack }) { merge(&out[i], x) } else { out.append(x) }
+            let near = out.lastIndex { abs($0[keyPath: time].timeIntervalSince(x[keyPath: time])) <= slack }
+            if let near { merge(&out[near], x) } else { out.append(x) }
         }
         return Array(out.suffix(keep))
     }
@@ -185,27 +186,14 @@ public struct AccountReader: Sendable {
 
     /// The distinct days of one provider account, keeping the local Mac's copy when it has one.
     static func distinctActivityDays(_ days: [Envelope<ActivityDayPayload>], preferring deviceID: String? = nil) -> [Envelope<ActivityDayPayload>] {
-        var mirrored: Set<[String]> = []
-        for group in Dictionary(grouping: days, by: \.payload.day).values {
-            for (i, a) in group.enumerated() {
-                for b in group[(i + 1)...] where a.deviceID != b.deviceID && a.payload.slots == b.payload.slots
-                    && a.payload.slots.filter({ $0.tokens.total > 0 }).count >= 8 {
-                    mirrored.insert([a.deviceID, b.deviceID].sorted())
-                }
-            }
+        typealias Day = Envelope<ActivityDayPayload>
+        func same(_ a: Day, _ b: Day) -> Bool { a.payload.day == b.payload.day && a.deviceID != b.deviceID && a.payload.slots == b.payload.slots }
+        let busy = days.filter { $0.payload.slots.count { $0.tokens.total > 0 } >= 8 }
+        let mirrors = Set(busy.flatMap { a in days.filter { same(a, $0) }.map { [a.deviceID, $0.deviceID] } })
+        let ordered = days.sorted { ($0.deviceID == deviceID ? 0 : 1, $0.deviceID) < ($1.deviceID == deviceID ? 0 : 1, $1.deviceID) }
+        return ordered.reduce(into: []) { kept, d in
+            if !kept.contains(where: { same($0, d) && mirrors.contains([$0.deviceID, d.deviceID]) }) { kept.append(d) }
         }
-        var kept: [Envelope<ActivityDayPayload>] = []
-        let ordered = days.sorted { a, b in
-            if (a.deviceID == deviceID) != (b.deviceID == deviceID) { return a.deviceID == deviceID }
-            return a.deviceID < b.deviceID
-        }
-        for d in ordered {
-            let mirror = kept.contains { k in
-                k.payload.day == d.payload.day && mirrored.contains([k.deviceID, d.deviceID].sorted()) && k.payload.slots == d.payload.slots
-            }
-            if !mirror { kept.append(d) }
-        }
-        return kept
     }
 
     // MARK: Time

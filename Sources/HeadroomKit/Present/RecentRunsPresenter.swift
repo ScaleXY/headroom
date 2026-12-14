@@ -41,8 +41,8 @@ extension RunRecord {
     public init(_ r: TaskRun) {
         let p = RunsPresenter(now: r.updatedAt), v = RunView(p, r), (tasks, note) = v.tally
         self.init(id: r.id, title: p.label(r), project: r.project, harness: r.harness, startedAt: r.startedAt, endedAt: r.updatedAt, state: r.state,
-                  abandoned: r.abandoned, hidden: r.hidden, tokens: r.tokens, tokensByModel: r.tokensByModel, time: r.time, tasks: tasks, tasksNote: note,
-                  left: r.left ? true : nil, percent: v.percent)
+                  abandoned: r.abandoned, hidden: r.hidden, tokens: r.tokens, tokensByModel: r.tokensByModel, time: r.time, tasks: tasks,
+                  tasksNote: note, left: r.left ? true : nil, percent: v.percent)
     }
 }
 

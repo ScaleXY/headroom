@@ -126,10 +126,12 @@ public struct RunsPresenter: Sendable {
             return (a.phase, a.r.attention, b.r.updatedAt, a.r.id) < (b.phase, b.r.attention, a.r.updatedAt, b.r.id)
         }
         let settled = newest(all.filter { $0.phase == .settled }), today = calendar.startOfDay(for: now)
-        let days = [("today", RunWords.today, settled.filter { $0.r.updatedAt >= today }), ("yesterday", RunWords.yesterday, settled.filter { $0.r.updatedAt < today })]
+        let days = [("today", RunWords.today, settled.filter { $0.r.updatedAt >= today }),
+                    ("yesterday", RunWords.yesterday, settled.filter { $0.r.updatedAt < today })]
             .filter { !$0.2.isEmpty }
             .map { id, title, all in
-                (id: id, title: title, all: all, short: all.filter(\.short), long: all.filter { !$0.short }.prefix(allRecent ? Self.recentExpandedCap : Self.recentCap))
+                (id: id, title: title, all: all, short: all.filter(\.short),
+                 long: all.filter { !$0.short }.prefix(allRecent ? Self.recentExpandedCap : Self.recentCap))
             }
         let cards = make(live + days.flatMap { $0.long + $0.short }, expanded: expanded, opened: opened)
 
@@ -140,7 +142,8 @@ public struct RunsPresenter: Sendable {
             let outcomes = RunOutcomes(d.all), worked = d.all.reduce(0) { $0 + $1.worked }
             return RunDaySection(id: d.id, title: d.title, summary: total(RunWords.runs(d.all.count), worked: worked, cost: outcomes.cost),
                                  cards: d.long.map(cards), more: d.all.count - d.short.count - d.long.count, short: d.short.map(cards),
-                                 shortLine: d.short.isEmpty ? nil : total(RunWords.shortSessions(d.short.count), worked: d.short.reduce(0) { $0 + $1.worked },
+                                 shortLine: d.short.isEmpty ? nil
+                                     : total(RunWords.shortSessions(d.short.count), worked: d.short.reduce(0) { $0 + $1.worked },
                                                                           cost: RunOutcomes(d.short).cost),
                                  runs: d.all.count, worked: worked, cost: outcomes.cost, outcomes: outcomes)
         }

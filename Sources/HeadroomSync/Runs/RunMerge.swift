@@ -3,9 +3,6 @@ import HeadroomKit
 
 /// Every Mac's runs in one list for the Runs section, each labelled with its Mac's name.
 public enum RunMerge {
-    /// A Mac not heard from for this long (or asleep, or quit) can't vouch for its live runs.
-    public static let quietAfter: TimeInterval = AccountReader.recentWindow
-
     /// Live runs on Macs still heard from, most pressing first; then live runs on Macs gone
     /// quiet ("Mac last seen 2h ago"); then finished runs, newest first. Anything not updated in
     /// the last day drops out, as it does on the Mac. Finished runs are priced from `activity`,
@@ -14,7 +11,8 @@ public enum RunMerge {
         var out: [RunDigest] = []
         for d in devices {
             guard let runs = d.payload.runs else { continue }
-            let quiet = d.payload.state != .awake || now.timeIntervalSince(d.lastSeenAt) > quietAfter
+            // A Mac not heard from lately (or asleep, or quit) can't vouch for its live runs.
+            let quiet = d.payload.state != .awake || now.timeIntervalSince(d.lastSeenAt) > AccountReader.recentWindow
             // Worked out once, and only for a Mac with a receipt to price.
             lazy var rates = RunCost.rates(activity, deviceID: d.deviceID, now: now)
             for r in runs where now.timeIntervalSince(r.updatedAt) < RunSummaryBuilder.finishedWindow {

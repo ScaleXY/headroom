@@ -81,7 +81,8 @@ public struct RunDigest: Codable, Sendable, Hashable, Identifiable {
         @Omitted public var estimate: Double? = nil
 
         enum CodingKeys: String, CodingKey {
-            case title, state, waitReason, stale, depth, steps, importance, quiet, startedAt = "a", endedAt = "e", lastActivityAt = "t", estimate = "p"
+            case title, state, waitReason, stale, depth, steps, importance, quiet, startedAt = "a", endedAt = "e", lastActivityAt = "t",
+                estimate = "p"
         }
     }
 
@@ -195,7 +196,8 @@ public struct RunDigest: Codable, Sendable, Hashable, Identifiable {
 
     /// What syncs: everything but what the reader fills in (the Mac, when it was last seen or used, the cost).
     enum CodingKeys: String, CodingKey {
-        case id, harness, state, waitReason, stale, progress, mustHaves, etaSeconds, tokens, warning = "limitWarning", hasDeclaredTasks, startedAt, updatedAt
+        case id, harness, state, waitReason, stale, progress, mustHaves, etaSeconds, tokens, warning = "limitWarning", hasDeclaredTasks, startedAt,
+            updatedAt
         case counts, title, rows, moreRows, finishedRows, finishedEarlier, segments, finishAt, finishLow, finishHigh, workingSeconds = "working"
         case mirrored, abandoned, limit, receipt, question, left, turnSeconds = "turn"
     }

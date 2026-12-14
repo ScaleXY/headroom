@@ -36,7 +36,8 @@ public enum DemoRecords {
         out.devices = [
             device(laptopID, name: "MacBook Pro", model: "Mac15,7", now: now,
                    current: [Provider.claude.rawValue: personal, Provider.codex.rawValue: codexKey], runs: runs(now: now, names: true, set: .laptop)),
-            device(desktopID, name: "Mac Studio", model: "Mac14,13", now: earlier, current: desktop, runs: runs(now: now, names: true, set: .desktop)),
+            device(desktopID, name: "Mac Studio", model: "Mac14,13", now: earlier, current: desktop,
+                   runs: runs(now: now, names: true, set: .desktop)),
         ]
 
         add(&out, claude, key: personal, device: laptopID, now: now)
@@ -101,14 +102,17 @@ public enum DemoRecords {
         return finals.enumerated().map { i, used in
             let end = start.addingTimeInterval(-Double(finals.count - 1 - i) * 7 * 86400)
             let begin = end.addingTimeInterval(-7 * 86400)
-            let samples = (0...14).map { k in UsageSample(time: begin.addingTimeInterval(Double(k) * 12 * 3600), used: min(used, used * Double(k) / 14)) }
+            let samples = (0...14).map(Double.init).map { k in
+                UsageSample(time: begin.addingTimeInterval(k * 12 * 3600), used: min(used, used * k / 14))
+            }
             let ranOut = used >= 1 ? end.addingTimeInterval(-Double(10 + i) * 3600) : nil
             return WeekRecord(start: begin, end: end, scheduledEnd: end, finalUsed: used, ranOutAt: ranOut, sessionHits: i % 3,
                               earlyReset: false, plan: plan, samples: samples)
         }
     }
 
-    static func device(_ id: String, name: String, model: String, now: Date, current: [String: String], runs: [RunSummaryPayload]? = nil) -> DeviceEnvelope {
+    static func device(_ id: String, name: String, model: String, now: Date, current: [String: String],
+                       runs: [RunSummaryPayload]? = nil) -> DeviceEnvelope {
         DeviceEnvelope(deviceID: id, updatedAt: now, lastSeenAt: now,
                        payload: DevicePayload(name: name, model: model, appVersion: "0.4.0", enabledProviders: [.claude, .codex],
                                               currentAccounts: current, sessionWarnAt: 0.75, planPriceOverrides: [:], outages: [:],
@@ -133,8 +137,11 @@ public enum DemoRecords {
         reading.accountKey = key
         let weeks = reading.headline?.windowStart.map { Self.weeks(before: $0, plan: reading.plan?.pill) } ?? []
         let history = history(for: input, weeks: weeks)
-        func record<P>(_ payload: P) -> Envelope<P> { Envelope(deviceID: device, provider: input.provider, accountKey: key, updatedAt: now, payload: payload) }
-        out.live.append(record(PayloadBuilder.live(reading: reading, history: history, fault: input.fault, faultAt: now, isCurrent: true, email: email)))
+        func record<P>(_ payload: P) -> Envelope<P> {
+            Envelope(deviceID: device, provider: input.provider, accountKey: key, updatedAt: now, payload: payload)
+        }
+        out.live.append(record(PayloadBuilder.live(reading: reading, history: history, fault: input.fault, faultAt: now, isCurrent: true,
+                                                   email: email)))
         out.archives.append(record(PayloadBuilder.archive(history)))
     }
 
@@ -142,7 +149,8 @@ public enum DemoRecords {
         let slots = aggregates.map { a -> (provider: Provider, accountKey: String, slot: ActivitySlot) in
             func s(_ v: Int64) -> Int64 { Int64((Double(v) * scale).rounded()) }
             let t = a.tokens
-            let scaled = TokenCounts(newInput: s(t.newInput), cacheWrite5m: s(t.cacheWrite5m), cacheWrite1h: s(t.cacheWrite1h), cacheRead: s(t.cacheRead), output: s(t.output))
+            let scaled = TokenCounts(newInput: s(t.newInput), cacheWrite5m: s(t.cacheWrite5m), cacheWrite1h: s(t.cacheWrite1h),
+                                     cacheRead: s(t.cacheRead), output: s(t.output))
             let c = a.classMicros, classes = [c.input, c.cacheWrite, c.cacheRead, c.output].map(s)
             return (a.provider, key, ActivitySlot(slot: ActivitySlot.slot(for: a.hour), model: a.model, tokens: scaled, micros: s(a.micros),
                                                   unpricedTokens: a.priced ? 0 : s(t.total), classMicros: classes))

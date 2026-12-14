@@ -151,7 +151,8 @@ public actor SyncStore: ModelActor, SyncReading {
     }
 
     public func upsertArchive(deviceID: String, provider: Provider, accountKey: String, payload: AccountArchivePayload, now: Date = Date()) throws {
-        try write(AccountArchiveRecord.self, Envelope(deviceID: deviceID, provider: provider, accountKey: accountKey, updatedAt: now, payload: payload))
+        try write(AccountArchiveRecord.self,
+                  Envelope(deviceID: deviceID, provider: provider, accountKey: accountKey, updatedAt: now, payload: payload))
     }
 
     public func upsertActivity(deviceID: String, provider: Provider, accountKey: String, payload: ActivityDayPayload, now: Date = Date()) throws {
@@ -167,7 +168,8 @@ public actor SyncStore: ModelActor, SyncReading {
         return newest
     }
 
-    private static let recordTypes: [any PayloadRecord.Type] = [DeviceRecord.self, AccountLiveRecord.self, AccountArchiveRecord.self, ActivityDayRecord.self]
+    private static let recordTypes: [any PayloadRecord.Type] = [DeviceRecord.self, AccountLiveRecord.self, AccountArchiveRecord.self,
+                                                                ActivityDayRecord.self]
 
     /// Removes duplicate copies of this Mac's records (run after each import).
     public func dedupe(deviceID: String) throws {
@@ -204,7 +206,8 @@ public actor SyncStore: ModelActor, SyncReading {
         func count<R: PayloadRecord>(_: R.Type) throws -> Int {
             try modelContext.fetchCount(FetchDescriptor(predicate: deviceID.map(R.written)))
         }
-        return (try count(DeviceRecord.self), try count(AccountLiveRecord.self), try count(AccountArchiveRecord.self), try count(ActivityDayRecord.self))
+        return (try count(DeviceRecord.self), try count(AccountLiveRecord.self), try count(AccountArchiveRecord.self),
+                try count(ActivityDayRecord.self))
     }
 
     /// Inserts decoded records as they are (fixtures and tests).

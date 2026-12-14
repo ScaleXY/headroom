@@ -30,18 +30,21 @@ struct RunView {
         for (i, row) in rows.enumerated() {
             parents.removeAll { $0.depth >= row.depth }
             let done = row.state == .done
-            let node = TaskNode(id: "\(i)", title: row.title, parent: parents.last?.id, depth: row.depth, state: row.state, waitReason: row.waitReason,
+            let node = TaskNode(id: "\(i)", title: row.title, parent: parents.last?.id, depth: row.depth, state: row.state,
+                                waitReason: row.waitReason,
                                 stale: row.stale, progress: TaskProgress(done: done ? 1 : 0, inFlight: 0, estimate: row.estimate ?? (done ? 1 : 0)),
                                 importance: row.importance, declared: d.planned, leaf: i + 1 >= rows.count || rows[i + 1].depth <= row.depth,
-                                counted: !row.quiet, steps: row.steps, startedAt: row.startedAt, endedAt: row.endedAt, lastActivityAt: row.lastActivityAt)
+                                counted: !row.quiet, steps: row.steps, startedAt: row.startedAt, endedAt: row.endedAt,
+                                lastActivityAt: row.lastActivityAt)
             nodes.append(node); parents.append(node)
         }
         let finish = d.finishAt ?? d.etaSeconds.map { d.updatedAt.addingTimeInterval($0) }
         self.init(p, TaskRun(id: d.id, title: d.title ?? d.id, harness: d.harness, startedAt: d.startedAt, updatedAt: d.updatedAt, state: d.state,
                              waitReason: d.waitReason, stale: d.stale, progress: d.progress, mustHaves: d.mustHaves,
-                             etaSeconds: finish?.timeIntervalSince(p.now), tokens: d.tokens, scopeChanges: d.receipt?.scopeChanges ?? 0, warning: d.warning,
-                             hasDeclaredTasks: d.planned, nodes: nodes, finishedEarlier: (d.finishedEarlier ?? 0) + (d.finishedRows ?? 0), abandoned: d.abandoned,
-                             time: d.workingSeconds.map { TaskTimeSplit(working: $0) } ?? d.receipt?.time ?? .zero,
+                             etaSeconds: finish?.timeIntervalSince(p.now), tokens: d.tokens, scopeChanges: d.receipt?.scopeChanges ?? 0,
+                             warning: d.warning,
+                             hasDeclaredTasks: d.planned, nodes: nodes, finishedEarlier: (d.finishedEarlier ?? 0) + (d.finishedRows ?? 0),
+                             abandoned: d.abandoned, time: d.workingSeconds.map { TaskTimeSplit(working: $0) } ?? d.receipt?.time ?? .zero,
                              etaHighSeconds: d.finishHigh?.timeIntervalSince(p.now), limitOutlook: d.limit, mirrored: d.mirrored, left: d.left,
                              turnSeconds: d.turnSeconds), d)
     }
@@ -176,12 +179,16 @@ struct RunView {
         let page = page(showDone: showDone, opened: opened), (glyph, tone) = look
         let started = sayStart ? " · " + TimeFormat.shortDayTime(r.startedAt, now: p.now, calendar: p.calendar, locale: p.locale) : ""
         return RunCardModel(id: r.id, title: title + started, subtitle: subtitle, stateText: stateText, glyph: glyph, tone: tone, live: !r.isSettled,
-                            declared: planned, needsInput: phase == .asks, provider: TaskLimits.provider(named: r.harness), bar: planned ? r.progress : nil,
-                            headline: planned ? figure : counts.total == 0 ? "No agents yet" : "\(counts.finished) of \(counts.total) \(noun(counts.total)) finished",
+                            declared: planned, needsInput: phase == .asks, provider: TaskLimits.provider(named: r.harness),
+                            bar: planned ? r.progress : nil,
+                            headline: planned ? figure : counts.total == 0 ? "No agents yet"
+                                : "\(counts.finished) of \(counts.total) \(noun(counts.total)) finished",
                             // The limit's forecast says what the warning does, with times.
-                            warning: page.limit != nil || away ? nil : r.warning, rows: countsRow.map { [$0] } ?? [], segments: segments, counts: countsText,
+                            warning: page.limit != nil || away ? nil : r.warning, rows: countsRow.map { [$0] } ?? [], segments: segments,
+                            counts: countsText,
                             question: question, receipt: receipt, actions: d == nil ? RunsPresenter.actions(r) : .none, hero: hero, verdict: verdict,
-                            rowsTitle: !planned ? "Agents" : r.mirrored ? "Steps" : "Tasks", page: page, mac: d?.mac, phase: phase, line: line, worked: worked,
+                            rowsTitle: !planned ? "Agents" : r.mirrored ? "Steps" : "Tasks", page: page, mac: d?.mac, phase: phase, line: line,
+                            worked: worked,
                             cost: cost, percent: percent, updatedAt: r.updatedAt, lead: lead)
     }
 
@@ -196,7 +203,8 @@ struct RunView {
     /// The work of a run synced without names, in one line.
     private var countsRow: RunRowModel? {
         guard let d, d.rows == nil, counts.total > 0 else { return nil }
-        let (glyph, tone): (RunGlyph, RunTone) = counts.needsInput > 0 && d.lastSeen == nil ? (.needsInput, .alert) : counts.failed > 0 ? (.failed, .alert)
+        let (glyph, tone): (RunGlyph, RunTone) = counts.needsInput > 0 && d.lastSeen == nil ? (.needsInput, .alert)
+            : counts.failed > 0 ? (.failed, .alert)
             : counts.running > 0 && d.lastSeen == nil ? (.running, .progress) : (.done, .quiet)
         return RunRowModel(id: "~counts", kind: .counts, glyph: glyph, tone: tone, title: counts.line)
     }
@@ -222,24 +230,22 @@ struct RunView {
     /// The seconds left and when it's done ("~11:45 AM", "10:15–10:35 AM"), while a plan is under way.
     var forecast: (left: Double, done: String)? {
         guard planned, moving else { return nil }
-        func clocks(_ at: Date, _ low: Date?, _ high: Date?) -> String {
+        func clocks(_ at: Date, _ low: Date? = nil, _ high: Date? = nil) -> String {
             guard let low, let high, case let (a, b) = (p.clock(low), p.clock(high)), a != b else { return "~" + p.clock(at) }
             // One meridiem when both share it.
             let shared = [" AM", " PM"].first { a.hasSuffix($0) && b.hasSuffix($0) }
             return String(a.dropLast(shared?.count ?? 0)) + "–" + b
         }
-        if let d {
-            guard let finish = d.limit?.finishAt ?? d.finishAt, finish > p.now else { return nil }
-            let range = d.limit?.finishAt == nil
-            return (finish.timeIntervalSince(p.now), clocks(finish, range ? d.finishLow : nil, range ? d.finishHigh : nil))
-        }
         // The window will pause it: the time left counts the pause.
-        if let o = r.limitOutlook, o.pauseAt != nil, let finish = o.finishAt, finish > p.now { return (finish.timeIntervalSince(p.now), clocks(finish, nil, nil)) }
+        if let o = r.limitOutlook, let finish = o.finishAt, d != nil || (o.pauseAt != nil && finish > p.now) {
+            return finish > p.now ? (finish.timeIntervalSince(p.now), clocks(finish)) : nil
+        }
+        if let d { return d.finishAt.flatMap { $0 > p.now ? ($0.timeIntervalSince(p.now), clocks($0, d.finishLow, d.finishHigh)) : nil } }
         func inFives(_ s: Double, _ rule: FloatingPointRoundingRule) -> Date { p.now.addingTimeInterval(s < 600 ? s : (s / 300).rounded(rule) * 300) }
         if let lo = r.etaLowSeconds, let hi = r.etaHighSeconds, hi >= lo {
             return ((lo + hi) / 2, clocks(inFives(lo, .down), inFives(lo, .down), inFives(hi, .up)))
         }
-        return r.etaSeconds.map { ($0, clocks(p.now.addingTimeInterval($0), nil, nil)) }
+        return r.etaSeconds.map { ($0, clocks(p.now.addingTimeInterval($0))) }
     }
 
     /// What's happening, in a sentence; then the figures that matter for it.
@@ -249,7 +255,8 @@ struct RunView {
         let gaveWay = replaced.count > 1 ? "\(replaced.count) approaches gave way to others"
             : replaced.first.map { "\($0.title) gave way to \(name(of: $0.replacedBy!))" }
         let more = r.state.isTerminal ? dotted(gaveWay, d == nil ? receipt?.footnote : nil)
-            : dotted(gaveWay, r.mirrored ? RunWords.fromSessionPlan : nil, d == nil && r.mustHavesDone ? RunWords.mustHavesDone : mustHavesText.map { "must-haves " + $0 })
+            : dotted(gaveWay, r.mirrored ? RunWords.fromSessionPlan : nil,
+                     d == nil && r.mustHavesDone ? RunWords.mustHavesDone : mustHavesText.map { "must-haves " + $0 })
         return RunVerdictModel(primary: sentence, secondary: more?.capitalizedFirst)
     }
 
@@ -274,12 +281,14 @@ struct RunView {
             switch r.waitReason ?? .dependency {
             case .input: return nil
             // The forecast says it, or will: a pause a synced run is in has nothing to add.
-            case .limit where limit != nil || (d != nil && r.limitOutlook?.pauseAt != nil && (r.limitOutlook?.resumeAt ?? .distantPast) > p.now): return nil
+            case .limit where limit != nil: return nil
+            case .limit where d != nil && r.limitOutlook?.pauseAt != nil && (r.limitOutlook?.resumeAt ?? .distantPast) > p.now: return nil
             case .limit: return r.warning ?? (d == nil ? RunWords.waitingOnLimit(nil) + "." : nil)
             case .dependency, .you: return RunWords.waitingOnTask + "."
             }
         case .stopped where r.left:
-            return "\(RunWords.tasks(open)) left open when the session ended. " + (mac.map { "Resume it on \($0)." } ?? "Resume it to pick them up, or close the run.")
+            return "\(RunWords.tasks(open)) left open when the session ended. "
+                + (mac.map { "Resume it on \($0)." } ?? "Resume it to pick them up, or close the run.")
         case .stopped:
             if d == nil, open > 0, tasks.allSatisfy({ $0.state.isTerminal || $0.yours }) { return "What's left is yours to do." }
             return "The agent ended its turn with \(RunWords.tasks(open)) open. Reply \(mac.map { "on \($0)" } ?? "in the session") to go on."
@@ -303,19 +312,20 @@ struct RunView {
         if let d {
             return d.segments.map { s in
                 let node = TaskNode(id: "", title: "", state: s.state, waitReason: s.waitReason, stale: s.stale, importance: s.importance)
-                return RunSegment(weight: s.weight, fill: min(max(s.fill, 0), 1), tone: d.lastSeen != nil && !s.state.isTerminal ? .quiet : Self.look(node).1,
-                                  critical: s.importance == .critical)
+                return RunSegment(weight: s.weight, fill: min(max(s.fill, 0), 1),
+                                  tone: d.lastSeen != nil && !s.state.isTerminal ? .quiet : Self.look(node).1, critical: s.importance == .critical)
             }
         }
         let drawn = r.nodes.filter { $0.leaf && $0.counted && $0.share > 0 }, total = drawn.reduce(0) { $0 + $1.share }
         guard planned, !r.isSettled || r.left, drawn.count <= RunsPresenter.maxSegments else { return [] }
         func block(_ n: TaskNode) -> RunSegment {
             let fill: Double = n.state == .done || n.state == .failed ? 1 : n.state == .planned ? 0 : min(max(n.progress.estimate, 0), 1)
-            return RunSegment(weight: n.share / total, fill: fill, tone: n.state == .done ? .progress : Self.look(n).1, critical: n.importance == .critical,
-                              title: n.title, failed: n.state == .failed)
+            return RunSegment(weight: n.share / total, fill: fill, tone: n.state == .done ? .progress : Self.look(n).1,
+                              critical: n.importance == .critical, title: n.title, failed: n.state == .failed)
         }
         let moving: Set<TaskState> = [.running, .waiting]
-        return (drawn.filter(\.state.isTerminal) + drawn.filter { moving.contains($0.state) } + drawn.filter { $0.state == .planned || $0.state == .parked }).map(block)
+        return (drawn.filter(\.state.isTerminal) + drawn.filter { moving.contains($0.state) }
+                + drawn.filter { $0.state == .planned || $0.state == .parked }).map(block)
     }
 
     /// What it's asking, while it needs you: the harness's question, else the waiting task's note;
@@ -347,7 +357,8 @@ struct RunView {
                           retries > 0 ? RunWords.retries(retries) : nil)
         return RunReceiptModel(duration: RunsPresenter.duration(worked),
                                open: RunsPresenter.duration(d?.receipt?.seconds ?? r.updatedAt.timeIntervalSince(r.startedAt)),
-                               tokens: NumberFormat.tokens(r.tokens), cost: cost.map { "about " + NumberFormat.dollars($0, style: d == nil ? .precise : .compact) },
+                               tokens: NumberFormat.tokens(r.tokens),
+                               cost: cost.map { "about " + NumberFormat.dollars($0, style: d == nil ? .precise : .compact) },
                                tasks: tasks, tasksNote: note, time: d?.receipt?.time ?? r.time, footnote: foot)
     }
 
@@ -360,7 +371,8 @@ struct RunView {
         if let receipt = d?.receipt {
             // Counts leave out what doesn't count toward the run; the receipt names failed optional work too.
             let optional = planned ? receipt.optionalFailed : 0
-            return words(planned ? counts.done : counts.finished, of: counts.total + optional, [(counts.failed, "failed"), (optional, "optional failed")])
+            return words(planned ? counts.done : counts.finished, of: counts.total + optional,
+                         [(counts.failed, "failed"), (optional, "optional failed")])
         }
         let all = r.jobNodes.filter { $0.leaf && ($0.declared || !planned || (r.mirrored && $0.counted)) }
         // Worked around: neither done nor failed, and out of the total.
