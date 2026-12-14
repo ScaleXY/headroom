@@ -79,12 +79,9 @@ struct Text {
         CTLineGetTypographicBounds(CTLineCreateWithAttributedString(string), nil, nil, nil)
     }
 
-    /// Cap height of the first run's font, for optical vertical centering.
-    /// (Asking an empty string for an attribute raises.)
-    var capHeight: CGFloat {
-        let font = string.length > 0 ? string.attribute(.font, at: 0, effectiveRange: nil) as? NSFont : nil
-        return (font ?? .systemFont(ofSize: 12)).capHeight
-    }
+    /// The first run's font. (Asking an empty string for an attribute raises.)
+    var font: NSFont { string.length > 0 ? string.attribute(.font, at: 0, effectiveRange: nil) as? NSFont ?? .systemFont(ofSize: 12) : .systemFont(ofSize: 12) }
+    var capHeight: CGFloat { font.capHeight }
 
     /// Draws with the baseline at `y` in a flipped (top-left origin) context.
     func draw(x: CGFloat, baseline y: CGFloat, align: NSTextAlignment = .left, in ctx: CGContext) {
