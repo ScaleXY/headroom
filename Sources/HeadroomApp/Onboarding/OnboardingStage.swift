@@ -11,15 +11,7 @@ struct Stage: Painter {
     let ctx: CGContext
 
     func draw(step: Int) {
-        draw {
-            switch step {
-            case 0: welcome()
-            case 1: providers()
-            case 2: menuBar()
-            case 3: session()
-            default: ready()
-            }
-        }
+        draw([welcome, providers, menuBar, session, ready][step])
     }
 
     /// The wallpaper, with `scene` clipped to it.
