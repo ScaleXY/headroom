@@ -327,6 +327,14 @@ extension CGContext {
         }
     }
 
+    /// Runs `body` at `alpha`, each shape on its own (`layer` fades them as one).
+    func withAlpha(_ alpha: CGFloat, _ body: () -> Void) {
+        saveGState()
+        setAlpha(alpha)
+        body()
+        restoreGState()
+    }
+
     /// Runs `body` at `alpha` as one layer, so overlapping shapes don't show through each other.
     func layer(alpha: CGFloat, _ body: () -> Void) {
         saveGState()

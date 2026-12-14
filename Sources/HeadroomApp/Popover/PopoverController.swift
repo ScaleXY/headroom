@@ -1,5 +1,4 @@
 import AppKit
-import HeadroomCore
 import HeadroomKit
 
 /// The popover: a borderless glass panel under the status item. Built on open, torn down on close.

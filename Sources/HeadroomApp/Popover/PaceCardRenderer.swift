@@ -314,8 +314,7 @@ extension Canvas {
         guard let ctx else { return }
         for (i, (key, at)) in zip(keys, placed).enumerated() {
             let mx = x + at.x, mid = top + CGFloat(at.line) * (13 + 4) + 13 / 2
-            ctx.withState {
-                if i > 0 { ctx.setAlpha(0.62) }
+            ctx.withAlpha(i > 0 ? 0.62 : 1) {
                 switch key.mark {
                 case .line: ctx.fill(rounded(CGRect(x: mx, y: mid - 1, width: 14, height: 2), 1), t.ink)
                 case .ghost: ctx.fill(CGRect(x: mx, y: mid - 0.5, width: 14, height: 1), t.ink.fade(0.7))
