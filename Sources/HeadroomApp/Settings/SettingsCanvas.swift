@@ -28,17 +28,18 @@ class SettingsCanvas: CanvasControlView {
     }
 
     /// A page's eyebrow, title and body; the controls begin under them.
-    func header(_ eyebrow: String, _ title: String, _ body: String, gap: CGFloat) {
-        y = 52
-        ctx.text(eyebrow.uppercased(), F.mono(10, 600), t.muted, x: x, mid: y, kern: 1.1)
-        let (title, body) = headerBlocks(title, body)
-        title.draw(x: x, top: y + 22, in: ctx)
-        body.draw(x: x, top: y + 22 + title.height + 10, in: ctx)
-        y += 22 + title.height + 10 + body.height + gap
+    func header(_ eyebrow: String, _ page: (title: String, body: String), gap: CGFloat) {
+        text(eyebrow.uppercased(), F.mono(10, 600), t.muted, x: x, mid: 52, kern: 1.1)
+        let (title, body, end) = headerBlocks(page)
+        title.draw(x: x, top: 74, in: ctx)
+        body.draw(x: x, top: end - body.height, in: ctx)
+        y = end + gap
     }
 
-    func headerBlocks(_ title: String, _ body: String) -> (title: TextBlock, body: TextBlock) {
-        (TextBlock(title, F.sf(27, 700), t.ink, width: w, lineHeight: 32, kern: -0.6), TextBlock(body, F.sf(13.5, 400), t.muted, width: w, lineHeight: 19.5))
+    func headerBlocks(_ page: (title: String, body: String)) -> (title: TextBlock, body: TextBlock, end: CGFloat) {
+        let title = TextBlock(page.title, F.sf(27, 700), t.ink, width: w, lineHeight: 32, kern: -0.6)
+        let body = TextBlock(page.body, F.sf(13.5), t.muted, width: w, lineHeight: 19.5)
+        return (title, body, 74 + title.height + 10 + body.height)
     }
 
     // MARK: Controls for a setting

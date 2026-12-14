@@ -4,7 +4,7 @@ import HeadroomKit
 /// The wallpaper beside the controls, in the welcome window and Settings: it shows what each step or
 /// section does, drawn with the same renderers as the live app so the previews are exact.
 @MainActor
-struct Stage {
+struct Stage: Painter {
     let rect: CGRect
     let settings: AppSettings
     let t: Theme
@@ -42,7 +42,7 @@ struct Stage {
     private func welcome() {
         let side: CGFloat = 128, c = CGPoint(x: rect.midX, y: rect.midY - 40)
         mark(at: c, side: side, halo: rgb(0x4A8EFF, t.isDark ? 0.35 : 0.25))
-        ctx.text("Headroom", F.sf(22, 700), t.ink, x: rect.midX, mid: c.y + side / 2 + 30, .center, kern: -0.4)
+        text("Headroom", F.sf(22, 700), x: rect.midX, mid: c.y + side / 2 + 30, .center, kern: -0.4)
         menuBarStrip(Demo.menuBarItems(options: PresentationOptions()), inset: 18, y: rect.maxY - 64)
     }
 
@@ -56,9 +56,9 @@ struct Stage {
         let left = rect.midX - (CGFloat(all.count) * side + CGFloat(all.count - 1) * gap) / 2
         for (i, p) in all.enumerated() {
             let on = settings.enabledProviders.contains(p)
-            let tile = CGRect(x: left + CGFloat(i) * (side + gap), y: rect.midY - side / 2 - 16, width: side, height: side)
-            ctx.layer(alpha: on ? 1 : 0.28) { BrandMark.drawTile(p, in: tile, theme: t, ctx: ctx) }
-            ctx.text(p.toolName, F.sf(13, 650), t.ink.fade(on ? 1 : 0.4), x: tile.midX, mid: tile.maxY + 22, .center)
+            let box = CGRect(x: left + CGFloat(i) * (side + gap), y: rect.midY - side / 2 - 16, width: side, height: side)
+            ctx.layer(alpha: on ? 1 : 0.28) { tile(p, in: box) }
+            text(p.toolName, F.sf(13, 650), t.ink.fade(on ? 1 : 0.4), x: box.midX, mid: box.maxY + 22, .center)
         }
         caption(["NONE YET", "JUST ONE", "TWO, SIDE BY SIDE", "ALL THREE, SIDE BY SIDE"][settings.enabledProviders.count], rect.maxY - 46)
     }
@@ -115,10 +115,10 @@ struct Stage {
         let height = PaceCardRenderer.sessionModuleHeight(module, width: inner)
         let card = CGRect(x: rect.minX + 16, y: y, width: w, height: 28 + 12 + height + pad), x = card.minX + pad
         CardChrome.draw(card, provider: .claude, theme: t, ctx: ctx)
-        BrandMark.drawTile(.claude, in: CGRect(x: x, y: card.minY + 12, width: 22, height: 22), theme: t, ctx: ctx)
-        ctx.text("Claude", F.sf(13.5, 650), t.ink, x: x + 30, mid: card.minY + 23)
+        tile(.claude, in: CGRect(x: x, y: card.minY + 12, width: 22, height: 22))
+        text("Claude", F.sf(13.5, 650), x: x + 30, mid: card.minY + 23)
         PaceCardRenderer.drawSessionModule(module, rect: CGRect(x: x, y: card.minY + 28 + 12, width: inner, height: height), theme: t, ctx: ctx)
-        ctx.text("Warns from \(percent(settings.sessionWarnAt)) · this one is at 84%" + (status.level >= .amber ? "" : ", so it stays calm"),
+        text("Warns from \(percent(settings.sessionWarnAt)) · this one is at 84%" + (status.level >= .amber ? "" : ", so it stays calm"),
                  F.sf(11.5, 500), t.muted, x: rect.midX, mid: card.maxY + 20, .center)
     }
 
@@ -137,7 +137,7 @@ struct Stage {
         let meter = [MeterFocus.week: "weekly", .session: "session", .tighter: "tighter"][settings.meterFocus]!
         let tools = settings.enabledProviders.sorted().map(\.displayName).joined(separator: " + ")
         let summary = [tools, "warns at \(percent(settings.sessionWarnAt))", "\(meter) meter"].filter { !$0.isEmpty }
-        ctx.text(summary.joined(separator: " · "), F.sf(11.5, 500), t.muted, x: rect.midX, mid: c.y + side / 2 + 98, .center)
+        text(summary.joined(separator: " · "), F.sf(11.5, 500), t.muted, x: rect.midX, mid: c.y + side / 2 + 98, .center)
     }
 
     // MARK: Pieces
@@ -152,8 +152,8 @@ struct Stage {
 
     /// A small centered label, and a sentence under it.
     func caption(_ label: String, _ y: CGFloat, line: String? = nil, at lineY: CGFloat = 0) {
-        ctx.text(label, F.sf(9.5, 700), t.muted, x: rect.midX, mid: y, .center, kern: 1)
-        if let line { ctx.text(line, F.sf(12, 500), t.muted, x: rect.midX, mid: lineY, .center) }
+        text(label, F.sf(9.5, 700), t.muted, x: rect.midX, mid: y, .center, kern: 1)
+        if let line { text(line, F.sf(12, 500), t.muted, x: rect.midX, mid: lineY, .center) }
     }
 
     /// A slice of menu bar with the status item at its right, like the README hero.

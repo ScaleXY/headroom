@@ -73,11 +73,11 @@ extension Stage {
     }
 
     /// Nothing to preview, and why.
-    private func quiet(_ symbol: String, _ title: String, _ line: String) {
+    private func quiet(_ icon: String, _ title: String, _ line: String) {
         let c = CGPoint(x: rect.midX, y: rect.midY - 20)
-        CanvasControlView.drawSymbol(symbol, in: CGRect(center: c, side: 44), color: t.muted, weight: .regular, ctx: ctx)
-        ctx.text(title, F.sf(15, 650), t.ink, x: c.x, mid: c.y + 44, .center)
-        ctx.text(line, F.sf(12, 500), t.muted, x: c.x, mid: c.y + 66, .center)
+        symbol(icon, t.muted, in: CGRect(center: c, side: 44), weight: .regular)
+        text(title, F.sf(15, 650), x: c.x, mid: c.y + 44, .center)
+        text(line, F.sf(12, 500), t.muted, x: c.x, mid: c.y + 66, .center)
     }
 
     /// The alerts that are on, as macOS would stack them, and how many of them that is.
@@ -170,7 +170,7 @@ extension Stage {
         ctx.fill(shape, rgb(0x16171C, 0.97), shadow: black(t.isDark ? 0.5 : 0.22), blur: 22, dy: 8)
         ctx.innerStroke(shape, white(0.10), width: 0.5)
         ctx.trafficLights(at: CGPoint(x: win.minX + 12, y: win.minY + 11), side: 10, pitch: 16)
-        ctx.text("zsh", F.sf(11, 600), white(0.45), x: win.midX, mid: win.minY + 16, .center)
+        text("zsh", F.sf(11, 600), white(0.45), x: win.midX, mid: win.minY + 16, .center)
         ctx.fill(CGRect(x: win.minX, y: win.minY + 31, width: win.width, height: 0.5), white(0.08))
 
         let mono = F.mono(10.5, 500), bold = F.mono(10.5, 700), ink = white(0.88), dim = white(0.45)

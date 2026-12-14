@@ -1,4 +1,5 @@
 import AppKit
+import HeadroomKit
 
 // MARK: - Fonts
 
@@ -269,10 +270,32 @@ extension CGContext {
             draw(image, in: CGRect(origin: .zero, size: rect.size))
         }
     }
+}
 
-    /// One run of text, its capitals centered on `mid`.
-    func text(_ s: String, _ font: NSFont, _ color: NSColor, x: CGFloat, mid: CGFloat, _ align: NSTextAlignment = .left, kern: CGFloat = 0) {
-        Text(s, font, color, kern: kern).draw(x: x, capCenter: mid, align: align, in: self)
+/// Something that draws in one theme into one context: the drawn windows, the stage beside them, a share image.
+@MainActor
+protocol Painter {
+    var t: Theme { get }
+    var ctx: CGContext { get }
+}
+
+extension Painter {
+    /// One run of text in `color` (ink unless told otherwise), its capitals centered on `mid`.
+    func text(_ s: String, _ font: NSFont, _ color: NSColor? = nil, x: CGFloat, mid: CGFloat, _ align: NSTextAlignment = .left, kern: CGFloat = 0) {
+        Text(s, font, color ?? t.ink, kern: kern).draw(x: x, capCenter: mid, align: align, in: ctx)
+    }
+
+    func symbol(_ name: String, _ color: NSColor, in rect: CGRect, weight: NSFont.Weight = .semibold) {
+        CanvasControlView.drawSymbol(name, in: rect, color: color, weight: weight, ctx: ctx)
+    }
+
+    func dot(_ color: NSColor, x: CGFloat, mid: CGFloat) { drawStatusDot(center: CGPoint(x: x, y: mid), color: color, ctx: ctx) }
+
+    func tile(_ p: Provider, in rect: CGRect, shadow: Bool = true) { BrandMark.drawTile(p, in: rect, theme: t, ctx: ctx, shadow: shadow) }
+
+    /// Draws `body` faded as one, or as it is.
+    func dimmed(_ alpha: CGFloat?, _ body: () -> Void) {
+        if let alpha { ctx.layer(alpha: alpha, body) } else { body() }
     }
 }
 

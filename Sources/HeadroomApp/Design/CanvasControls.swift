@@ -6,7 +6,7 @@ import HeadroomKit
 ///
 /// Controls are laid out as they're drawn: each goes at `y` in the column `x`…`x + w` and moves `y` past itself.
 @MainActor
-class CanvasControlView: NSView {
+class CanvasControlView: NSView, Painter {
     struct Region {
         var rect: CGRect
         /// The same from one draw to the next, so the control under the pointer stays lit.
@@ -22,7 +22,8 @@ class CanvasControlView: NSView {
     private(set) var fadeTimer: Timer?
 
     /// The draw in progress.
-    private(set) var ctx: CGContext!
+    private var drawing: CGContext?
+    var ctx: CGContext { drawing! }
     private(set) var t = Theme.dark
     var x: CGFloat = 0, y: CGFloat = 0, w: CGFloat = 0
     /// The space below segments, and from the top of one switch row to the next.
@@ -55,11 +56,11 @@ class CanvasControlView: NSView {
     // MARK: Drawing
 
     func render(_ ctx: CGContext) {
-        self.ctx = ctx
+        drawing = ctx
         t = .current(for: effectiveAppearance)
         drawContent()
         // Not kept: it holds the whole bitmap.
-        self.ctx = nil
+        drawing = nil
     }
 
     /// Snapshots the current content and fades it out over the next draw (page changes).
@@ -143,13 +144,8 @@ class CanvasControlView: NSView {
 
     /// A small uppercase section label.
     func label(_ s: String) {
-        ctx.text(s, F.sf(9.5, 700), t.muted2, x: x + 1, mid: y + 4, kern: 0.9)
+        text(s, F.sf(9.5, 700), t.muted2, x: x + 1, mid: y + 4, kern: 0.9)
         y += 14
-    }
-
-    /// Draws `body` faded as one, or as it is.
-    func dimmed(_ alpha: CGFloat?, _ body: () -> Void) {
-        if let alpha { ctx.layer(alpha: alpha, body) } else { body() }
     }
 
     /// Pill segments whose widths follow their labels, then share the spare room evenly.
@@ -171,7 +167,7 @@ class CanvasControlView: NSView {
                 } else if enabled, hovered == AnyHashable(option) {
                     ctx.fill(shape, white(t.isDark ? 0.04 : 0.5))
                 }
-                ctx.text(title(option), font, t.ink.fade(on ? 1 : 0.55), x: seg.midX, mid: seg.midY, .center)
+                text(title(option), font, t.ink.fade(on ? 1 : 0.55), x: seg.midX, mid: seg.midY, .center)
                 if enabled { hit(seg, option) { pick(option) } }
                 sx += seg.width
             }
@@ -184,8 +180,8 @@ class CanvasControlView: NSView {
         let r = CGRect(x: x, y: y, width: w, height: 40), zone = r.insetBy(dx: -8, dy: -2)
         dimmed(enabled ? nil : 0.4) {
             if enabled, hovered == AnyHashable(title) { ctx.fill(rounded(zone, 10), t.tint(0.035, 0.025)) }
-            ctx.text(title, F.sf(13, 600), t.ink, x: x, mid: r.minY + 12)
-            ctx.text(detail, F.sf(12), t.muted, x: x, mid: r.minY + 30)
+            text(title, F.sf(13, 600), x: x, mid: r.minY + 12)
+            text(detail, F.sf(12), t.muted, x: x, mid: r.minY + 30)
             drawSwitch(on: on, right: r.maxX, mid: r.midY)
         }
         if enabled { hit(zone, title, flip) }
@@ -216,7 +212,7 @@ class CanvasControlView: NSView {
         let font = F.sf(small ? 12 : 13, 650), width = Text(title, font, .black).width, pad: CGFloat = small ? 24 : 36
         let r = CGRect(x: right - width - pad, y: mid - height / 2, width: width + pad, height: height)
         let shape = rounded(r, small ? 8.5 : 11), hover = enabled && hovered == id
-        func name(_ ink: NSColor) { ctx.text(title, font, ink, x: r.midX, mid: r.midY, .center) }
+        func name(_ ink: NSColor) { text(title, font, ink, x: r.midX, mid: r.midY, .center) }
         switch style {
         case .primary:
             let (top, bottom) = t.isDark ? (white(hover ? 1 : 0.97), rgb(hover ? 0xE2E4EA : 0xD3D6DD)) : (rgb(hover ? 0x3A3C42 : 0x2C2E33), rgb(0x16171B))
@@ -239,24 +235,35 @@ class CanvasControlView: NSView {
         return r
     }
 
+    /// A card's surface, outlined in `edge` when it stands out, and lit from its corner in `wash`.
+    func cardSurface(_ r: CGRect, _ fill: NSColor, wash: NSColor? = nil, edge: NSColor?) {
+        ctx.fill(rounded(r, 16), fill)
+        if let wash { ctx.fillRadial(in: rounded(r, 16), center: r.origin, radii: CGSize(width: 260, height: 140), color: wash, fadeAt: 0.8) }
+        ctx.innerStroke(rounded(r, 16), edge ?? t.tint(0.08, 0.08), width: edge == nil ? 1 : 1.5)
+    }
+
+    /// A card's name over its status, beside a tile of `side` at its left.
+    func cardText(_ title: String, _ status: String, _ color: NSColor, in r: CGRect, side: CGFloat = 40, lift: CGFloat = 10) {
+        let left = r.minX + 16 + side + 14
+        text(title, F.sf(14.5, 650), x: left, mid: r.midY - lift, kern: -0.1)
+        dot(color, x: left + 3, mid: r.midY + 11)
+        text(status, F.sf(12, 500), t.muted, x: left + 13, mid: r.midY + 11)
+    }
+
     /// A provider choice: brand tile, name, a status line and a check. The whole card toggles.
     func providerCard(_ p: Provider, on: Bool, status: (text: String, good: Bool?), height: CGFloat, flip: @escaping () -> Void) {
-        let r = CGRect(x: x, y: y, width: w, height: height), shape = rounded(r, 16), tone = t.providerTone(p), hover = hovered == AnyHashable(p)
-        ctx.fill(shape, t.isDark ? white(hover ? 0.07 : 0.045) : rgb(hover ? 0xFAFAFC : 0xFFFFFF))
+        let r = CGRect(x: x, y: y, width: w, height: height), tone = t.providerTone(p), hover = hovered == AnyHashable(p), side = min(40, height - 24)
         // A tone signature, never a glow (redesign §2 rules 6 and 7).
-        ctx.innerStroke(shape, on ? tone.fade(t.isDark ? 0.75 : 0.6) : t.tint(0.08, 0.08), width: on ? 1.5 : 1)
-        let side = min(40, height - 24), tx = r.minX + 16 + side + 14
-        BrandMark.drawTile(p, in: r.icon(16, side), theme: t, ctx: ctx)
-        ctx.text(p.toolName, F.sf(14.5, 650), t.ink, x: tx, mid: r.midY - 9, kern: -0.1)
-        drawStatusDot(center: CGPoint(x: tx + 3, y: r.midY + 11), color: status.good.map { $0 ? t.ok : t.amber } ?? t.muted2, ctx: ctx)
-        ctx.text(status.text, F.sf(12, 500), t.muted, x: tx + 13, mid: r.midY + 11)
-        let c = CGPoint(x: r.maxX - 26, y: r.midY), check = CGRect(center: c, side: 22)
+        cardSurface(r, t.isDark ? white(hover ? 0.07 : 0.045) : rgb(hover ? 0xFAFAFC : 0xFFFFFF), edge: on ? tone.fade(t.isDark ? 0.75 : 0.6) : nil)
+        tile(p, in: r.icon(16, side))
+        cardText(p.toolName, status.text, status.good.map { $0 ? t.ok : t.amber } ?? t.muted2, in: r, side: side, lift: 9)
+        let c = CGPoint(x: r.maxX - 26, y: r.midY)
         if on {
-            ctx.fill(ellipse(check), tone)
+            ctx.fill(ellipse(CGRect(center: c, side: 22)), tone)
             ctx.stroke(line(CGPoint(x: c.x - 5, y: c.y + 0.5), CGPoint(x: c.x - 1.5, y: c.y + 4), CGPoint(x: c.x + 5.5, y: c.y - 4)), .white,
                        width: 2.2, cap: .round, join: .round)
         } else {
-            ctx.stroke(ellipse(check.insetBy(dx: 0.75, dy: 0.75)), t.tint(0.25, 0.2), width: 1.5)
+            ctx.stroke(ellipse(CGRect(center: c, side: 20.5)), t.tint(0.25, 0.2), width: 1.5)
         }
         hit(r, p, flip)
         y += height

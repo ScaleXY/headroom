@@ -81,33 +81,38 @@ final class SettingsView: SettingsCanvas, NSTextFieldDelegate {
 
         static let sidebar: [Section] = [.general, .menuBar, .card, .session, .notifications, .runs, .sync, .advanced, .updates]
 
-        struct Page {
-            var name: String, symbol: String
-            /// Tile gradient, top to bottom: the pacing colors where they fit, quiet graphite elsewhere.
-            var tile: (UInt32, UInt32)
-            var title: String, body: String
-        }
+        /// The tile is a gradient, top to bottom: the pacing colors where they fit, quiet graphite elsewhere.
+        typealias Page = (name: String, symbol: String, tile: (UInt32, UInt32), copy: (title: String, body: String))
 
         var page: Page {
             switch self {
-            case .general: Page(name: "General", symbol: "gearshape.fill", tile: (0x9A9CA5, 0x5F626B), title: "The essentials.",
-                                body: "Which tools Headroom watches, how it looks, and how it starts.")
-            case .menuBar: Page(name: "Menu Bar", symbol: "menubar.rectangle", tile: (0x64A8FF, 0x2270F0), title: "Shape your menu bar.",
-                                body: "Five cells per tool: blue means room to spare, white means on track, amber and rose mean slow down.")
-            case .card: Page(name: "Limits card", symbol: "chart.xyaxis.line", tile: (0x9B95FF, 0x5B52E6), title: "Your Limits card.",
-                             body: "The week's meter and graph, with each 5-hour session underneath. Keep what you read, hide what you don't.")
-            case .session: Page(name: "5-Hour Session", symbol: "timer", tile: (0xFFCB55, 0xE99200), title: "Never get cut off\nmid-session.",
-                                body: "Pick when the session starts warning. From there it turns amber, counts down in the menu bar and can let you know.")
-            case .notifications: Page(name: "Notifications", symbol: "bell.badge.fill", tile: (0xFF6F86, 0xDD2448), title: "Only what's worth a ping.",
-                                      body: "Each alert fires once per session or week. Headroom never repeats itself.")
-            case .sync: Page(name: "iPhone & Watch", symbol: "iphone", tile: (0x5AC8FA, 0x1E88E5), title: "Your headroom,\nin your pocket.",
-                             body: "These readings on iPhone, iPad and Apple Watch, with widgets, complications and a Live Activity.")
-            case .advanced: Page(name: "Advanced", symbol: "terminal.fill", tile: (0x6E7480, 0x33373F), title: "Fine-tuning.",
-                                 body: "Plan prices and your Google AI plan, the command-line tool, and where to find the CLIs.")
-            case .updates: Page(name: "Updates", symbol: "arrow.down", tile: (0x5ED88A, 0x1DA653), title: "Always the latest.",
-                                body: "Headroom updates in place and reopens where it was. Your settings and history stay put.")
-            case .runs: Page(name: "Runs", symbol: "list.bullet.indent", tile: (0x5FD6C8, 0x149E8E), title: "Keep an eye on\nlong agent runs.",
-                             body: "What your agents are running, how far along, what needs you and what failed.")
+            case .general:
+                ("General", "gearshape.fill", (0x9A9CA5, 0x5F626B),
+                 ("The essentials.", "Which tools Headroom watches, how it looks, and how it starts."))
+            case .menuBar:
+                ("Menu Bar", "menubar.rectangle", (0x64A8FF, 0x2270F0),
+                 ("Shape your menu bar.", "Five cells per tool: blue means room to spare, white means on track, amber and rose mean slow down."))
+            case .card:
+                ("Limits card", "chart.xyaxis.line", (0x9B95FF, 0x5B52E6),
+                 ("Your Limits card.", "The week's meter and graph, with each 5-hour session underneath. Keep what you read, hide what you don't."))
+            case .session:
+                ("5-Hour Session", "timer", (0xFFCB55, 0xE99200),
+                 ("Never get cut off\nmid-session.", "Pick when the session starts warning. From there it turns amber, counts down in the menu bar and can let you know."))
+            case .notifications:
+                ("Notifications", "bell.badge.fill", (0xFF6F86, 0xDD2448),
+                 ("Only what's worth a ping.", "Each alert fires once per session or week. Headroom never repeats itself."))
+            case .sync:
+                ("iPhone & Watch", "iphone", (0x5AC8FA, 0x1E88E5),
+                 ("Your headroom,\nin your pocket.", "These readings on iPhone, iPad and Apple Watch, with widgets, complications and a Live Activity."))
+            case .advanced:
+                ("Advanced", "terminal.fill", (0x6E7480, 0x33373F),
+                 ("Fine-tuning.", "Plan prices and your Google AI plan, the command-line tool, and where to find the CLIs."))
+            case .updates:
+                ("Updates", "arrow.down", (0x5ED88A, 0x1DA653),
+                 ("Always the latest.", "Headroom updates in place and reopens where it was. Your settings and history stay put."))
+            case .runs:
+                ("Runs", "list.bullet.indent", (0x5FD6C8, 0x149E8E),
+                 ("Keep an eye on\nlong agent runs.", "What your agents are running, how far along, what needs you and what failed."))
             }
         }
     }
@@ -125,10 +130,9 @@ final class SettingsView: SettingsCanvas, NSTextFieldDelegate {
     private var section: Section = .general
     // Never empty: an empty TextBlock throws when drawn, and the permission check answers later.
     private var notifyStatus = "Checking notification permission…"
-    private var cliStatus = ""
-    private var cliMessage: String?
-    /// Plan prices, then CLI paths: the order Advanced lists them in.
-    private var prices: [SettingsField] = [], paths: [SettingsField] = []
+    private var cli: (installed: Bool, onPath: Bool)?
+    /// Advanced's fields: the plan prices, then the CLI paths.
+    private var fields: [SettingsField] = []
     /// Agent setup (Runs › Connect your agents), read when Settings comes forward and after each change.
     private var setup = AgentSetupState.read()
     private var setupMessage: (text: String, failed: Bool)?
@@ -151,7 +155,7 @@ final class SettingsView: SettingsCanvas, NSTextFieldDelegate {
         if animated { crossfade() }
         section = s
         hovered = nil
-        for field in prices + paths { field.isHidden = s != .advanced }
+        for field in fields { field.isHidden = s != .advanced }
         needsDisplay = true
     }
 
@@ -182,8 +186,7 @@ final class SettingsView: SettingsCanvas, NSTextFieldDelegate {
     func refreshStatuses() {
         setup = .read()
         Task {
-            let status = await CLIInstaller.status()
-            cliStatus = [cliMessage, status].compactMap { $0 }.joined(separator: " ")
+            cli = await CLIInstaller.status()
             needsDisplay = true
         }
         guard Notifier.available else {
@@ -208,32 +211,28 @@ final class SettingsView: SettingsCanvas, NSTextFieldDelegate {
     private static let cliTools = ["claude", "codex", "agy"]
 
     private func addFields() {
-        let top = controlsTop(.advanced)
+        let top = headerBlocks(Section.advanced.page.copy).end + 26
         // Providers with a cost to set a plan price against. Antigravity keeps no token logs Headroom
         // can price, so Gemini gets a plan choice instead.
-        prices = [Provider.claude, .codex].enumerated().map { i, p in
-            let field = SettingsField(well: CGRect(x: x + w - 104, y: top + 18 + CGFloat(i) * 40, width: 104, height: 30), prefix: "$")
-            field.read = { [settings, weak model] in
+        for (i, p) in [Provider.claude, .codex].enumerated() {
+            fields.append(SettingsField(CGRect(x: x + w - 104, y: top + 18 + CGFloat(i) * 40, width: 104, height: 30), prefix: "$") { [settings, weak model] in
                 let list = model?.faults[p]?.lastGood?.plan?.monthlyPriceUSD ?? 0
                 return (settings.planPriceOverride(p).map { String(format: "%.0f", $0) }, list > 0 ? "\(Int(list)) list" : "list price")
-            }
-            field.write = { [settings] text in
+            } write: { [settings] text in
                 // "nan", "inf", zero or a negative price is no price: the field clears and the plan's own applies.
                 let price = Double(text.replacingOccurrences(of: "$", with: "").trimmingCharacters(in: .whitespaces))
                 settings.setPlanPriceOverride(price.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }, for: p)
-            }
-            return field
+            })
         }
-        paths = Self.cliTools.enumerated().map { i, tool in
-            let field = SettingsField(well: CGRect(x: x + 62, y: top + 290 + CGFloat(i) * 40, width: w - 62 - 92, height: 30))
-            field.read = { [settings] in (settings.cliPath(tool).map { ($0 as NSString).abbreviatingWithTildeInPath }, "Found automatically") }
-            field.write = { [settings] text in
+        for (i, tool) in Self.cliTools.enumerated() {
+            fields.append(SettingsField(CGRect(x: x + 62, y: top + 290 + CGFloat(i) * 40, width: w - 62 - 92, height: 30)) { [settings] in
+                (settings.cliPath(tool).map { ($0 as NSString).abbreviatingWithTildeInPath }, "Found automatically")
+            } write: { [settings] text in
                 let path = text.trimmingCharacters(in: .whitespaces)
                 settings.setCLIPath(path.isEmpty ? nil : (path as NSString).expandingTildeInPath, for: tool)
-            }
-            return field
+            })
         }
-        for field in prices + paths {
+        for field in fields {
             field.delegate = self
             field.isHidden = true
             addSubview(field)
@@ -243,7 +242,7 @@ final class SettingsView: SettingsCanvas, NSTextFieldDelegate {
 
     /// Reads the stored values back into the fields not being edited.
     func syncFields() {
-        for field in prices + paths where !isEditing(field) { field.sync() }
+        for field in fields where !isEditing(field) { field.sync() }
     }
 
     private func isEditing(_ f: NSTextField) -> Bool {
@@ -285,18 +284,11 @@ final class SettingsView: SettingsCanvas, NSTextFieldDelegate {
 
     private var stage: CGRect { CGRect(x: bounds.maxX - 12 - 320, y: 12, width: 320, height: bounds.height - 24) }
 
-    /// Where a section's controls begin, under its eyebrow, title and body.
-    private func controlsTop(_ s: Section) -> CGFloat {
-        let blocks = headerBlocks(s.page.title, s.page.body)
-        return 52 + 22 + blocks.title.height + 10 + blocks.body.height + 26
-    }
-
     override func drawContent() {
         surface(light: CGPoint(x: stage.minX, y: bounds.minY), radii: CGSize(width: 420, height: 260), (0.03, 0.85))
         drawSidebar()
         Stage(rect: stage, settings: settings, t: t, ctx: ctx).draw(section, updater: updater, runsPage: runsPage)
-        let page = section.page
-        header("SETTINGS · \(page.name)", page.title, page.body, gap: 26)
+        header("SETTINGS · \(section.page.name)", section.page.copy, gap: 26)
         rowStep = 48
         switch section {
         case .general: general()
@@ -312,55 +304,55 @@ final class SettingsView: SettingsCanvas, NSTextFieldDelegate {
     }
 
     private func drawSidebar() {
-        let side = CGRect(x: 0, y: 0, width: Self.sidebarWidth, height: bounds.height), foot = bounds.height - 30
-        ctx.fill(side, black(t.isDark ? 0.18 : 0.025))
-        ctx.fill(CGRect(x: side.maxX - 0.5, y: 0, width: 0.5, height: side.height), t.tint(0.07, 0.07))
+        let width = Self.sidebarWidth, foot = bounds.height - 30, blue = t.pacing(.plenty)
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: bounds.height), black(t.isDark ? 0.18 : 0.025))
+        ctx.fill(CGRect(x: width - 0.5, y: 0, width: 0.5, height: bounds.height), t.tint(0.07, 0.07))
 
         HeadroomMark.draw(in: CGRect(x: 20, y: 50, width: 32, height: 32), ctx: ctx, dropShadow: false)
-        ctx.text("Headroom", F.sf(15, 700), t.ink, x: 62, mid: 59, kern: -0.2)
-        ctx.text("Settings", F.sf(12, 500), t.muted, x: 62, mid: 75)
+        text("Headroom", F.sf(15, 700), x: 62, mid: 59, kern: -0.2)
+        text("Settings", F.sf(12, 500), t.muted, x: 62, mid: 75)
         for (i, s) in Section.sidebar.enumerated() {
-            navRow(s.page.name, symbol: s.page.symbol, tile: s.page.tile, y: 108 + CGFloat(i) * 38, id: s) { [unowned self] in select(s) }
+            navRow(s.page.name, s.page.symbol, tile: s.page.tile, y: 108 + CGFloat(i) * 38, id: s) { [unowned self] in select(s) }
         }
-        navRow("Welcome Tour", symbol: "sparkles", tile: nil, y: bounds.height - 88, id: "tour") { [unowned self] in openWelcome?() }
+        navRow("Welcome Tour", "sparkles", tile: nil, y: bounds.height - 88, id: "tour") { [unowned self] in openWelcome?() }
 
         let version = Text(AppUpdater.currentVersion.map { "Version \($0)" } ?? "Development build", F.sf(10.5, 500, tabular: true), t.muted2)
         version.draw(x: 22, capCenter: foot, in: ctx)
         // A waiting update shows here from every section; the dot opens Updates.
         if updater.state.offersUpdate {
             let x = 22 + version.width + 10
-            drawStatusDot(center: CGPoint(x: x, y: foot), color: t.pacing(.plenty).bottom, ctx: ctx)
-            ctx.text("Update", F.sf(10.5, 650), t.pacing(.plenty).text, x: x + 8, mid: foot)
+            dot(blue.bottom, x: x, mid: foot)
+            text("Update", F.sf(10.5, 650), blue.text, x: x + 8, mid: foot)
             hit(CGRect(x: x - 6, y: foot - 9, width: 64, height: 18), Section.updates) { [unowned self] in select(.updates) }
         }
     }
 
-    private func navRow(_ title: String, symbol: String, tile: (UInt32, UInt32)?, y: CGFloat, id: AnyHashable, act: @escaping () -> Void) {
-        let r = CGRect(x: 10, y: y, width: Self.sidebarWidth - 20, height: 36), shape = rounded(r, 10), selected = id == AnyHashable(section)
-        if selected {
+    private func navRow(_ title: String, _ icon: String, tile: (UInt32, UInt32)?, y: CGFloat, id: AnyHashable, act: @escaping () -> Void) {
+        let r = CGRect(x: 10, y: y, width: Self.sidebarWidth - 20, height: 36), shape = rounded(r, 10), on = id == AnyHashable(section)
+        if on {
             ctx.fill(shape, t.hex(0x2A2B30, 0xFFFFFF), shadow: black(t.isDark ? 0.35 : 0.10), blur: 3, dy: 1)
             ctx.fillVertical(shape, t.segmentOnTop, t.segmentOnBottom)
             if t.isDark { ctx.innerStroke(shape, white(0.06), width: 0.5) }
         } else if hovered == id {
             ctx.fill(shape, t.tint(0.045, 0.04))
         }
-        let icon = r.icon(8, 24), iconShape = rounded(icon, 7)
+        let box = r.icon(8, 24), boxShape = rounded(box, 7)
         if let (top, bottom) = tile {
-            ctx.glow(iconShape, color: rgb(bottom, t.isDark ? 0.35 : 0.2), blur: 6, base: rgb(bottom))
-            ctx.fillVertical(iconShape, rgb(top), rgb(bottom))
-            ctx.clipped(to: iconShape) { ctx.fill(CGRect(x: icon.minX, y: icon.minY, width: icon.width, height: 0.75), white(0.35)) }
+            ctx.glow(boxShape, color: rgb(bottom, t.isDark ? 0.35 : 0.2), blur: 6, base: rgb(bottom))
+            ctx.fillVertical(boxShape, rgb(top), rgb(bottom))
+            ctx.clipped(to: boxShape) { ctx.fill(CGRect(x: box.minX, y: box.minY, width: 24, height: 0.75), white(0.35)) }
         } else {
-            ctx.fill(iconShape, t.tint(0.08, 0.06))
+            ctx.fill(boxShape, t.tint(0.08, 0.06))
         }
-        Self.drawSymbol(symbol, in: icon.insetBy(dx: 5.5, dy: 5.5), color: tile == nil ? t.ink.fade(0.7) : .white, ctx: ctx)
-        ctx.text(title, F.sf(13, selected ? 650 : 500), selected ? t.ink : t.ink.fade(0.82), x: icon.maxX + 10, mid: r.midY)
+        symbol(icon, tile == nil ? t.ink.fade(0.7) : .white, in: box.insetBy(dx: 5.5, dy: 5.5))
+        text(title, F.sf(13, on ? 650 : 500), on ? t.ink : t.ink.fade(0.82), x: box.maxX + 10, mid: r.midY)
         hit(r, id, act)
     }
 
     // MARK: Pieces
 
     /// A line of small print at the cursor, which stays put.
-    private func note(_ s: String, inset: CGFloat = 1) { ctx.text(s, F.sf(12, 500), t.muted2, x: x + inset, mid: y + 6) }
+    private func note(_ s: String, inset: CGFloat = 1) { text(s, F.sf(12, 500), t.muted2, x: x + inset, mid: y + 6) }
 
     private func panel(_ r: CGRect, _ radius: CGFloat) {
         ctx.fill(rounded(r, radius), t.groupFill)
@@ -368,30 +360,27 @@ final class SettingsView: SettingsCanvas, NSTextFieldDelegate {
     }
 
     /// A quiet panel with an icon and a sentence.
-    private func hint(_ symbol: String, _ text: String) {
+    private func hint(_ icon: String, _ text: String) {
         let block = TextBlock(text, F.sf(12, 450), t.muted, width: w - 50, lineHeight: 16)
         panel(CGRect(x: x, y: y, width: w, height: block.height + 22), 12)
-        Self.drawSymbol(symbol, in: CGRect(x: x + 13, y: y + 12, width: 16, height: 14), color: t.muted2, weight: .medium, ctx: ctx)
+        symbol(icon, t.muted2, in: CGRect(x: x + 13, y: y + 12, width: 16, height: 14), weight: .medium)
         block.draw(x: x + 38, top: y + 11, in: ctx)
     }
 
-    /// The card a page leads with: blue when `lit`, at these strengths (dark, light).
+    /// The card a page leads with, lit blue when `lit` (the wash and edge strengths, dark and light); returns its frame.
     private func heroCard(height: CGFloat, lit: Bool, wash: (CGFloat, CGFloat), edge: (CGFloat, CGFloat)) -> CGRect {
-        let r = CGRect(x: x, y: y, width: w, height: height), shape = rounded(r, 16), blue = t.pacing(.plenty).bottom
-        ctx.fill(shape, white(t.isDark ? 0.045 : 1))
-        if lit { ctx.fillRadial(in: shape, center: r.origin, radii: CGSize(width: 260, height: 140), color: blue.fade(t.isDark ? wash.0 : wash.1), fadeAt: 0.8) }
-        ctx.innerStroke(shape, lit ? blue.fade(t.isDark ? edge.0 : edge.1) : t.tint(0.08, 0.08), width: lit ? 1.5 : 1)
+        let r = CGRect(x: x, y: y, width: w, height: height)
+        func blue(_ alpha: (CGFloat, CGFloat)) -> NSColor? { lit ? t.pacing(.plenty).bottom.fade(t.isDark ? alpha.0 : alpha.1) : nil }
+        cardSurface(r, white(t.isDark ? 0.045 : 1), wash: blue(wash), edge: blue(edge))
         return r
     }
 
-    /// The card's name and, beside a dot, the longest of `statuses` that ends before `right`.
-    private func heroText(_ title: String, _ statuses: [String], dot: NSColor, in r: CGRect, right: CGFloat) {
-        let tx = r.minX + 16 + 40 + 14, font = F.sf(12, 500), room = right - 14 - (tx + 13)
+    /// The card's name and the longest of `statuses` that ends before `right`.
+    private func heroText(_ title: String, _ statuses: [String], _ color: NSColor, in r: CGRect, right: CGFloat) {
+        let font = F.sf(12, 500), room = right - 14 - (r.minX + 16 + 40 + 14 + 13)
         var status = PaceCardRenderer.fit(statuses, font: font, width: room)
         while Text(status, font, .black).width > room, status.count > 4 { status = String(status.dropLast(2)) + "…" }
-        ctx.text(title, F.sf(14.5, 650), t.ink, x: tx, mid: r.midY - 10, kern: -0.1)
-        drawStatusDot(center: CGPoint(x: tx + 3, y: r.midY + 11), color: dot, ctx: ctx)
-        ctx.text(status, font, t.muted, x: tx + 13, mid: r.midY + 11)
+        cardText(title, status, color, in: r)
     }
 
     // MARK: Sections
@@ -457,7 +446,7 @@ final class SettingsView: SettingsCanvas, NSTextFieldDelegate {
             toggle(kind.title, detail, kind)
         }
         let mid = y + 12 + 17
-        drawStatusDot(center: CGPoint(x: x + 4, y: mid), color: notifyStatus.contains("off for Headroom") ? t.amber : t.muted2, ctx: ctx)
+        dot(notifyStatus.contains("off for Headroom") ? t.amber : t.muted2, x: x + 4, mid: mid)
         let button = button("Notification Settings…", right: x + w, mid: mid) {
             NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!)
         }
@@ -536,8 +525,8 @@ final class SettingsView: SettingsCanvas, NSTextFieldDelegate {
         }
         y += 12
         if let m = setupMessage {
-            Self.drawSymbol(m.failed ? "exclamationmark.triangle.fill" : "checkmark.circle.fill", in: CGRect(x: x + 2, y: y + 1, width: 13, height: 13),
-                            color: m.failed ? t.amber : t.ok, ctx: ctx)
+            symbol(m.failed ? "exclamationmark.triangle.fill" : "checkmark.circle.fill", m.failed ? t.amber : t.ok,
+                   in: CGRect(x: x + 2, y: y + 1, width: 13, height: 13))
             TextBlock(m.text, F.sf(12, 500), m.failed ? t.amber : t.muted, width: w - 22, lineHeight: 15.5).draw(x: x + 22, top: y, in: ctx)
         } else if setup.binary != nil {
             y += 1
@@ -555,19 +544,13 @@ final class SettingsView: SettingsCanvas, NSTextFieldDelegate {
             // Icon: the harness's own mark, or a quiet symbol tile.
             let icon = CGRect(x: r.minX + 12, y: r.minY + 12, width: 28, height: 28), tx = icon.maxX + 10
             if case .hooks(let h) = row.kind {
-                BrandMark.drawTile(h == .claudeCode ? .claude : .codex, in: icon, theme: t, ctx: ctx, shadow: false)
+                tile(h == .claudeCode ? .claude : .codex, in: icon, shadow: false)
             } else {
                 ctx.fill(rounded(icon, 8), t.tint(0.08, 0.055))
-                Self.drawSymbol(row.kind == .instructions ? "text.badge.checkmark" : "arrow.uturn.backward", in: icon.insetBy(dx: 7.5, dy: 7.5),
-                                color: t.ink.fade(0.7), ctx: ctx)
+                symbol(row.kind == .instructions ? "text.badge.checkmark" : "arrow.uturn.backward", t.ink.fade(0.7), in: icon.insetBy(dx: 7.5, dy: 7.5))
             }
-            ctx.text(row.title, F.sf(13, 600), t.ink, x: tx, mid: r.minY + 10 + 8)
-            let dot = switch row.health {
-            case .good: t.ok
-            case .partial: t.amber
-            case .off, .unavailable: t.muted2
-            }
-            drawStatusDot(center: CGPoint(x: tx + 3, y: r.minY + 10 + 16 + 3 + 7.25), color: dot, ctx: ctx)
+            text(row.title, F.sf(13, 600), x: tx, mid: r.minY + 10 + 8)
+            dot(row.health == .good ? t.ok : row.health == .partial ? t.amber : t.muted2, x: tx + 3, mid: r.minY + 10 + 16 + 3 + 7.25)
             detail.draw(x: tx + 13, top: r.minY + 10 + 16 + 3, in: ctx)
         }
         if let title = row.button {
@@ -585,42 +568,44 @@ final class SettingsView: SettingsCanvas, NSTextFieldDelegate {
 
     private func advanced() {
         label("PLAN PRICE · USD A MONTH")
-        for (p, field) in zip([Provider.claude, .codex], prices) {
-            BrandMark.drawTile(p, in: CGRect(x: x, y: field.well.midY - 12, width: 24, height: 24), theme: t, ctx: ctx, shadow: false)
-            ctx.text(p.displayName, F.sf(13, 600), t.ink, x: x + 34, mid: y + 14)
-            ctx.text("Sets “× plan” beside the cost", F.sf(11.5), t.muted, x: x + 34, mid: y + 30)
+        for (p, field) in zip([Provider.claude, .codex], fields) {
+            tile(p, in: CGRect(x: x, y: field.well.midY - 12, width: 24, height: 24), shadow: false)
+            text(p.displayName, F.sf(13, 600), x: x + 34, mid: y + 14)
+            text("Sets “× plan” beside the cost", F.sf(11.5), t.muted, x: x + 34, mid: y + 30)
             drawWell(field)
             y += 40
         }
         y += 14
         label("GEMINI · GOOGLE AI PLAN")
         segmented(GeminiPlan.allCases, \.shortTitle, selected: settings.geminiPlan, gap: 42) { [settings] in settings.geminiPlan = $0 }
-        ctx.text("Antigravity doesn't report it. Sets Gemini's plan pill.", F.sf(11.5), t.muted, x: x, mid: y - 42 + 13)
+        text("Antigravity doesn't report it. Sets Gemini's plan pill.", F.sf(11.5), t.muted, x: x, mid: y - 42 + 13)
 
         label("COMMAND LINE")
         let row = CGRect(x: x, y: y, width: w, height: 52)
         panel(row, 12)
-        let installed = cliStatus.hasPrefix("Installed") || cliStatus.contains("Installed ~/"), offPath = cliStatus.contains("isn't on your PATH")
-        button(installed ? "Reinstall" : "Install", id: "cli", right: row.maxX - 10, mid: row.midY, enabled: CLIInstaller.bundledCLI != nil) { [unowned self] in
-            cliMessage = CLIInstaller.install()
+        button(cli?.installed == true ? "Reinstall" : "Install", id: "cli", right: row.maxX - 10, mid: row.midY, enabled: CLIInstaller.bundledCLI != nil) { [unowned self] in
+            CLIInstaller.install()
             refreshStatuses()
         }
-        ctx.text("headroom", F.mono(12.5, 600), t.ink, x: x + 12, mid: y + 17)
-        let status = cliStatus.isEmpty ? "Checking…"
-            : offPath ? "Add ~/.local/bin to your PATH in ~/.zshrc."
-            : installed ? "In ~/.local/bin, with its man page." : "Your week in Terminal, prompts and tmux."
-        ctx.text(status, F.sf(11.5), offPath ? t.amber : t.muted, x: x + 12, mid: y + 35)
+        text("headroom", F.mono(12.5, 600), x: x + 12, mid: y + 17)
+        let (status, color) = switch cli {
+        case nil: ("Checking…", t.muted)
+        case (_, false)?: ("Add ~/.local/bin to your PATH in ~/.zshrc.", t.amber)
+        case (true, _)?: ("In ~/.local/bin, with its man page.", t.muted)
+        default: ("Your week in Terminal, prompts and tmux.", t.muted)
+        }
+        text(status, F.sf(11.5), color, x: x + 12, mid: y + 35)
         y += 52 + 12
 
         label("CLI LOCATIONS")
-        for (tool, field) in zip(Self.cliTools, paths) {
-            ctx.text(tool, F.mono(12.5, 600), t.ink, x: x, mid: field.well.midY)
+        for (tool, field) in zip(Self.cliTools, fields.dropFirst(2)) {
+            text(tool, F.mono(12.5, 600), x: x, mid: field.well.midY)
             drawWell(field)
             button("Choose…", id: tool, right: x + w, mid: field.well.midY) { [unowned self] in choose(tool) }
             y += 40
         }
         y += 14
-        ctx.text((model?.pricingEngine.asOf).map { "API rates as of \($0)." } ?? "API rates bundled with this version.", F.sf(12, 500), t.muted, x: x, mid: y + 6)
+        text((model?.pricingEngine.asOf).map { "API rates as of \($0)." } ?? "API rates bundled with this version.", F.sf(12, 500), t.muted, x: x, mid: y + 6)
         button("Edit prices…", right: x + w, mid: y + 6, style: .plain, height: 26, act: Self.revealPricing)
     }
 
@@ -636,7 +621,7 @@ final class SettingsView: SettingsCanvas, NSTextFieldDelegate {
         } else {
             ctx.innerStroke(shape, t.tint(0.10, 0.10), width: 0.75)
         }
-        if let prefix = field.prefix { ctx.text(prefix, F.sf(12.5, 500), t.muted2, x: field.well.minX + 10, mid: field.well.midY) }
+        if let prefix = field.prefix { text(prefix, F.sf(12.5, 500), t.muted2, x: field.well.minX + 10, mid: field.well.midY) }
     }
 
     // MARK: iPhone & Watch
@@ -646,14 +631,14 @@ final class SettingsView: SettingsCanvas, NSTextFieldDelegate {
 
     private func sync() {
         let on = settings.syncEnabled
-        let card = heroCard(height: 76, lit: on, wash: (0.16, 0.08), edge: (0.5, 0.35)), tile = card.icon(16, 40)
-        ctx.fillVertical(rounded(tile, 11), rgb(0x5AC8FA), rgb(0x1E88E5))
-        Self.drawSymbol("iphone.gen3", in: tile.insetBy(dx: 10, dy: 9), color: .white, ctx: ctx)
+        let card = heroCard(height: 76, lit: on, wash: (0.16, 0.08), edge: (0.5, 0.35)), icon = card.icon(16, 40)
+        ctx.fillVertical(rounded(icon, 11), rgb(0x5AC8FA), rgb(0x1E88E5))
+        symbol("iphone.gen3", .white, in: icon.insetBy(dx: 10, dy: 9))
         let power = button(on ? "Turn Off" : "Turn On", id: "sync", right: card.maxX - 16, mid: card.midY, style: on ? .plain : .primary, height: 30) { [settings] in
             settings.syncEnabled.toggle()
         }
-        let (status, dot) = syncStatus()
-        heroText("Sync to iPhone & Watch", [status], dot: dot, in: card, right: power.minX)
+        let (status, color) = syncStatus()
+        heroText("Sync to iPhone & Watch", [status], color, in: card, right: power.minX)
         y += card.height + 18
 
         // Removing the data sits with the accounts it removes.
@@ -663,15 +648,15 @@ final class SettingsView: SettingsCanvas, NSTextFieldDelegate {
         label("ACCOUNTS ON THIS MAC")
         let accounts = syncedAccounts()
         if accounts.isEmpty {
-            ctx.text("Accounts appear after Headroom's first reading.", F.sf(12, 500), t.muted2, x: x, mid: y + 14)
+            text("Accounts appear after Headroom's first reading.", F.sf(12, 500), t.muted2, x: x, mid: y + 14)
             y += 34
         }
         for a in accounts.prefix(4) {
             let r = CGRect(x: x, y: y, width: w, height: 36)
             panel(r, 10)
-            BrandMark.drawTile(a.provider, in: r.icon(9, 20), theme: t, ctx: ctx)
-            ctx.text(a.title, F.sf(12.5, 600), t.ink, x: r.minX + 38, mid: r.midY)
-            ctx.text(a.detail, F.sf(11.5, 500), t.muted, x: r.maxX - 12, mid: r.midY, .right)
+            tile(a.provider, in: r.icon(9, 20))
+            text(a.title, F.sf(12.5, 600), x: r.minX + 38, mid: r.midY)
+            text(a.detail, F.sf(11.5, 500), t.muted, x: r.maxX - 12, mid: r.midY, .right)
             y += 36 + 6
         }
         y += 2
@@ -749,10 +734,10 @@ final class SettingsView: SettingsCanvas, NSTextFieldDelegate {
             let checking = state == .checking
             end = button(checking ? "Checking…" : "Check Now", id: "check", right: right, mid: head.midY, enabled: available && !checking) { [updater] in updater.checkNow() }.minX
         }
-        let (statuses, dot) = updateStatus(state, available: available)
-        heroText(AppUpdater.currentVersion.map { "Headroom \($0)" } ?? "Headroom", statuses, dot: dot, in: head, right: end)
+        let (statuses, color) = updateStatus(state, available: available)
+        heroText(AppUpdater.currentVersion.map { "Headroom \($0)" } ?? "Headroom", statuses, color, in: head, right: end)
 
-        func rowNote(_ s: String) { ctx.text(s, F.sf(12, 500), t.muted2, x: left, mid: row.midY) }
+        func rowNote(_ s: String) { text(s, F.sf(12, 500), t.muted2, x: left, mid: row.midY) }
         switch state {
         case .available, .ready:
             if case .ready = state { rowNote("Or it installs on quit.") } else { rowNote("Takes a few seconds.") }
@@ -810,13 +795,15 @@ final class SettingsView: SettingsCanvas, NSTextFieldDelegate {
 private final class SettingsField: NSTextField {
     private(set) var well = CGRect.zero
     private(set) var prefix: String?
-    var read: () -> (value: String?, placeholder: String) = { (nil, "") }
-    var write: (String) -> Void = { _ in }
+    private var read: () -> (value: String?, placeholder: String) = { (nil, "") }
+    private(set) var write: (String) -> Void = { _ in }
 
-    convenience init(well r: CGRect, prefix: String? = nil) {
+    convenience init(_ r: CGRect, prefix: String? = nil, read: @escaping () -> (value: String?, placeholder: String), write: @escaping (String) -> Void) {
         self.init(string: "")
         well = r
         self.prefix = prefix
+        self.read = read
+        self.write = write
         let inset: CGFloat = prefix == nil ? 10 : 22
         frame = CGRect(x: r.minX + inset, y: r.midY - 8.5, width: r.width - inset - 10, height: 17)
         isBordered = false

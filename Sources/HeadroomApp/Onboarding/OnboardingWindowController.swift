@@ -51,12 +51,12 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
 @MainActor
 final class OnboardingView: SettingsCanvas {
     static let size = NSSize(width: 800, height: 580)
-    static let steps: [(name: String, title: String, body: String)] = [
-        ("Welcome", "Room to spare,\nat a glance.", "Headroom compares what's left of your Claude, Codex and Gemini allowance with the time left until it renews, and tells you whether to use more, keep going, or ease off."),
-        ("Providers", "What do you use?", "Pick the tools to keep an eye on. Headroom reads limits from the apps you're already signed in to. Nothing is sent anywhere."),
-        ("Menu bar", "Shape your menu bar.", "Five cells per tool: blue means room to spare, white means on track, amber and rose mean slow down. The preview on the left updates as you choose."),
-        ("5-hour sessions", "Never get cut off\nmid-session.", "The 5-hour session is the limit you hit first. Headroom forecasts it, warns you in time, and tells you when it's back."),
-        ("Ready", "You're all set.", "Headroom lives in your menu bar. Click it for the full picture, or right-click any card to share it. Everything here is in Settings too."),
+    static let steps: [(name: String, copy: (title: String, body: String))] = [
+        ("Welcome", ("Room to spare,\nat a glance.", "Headroom compares what's left of your Claude, Codex and Gemini allowance with the time left until it renews, and tells you whether to use more, keep going, or ease off.")),
+        ("Providers", ("What do you use?", "Pick the tools to keep an eye on. Headroom reads limits from the apps you're already signed in to. Nothing is sent anywhere.")),
+        ("Menu bar", ("Shape your menu bar.", "Five cells per tool: blue means room to spare, white means on track, amber and rose mean slow down. The preview on the left updates as you choose.")),
+        ("5-hour sessions", ("Never get cut off\nmid-session.", "The 5-hour session is the limit you hit first. Headroom forecasts it, warns you in time, and tells you when it's back.")),
+        ("Ready", ("You're all set.", "Headroom lives in your menu bar. Click it for the full picture, or right-click any card to share it. Everything here is in Settings too.")),
     ]
 
     var finish: (() -> Void)?
@@ -110,7 +110,7 @@ final class OnboardingView: SettingsCanvas {
         } else if SMAppService.mainApp.status == .enabled {
             try? SMAppService.mainApp.unregister()
         }
-        if installCLI { _ = CLIInstaller.install() }
+        if installCLI { CLIInstaller.install() }
         askForAlerts()
         finish?()
     }
@@ -125,7 +125,7 @@ final class OnboardingView: SettingsCanvas {
         x = stage.maxX + 44
         w = bounds.maxX - 44 - x
         let page = Self.steps[step]
-        header("STEP \(step + 1) OF \(Self.steps.count) · \(page.name)", page.title, page.body, gap: 24)
+        header("STEP \(step + 1) OF \(Self.steps.count) · \(page.name)", page.copy, gap: 24)
         rowStep = step == 3 ? 47 : 50
         switch step {
         case 0: welcome()
@@ -148,15 +148,15 @@ final class OnboardingView: SettingsCanvas {
             let c = t.pacing(state), cell = rounded(CGRect(x: x, y: y + 3, width: 26, height: 14), 4.5)
             ctx.glow(cell, color: c.glow, blur: 8, base: c.bottom)
             ctx.fillVertical(cell, c.top, c.bottom)
-            ctx.text(name, F.sf(13, 650), t.ink, x: x + 40, mid: y + 10)
-            ctx.text(line, F.sf(12.5), t.muted, x: x + 40, mid: y + 28)
+            text(name, F.sf(13, 650), x: x + 40, mid: y + 10)
+            text(line, F.sf(12.5), t.muted, x: x + 40, mid: y + 28)
             y += 48
         }
     }
 
     private func providers() {
         providerCards(height: 70, gap: 12, keepOne: false)
-        if settings.enabledProviders.isEmpty { ctx.text("Choose at least one to continue.", F.sf(12, 500), t.amber, x: x + 2, mid: y + 8) }
+        if settings.enabledProviders.isEmpty { text("Choose at least one to continue.", F.sf(12, 500), t.amber, x: x + 2, mid: y + 8) }
     }
 
     private func session() {

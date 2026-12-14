@@ -4,48 +4,34 @@ import HeadroomCore
 /// Installs `headroom` into `~/.local/bin` (symlink into the app) and its man page.
 @MainActor
 enum CLIInstaller {
-    static var binDir: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin") }
-    static var manDir: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/share/man/man1") }
+    private static let local = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local")
+    private static let command = local.appendingPathComponent("bin/headroom")
 
     static var bundledCLI: URL? {
         let url = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/headroom")
         return FileManager.default.isExecutableFile(atPath: url.path) ? url : nil
     }
 
-    static func install() -> String {
-        guard let cli = bundledCLI else { return "This build has no bundled CLI (run from Headroom.app)." }
+    /// `status` says how it went.
+    static func install() {
+        guard let cli = bundledCLI, (try? link(command, to: cli)) != nil, let man = Bundle.main.url(forResource: "headroom", withExtension: "1") else { return }
+        try? link(local.appendingPathComponent("share/man/man1/headroom.1"), to: man)
+    }
+
+    /// Puts a symlink at `url`, in place of whatever is there.
+    private static func link(_ url: URL, to target: URL) throws {
         let fm = FileManager.default
-        do {
-            try fm.createDirectory(at: binDir, withIntermediateDirectories: true)
-            let link = binDir.appendingPathComponent("headroom")
-            if (try? fm.destinationOfSymbolicLink(atPath: link.path)) != nil || fm.fileExists(atPath: link.path) { try fm.removeItem(at: link) }
-            try fm.createSymbolicLink(at: link, withDestinationURL: cli)
-            if let man = Bundle.main.url(forResource: "headroom", withExtension: "1") {
-                try fm.createDirectory(at: manDir, withIntermediateDirectories: true)
-                let dest = manDir.appendingPathComponent("headroom.1")
-                if fm.fileExists(atPath: dest.path) || (try? fm.destinationOfSymbolicLink(atPath: dest.path)) != nil { try fm.removeItem(at: dest) }
-                try fm.createSymbolicLink(at: dest, withDestinationURL: man)
-            }
-            return "Installed ~/.local/bin/headroom and headroom(1)."
-        } catch {
-            return "Couldn't install: \(error.localizedDescription)"
-        }
+        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if (try? fm.attributesOfItem(atPath: url.path)) != nil { try fm.removeItem(at: url) }
+        try fm.createSymbolicLink(at: url, withDestinationURL: target)
     }
 
-    /// Install state plus a PATH hint (read from the login shell, like the CLI resolver).
-    static func status() async -> String {
-        let link = binDir.appendingPathComponent("headroom")
-        let installed = (try? FileManager.default.destinationOfSymbolicLink(atPath: link.path)) != nil
-        let path = await loginShellPATH()
-        let onPath = path.map { $0.split(separator: ":").contains { ($0 as NSString).expandingTildeInPath == binDir.path } } ?? true
-        var parts: [String] = [installed ? "Installed at ~/.local/bin/headroom." : "Not installed."]
-        if !onPath { parts.append("~/.local/bin isn't on your PATH. Add it in ~/.zshrc: export PATH=\"$HOME/.local/bin:$PATH\"") }
-        return parts.joined(separator: " ")
-    }
-
-    private static func loginShellPATH() async -> String? {
-        let result = try? await SystemProcessRunner().run("/bin/zsh", arguments: ["-lc", "printf %s \"$PATH\""], currentDirectory: nil, timeout: 5)
-        guard let r = result, r.status == 0 else { return nil }
-        return String(decoding: r.stdout, as: UTF8.self)
+    /// Whether the command is in place, and whether its folder is on the PATH (read from the login shell, like the CLI resolver).
+    static func status() async -> (installed: Bool, onPath: Bool) {
+        let installed = (try? FileManager.default.destinationOfSymbolicLink(atPath: command.path)) != nil
+        let shell = try? await SystemProcessRunner().run("/bin/zsh", arguments: ["-lc", "printf %s \"$PATH\""], currentDirectory: nil, timeout: 5)
+        guard let shell, shell.status == 0 else { return (installed, true) }
+        let folders = String(decoding: shell.stdout, as: UTF8.self).split(separator: ":")
+        return (installed, folders.contains { ($0 as NSString).expandingTildeInPath == command.deletingLastPathComponent().path })
     }
 }
