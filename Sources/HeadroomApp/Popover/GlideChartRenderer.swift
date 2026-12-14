@@ -90,8 +90,8 @@ enum GlideChartRenderer {
         for (i, b) in bounds.enumerated() where hourly && i > 0 && i < bounds.count - 1 {
             let x = X(b)
             let warn = warnDay == i
-            let label = Text(hourLabel(g.windowStart.addingTimeInterval(b * 3600), calendar: calendar, locale: locale),
-                             warn ? dayFontBold : dayFont, warn ? warnCol : theme.chartLabel, kern: 0.5)
+            let label = Text(axisLabel("j", g.windowStart.addingTimeInterval(b * 3600), calendar, locale), warn ? dayFontBold : dayFont,
+                             warn ? warnCol : theme.chartLabel, kern: 0.5)
             guard x - label.width / 2 > 0, x + label.width / 2 < W else { continue }
             label.draw(x: x + 0.25, baseline: H - 5, align: .center, in: ctx)
         }
@@ -101,8 +101,8 @@ enum GlideChartRenderer {
             let warn = warnDay == i
             if current && !weekly { ctx.fill(rounded(CGRect(x: cx - 15, y: H - 15, width: 30, height: 14), 7), theme.chartPill) }
             let date = g.windowStart.addingTimeInterval((bounds[i] + 0.5) * 3600)
-            let name = weekly ? monthDayLabel(g.windowStart.addingTimeInterval(bounds[i] * 3600), calendar: calendar, locale: locale)
-                : weekdayAbbrev(date, calendar: calendar, locale: locale)
+            let name = weekly ? axisLabel("MMMd", g.windowStart.addingTimeInterval(bounds[i] * 3600), calendar, locale)
+                : axisLabel("EEE", date, calendar, locale).replacingOccurrences(of: ".", with: "")
             let color = warn ? warnCol : current ? theme.ink : theme.chartLabel
             let label = Text(name, current || warn ? dayFontBold : dayFont, color, kern: 0.7)
             if current && weekly {
@@ -120,9 +120,7 @@ enum GlideChartRenderer {
             let x = X(tick.t)
             ctx.stroke(line(x, top, x, lane == nil ? bot : laneBottom), theme.ink.fade(0.34), width: 1, dash: [1, 3])
             let foot = (lane == nil ? bot : laneBottom) + 1.5
-            let mark = CGMutablePath()
-            mark.move(to: CGPoint(x: x, y: foot)); mark.addLine(to: CGPoint(x: x + 3.4, y: foot + 4.6)); mark.addLine(to: CGPoint(x: x - 3.4, y: foot + 4.6)); mark.closeSubpath()
-            ctx.fill(mark, theme.ink.fade(0.55))
+            ctx.fill(polyline([(x, foot), (x + 3.4, foot + 4.6), (x - 3.4, foot + 4.6)], closed: true), theme.ink.fade(0.55))
             let label = Text(tick.label, F.sf(8, 700), theme.ink.fade(0.6), kern: 0.6)
             let lx = min(max(x - label.width / 2, 0), W - label.width)
             label.draw(x: lx, baseline: top - 4.5, in: ctx)
@@ -173,32 +171,24 @@ enum GlideChartRenderer {
             guard let last = pts.last else { continue }
             ghostLines.append(pts)
             ctx.stroke(smoothPath(pts), theme.ink.fade(0.45), width: 1.35, cap: .round, join: .round)
-            let end = CGMutablePath(); end.addEllipse(in: CGRect(x: last.x - 2.2, y: last.y - 2.2, width: 4.4, height: 4.4))
-            ctx.fill(end, theme.ink.fade(0.62))
+            ctx.fill(circle(last, 2.2), theme.ink.fade(0.62))
         }
 
         // Line with glow; gaps dotted.
         // A run that never moves (a reset straight into a gap) would draw as a lone dot.
         for run in runs where run.contains(where: { $0 != run[0] }) {
             let s = smoothPath(run)
-            ctx.withState {
-                ctx.setAlpha(g.neutral ? 0.3 : 0.55)
-                ctx.glowStroke(s, color: col, width: 4, blur: 5.2)
-            }
+            ctx.withAlpha(g.neutral ? 0.3 : 0.55) { ctx.glowStroke(s, color: col, width: 4, blur: 5.2) }
             ctx.stroke(s, col, width: 2.1, cap: .round, join: .round)
         }
         // A reset refills the headroom: a straight step up.
-        for (a, b) in steps {
-            ctx.withState { ctx.setAlpha(0.7); ctx.stroke(line(a.x, a.y, b.x, b.y), col, width: 1.4, cap: .round) }
-        }
-        for (a, b) in gapSegments {
-            ctx.withState { ctx.setAlpha(0.85); ctx.stroke(line(a.x, a.y, b.x, b.y), col, width: 2, dash: [0.1, 4.4], cap: .round) }
-        }
+        for (a, b) in steps { ctx.withAlpha(0.7) { ctx.stroke(line(a.x, a.y, b.x, b.y), col, width: 1.4, cap: .round) } }
+        for (a, b) in gapSegments { ctx.withAlpha(0.85) { ctx.stroke(line(a.x, a.y, b.x, b.y), col, width: 2, dash: [0.1, 4.4], cap: .round) } }
 
         // Projection.
         let ex = X(endT), ey = Y(endR)
         let ahead = g.neutral && g.runsOut ? warnCol : col
-        ctx.withState { ctx.setAlpha(0.85); ctx.stroke(line(nx, ny, ex, ey), ahead, width: 2, dash: [0.1, 4.4], cap: .round) }
+        ctx.withAlpha(0.85) { ctx.stroke(line(nx, ny, ex, ey), ahead, width: 2, dash: [0.1, 4.4], cap: .round) }
         var endRect = CGRect.null
         if g.runsOut, g.neutral {
             limitCross(at: CGPoint(x: min(ex, W - 4), y: ey), size: 3.1, theme: theme, ctx: ctx)
@@ -208,16 +198,14 @@ enum GlideChartRenderer {
                 // The line can dive through the label's height just before now: end before that.
                 let clear = (runs.last ?? []).first { $0.y > bot - 16 }.map { $0.x - 6 } ?? nx
                 let x = ex + 9 + width <= W ? ex + 9 : max(0, min(nx, ex, clear) - 10 - width)
-                drawOutlined(NSAttributedString(string: label, attributes: [.font: font, .foregroundColor: warnCol]),
-                             center: CGPoint(x: x + width / 2, y: bot - 4), outline: theme.cardSolid, ctx: ctx)
+                drawOutlined(Text(label, font, warnCol), center: CGPoint(x: x + width / 2, y: bot - 4), outline: theme.cardSolid, ctx: ctx)
                 endRect = CGRect(x: x, y: bot - 14, width: width, height: 14)
             }
         } else if g.runsOut {
-            let halo = CGMutablePath(); halo.addEllipse(in: CGRect(x: ex - 9, y: ey - 9, width: 18, height: 18))
-            ctx.fill(halo, warnCol.fade(0.18))
+            ctx.fill(circle(CGPoint(x: ex, y: ey), 9), warnCol.fade(0.18))
             Glyph.warning(in: CGRect(x: ex - 7, y: ey - 12, width: 14, height: 14), fill: warnCol, ink: theme.cardSolid, ctx: ctx)
         } else {
-            let end = CGMutablePath(); end.addEllipse(in: CGRect(x: ex - 1.5 - 3, y: ey - 3, width: 6, height: 6))
+            let end = oval(CGRect(x: ex - 1.5 - 3, y: ey - 3, width: 6, height: 6))
             ctx.fill(end, theme.cardSolid)
             ctx.stroke(end, col, width: 1.6)
             if let label = g.endLabel {
@@ -226,8 +214,7 @@ enum GlideChartRenderer {
                 let left = max(nx, W - text.width - 4)
                 let lineTop = left < nx + 12 ? ny - 5 : ex > nx ? ny + (ey - ny) * (left - nx) / (ex - nx) : ey
                 let baseline = ey + 16 > bot + 4 ? (g.neutral ? max(top + 9, lineTop - 6) : ey - 9) : ey + 16
-                let str = NSAttributedString(string: label, attributes: [.font: F.sf(9.5, 650), .foregroundColor: col])
-                drawOutlined(str, center: CGPoint(x: W - text.width / 2, y: baseline), outline: theme.cardSolid, ctx: ctx)
+                drawOutlined(text, center: CGPoint(x: W - text.width / 2, y: baseline), outline: theme.cardSolid, ctx: ctx)
                 endRect = CGRect(x: W - text.width, y: baseline - 12, width: text.width, height: 16)
             }
         }
@@ -239,9 +226,8 @@ enum GlideChartRenderer {
         }
 
         // Now dot and chip.
-        let haloNow = CGMutablePath(); haloNow.addEllipse(in: CGRect(x: nx - 8, y: ny - 8, width: 16, height: 16))
-        ctx.fill(haloNow, col.fade(0.22))
-        let dot = CGMutablePath(); dot.addEllipse(in: CGRect(x: nx - 3.8, y: ny - 3.8, width: 7.6, height: 7.6))
+        ctx.fill(circle(CGPoint(x: nx, y: ny), 8), col.fade(0.22))
+        let dot = circle(CGPoint(x: nx, y: ny), 3.8)
         ctx.fill(dot, col)
         ctx.stroke(dot, theme.cardSolid, width: 2)
         // The chip sits above the dot unless the line runs through there (a steep dive into now):
@@ -282,9 +268,8 @@ enum GlideChartRenderer {
         let evenY = Y(1 - (evenAt - from) / span)
         // Leave it out when it would sit on the end label; the dashed line reads on its own.
         guard !CGRect(x: X(evenAt) - 30, y: evenY - 14, width: 60, height: 16).intersects(endRect) else { return }
-        let ly = evenY - 6
-        let label = NSMutableAttributedString(string: "ON TRACK", attributes: [.font: F.sf(8.5, 650), .kern: 0.6, .foregroundColor: theme.chartLabel])
-        drawOutlined(label, center: CGPoint(x: X(evenAt), y: ly), outline: theme.cardSolid, ctx: ctx)
+        drawOutlined(Text("ON TRACK", F.sf(8.5, 650), theme.chartLabel, kern: 0.6), center: CGPoint(x: X(evenAt), y: evenY - 6),
+            outline: theme.cardSolid, ctx: ctx)
     }
 
     private static func drawGhostLabels(_ g: GlideModel, ends: [CGPoint], lead: CGPoint, avoid: [CGRect], width W: CGFloat, bottom: CGFloat,
@@ -311,13 +296,8 @@ enum GlideChartRenderer {
             }
             guard let best = spots.first(where: { clashes($0) == 0 }) ?? spots.min(by: { clashes($0) < clashes($1) }) else { continue }
             taken.append(best)
-            drawOutlined(NSAttributedString(string: ghost.label, attributes: [.font: font, .foregroundColor: color]),
-                         center: CGPoint(x: best.midX, y: best.maxY - 2), outline: theme.cardSolid, ctx: ctx)
+            drawOutlined(Text(ghost.label, font, color), center: CGPoint(x: best.midX, y: best.maxY - 2), outline: theme.cardSolid, ctx: ctx)
         }
-    }
-
-    private static func line(_ x1: CGFloat, _ y1: CGFloat, _ x2: CGFloat, _ y2: CGFloat) -> CGPath {
-        let p = CGMutablePath(); p.move(to: CGPoint(x: x1, y: y1)); p.addLine(to: CGPoint(x: x2, y: y2)); return p
     }
 
     // MARK: The lane
@@ -350,8 +330,8 @@ enum GlideChartRenderer {
     /// The small rose × over a session that hit the limit.
     private static func limitCross(at c: CGPoint, size r: CGFloat = 2.4, theme: Theme, ctx: CGContext) {
         let p = CGMutablePath()
-        p.move(to: CGPoint(x: c.x - r, y: c.y - r)); p.addLine(to: CGPoint(x: c.x + r, y: c.y + r))
-        p.move(to: CGPoint(x: c.x + r, y: c.y - r)); p.addLine(to: CGPoint(x: c.x - r, y: c.y + r))
+        p.addPath(line(c.x - r, c.y - r, c.x + r, c.y + r))
+        p.addPath(line(c.x + r, c.y - r, c.x - r, c.y + r))
         ctx.stroke(p, theme.rose, width: 1.5, cap: .round)
     }
 
@@ -362,7 +342,7 @@ enum GlideChartRenderer {
         switch lane.kind {
         case .sessions:
             func LY(_ v: Double) -> CGFloat { LB - CGFloat(min(max(v, 0), 1)) * (LB - LT) }
-            ctx.withState { ctx.setAlpha(0.45); ctx.stroke(line(0, LY(lane.warnAt), vbW, LY(lane.warnAt)), theme.amber, width: 0.8, dash: [2, 2]) }
+            ctx.withAlpha(0.45) { ctx.stroke(line(0, LY(lane.warnAt), vbW, LY(lane.warnAt)), theme.amber, width: 0.8, dash: [2, 2]) }
             func span(_ s: Double, _ e: Double) -> (CGFloat, CGFloat) {
                 let x1 = X(s) + 0.6
                 return (x1, max(x1 + 2.6, X(e) - 0.6))
@@ -389,8 +369,7 @@ enum GlideChartRenderer {
                 ctx.fill(topRounded(x1, LY(c.used), fillW, LB - LY(c.used), 1.5), color)
                 if let out = c.runsOutAt {
                     let wx = X(out), wy = LT - 8
-                    let halo = CGMutablePath(); halo.addEllipse(in: CGRect(x: wx - 6, y: wy - 6, width: 12, height: 12))
-                    ctx.fill(halo, theme.rose.fade(0.18))
+                    ctx.fill(circle(CGPoint(x: wx, y: wy), 6), theme.rose.fade(0.18))
                     Glyph.warning(in: CGRect(x: wx - 5.25, y: wy - 5.5, width: 10.5, height: 10.5), fill: theme.rose, ink: theme.cardSolid, ctx: ctx)
                 }
                 if c.hitLimit { limitCross(at: CGPoint(x: (x1 + x2) / 2, y: LT - 6), theme: theme, ctx: ctx) }
@@ -408,7 +387,7 @@ enum GlideChartRenderer {
                 ctx.fill(topRounded(x1, LY(used), w, LB - LY(used), 2), color)
                 if w >= 18, let label = d.label {
                     let lc = d.isToday ? state : d.isHeavy ? theme.amber : theme.chartLabel
-                    Text(label, F.sf(7.5, 700, tabular: true), lc).draw(x: (x1 + x2) / 2, baseline: LY(used) - 3, align: .center, in: ctx)
+                    Text(label, F.tab(7.5, 700), lc).draw(x: (x1 + x2) / 2, baseline: LY(used) - 3, align: .center, in: ctx)
                 }
                 if let tip = d.tooltip { region(CGRect(x: x1 - 3, y: LT - 12, width: w + 6, height: LB - LT + 12), tip) }
             }
@@ -441,35 +420,19 @@ enum GlideChartRenderer {
         return out
     }
 
-    private static func weekdayAbbrev(_ date: Date, calendar: Calendar, locale: Locale) -> String {
-        Formatters.template("EEE", calendar: calendar, locale: locale).string(from: date).uppercased().replacingOccurrences(of: ".", with: "")
+    /// A date in a localized template, in capitals: "EEE" a weekday, "j" an hour ("9 AM", or "09" on a 24-hour clock),
+    /// "MMMd" a day of the month.
+    private static func axisLabel(_ template: String, _ date: Date, _ calendar: Calendar, _ locale: Locale) -> String {
+        Formatters.template(template, calendar: calendar, locale: locale).string(from: date).uppercased()
     }
 
-    /// "9 AM", or "09" on a 24-hour clock.
-    private static func hourLabel(_ date: Date, calendar: Calendar, locale: Locale) -> String {
-        Formatters.template("j", calendar: calendar, locale: locale).string(from: date).uppercased()
-    }
-
-    private static func monthDayLabel(_ date: Date, calendar: Calendar, locale: Locale) -> String {
-        Formatters.template("MMMd", calendar: calendar, locale: locale).string(from: date).uppercased()
-    }
-
-    private static func drawOutlined(_ s: NSAttributedString, center: CGPoint, outline: NSColor, ctx: CGContext) {
-        guard s.length > 0 else { return }
-        let outlined = NSMutableAttributedString(attributedString: s)
-        let range = NSRange(location: 0, length: outlined.length)
-        let size = (s.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.pointSize ?? 8.5
-        outlined.addAttributes([.strokeColor: outline, .strokeWidth: 3 / size * 100, .foregroundColor: outline], range: range)
-        let w = CTLineGetTypographicBounds(CTLineCreateWithAttributedString(s), nil, nil, nil)
-        for str in [outlined as NSAttributedString, s] {
-            let line = CTLineCreateWithAttributedString(str)
-            ctx.saveGState()
-            ctx.textMatrix = .identity
-            ctx.translateBy(x: center.x - w / 2, y: center.y)
-            ctx.scaleBy(x: 1, y: -1)
-            ctx.textPosition = .zero
-            CTLineDraw(line, ctx)
-            ctx.restoreGState()
-        }
+    /// `text` centered on `center.x` with its baseline at `center.y`, over an outline that keeps it clear of the lines.
+    private static func drawOutlined(_ text: Text, center: CGPoint, outline: NSColor, ctx: CGContext) {
+        guard text.string.length > 0 else { return }
+        let outlined = NSMutableAttributedString(attributedString: text.string)
+        outlined.addAttributes([.strokeColor: outline, .strokeWidth: 3 / text.font.pointSize * 100, .foregroundColor: outline],
+                               range: NSRange(location: 0, length: outlined.length))
+        ctx.draw(CTLineCreateWithAttributedString(outlined), x: center.x - text.width / 2, baseline: center.y)
+        text.draw(x: center.x, baseline: center.y, align: .center, in: ctx)
     }
 }

@@ -18,13 +18,7 @@ enum PopoverChrome {
         ctx.fillRadial(in: shape, center: CGPoint(x: rect.midX, y: rect.minY), radii: CGSize(width: rect.width * 1.2, height: rect.height * 0.45),
                        color: theme.windowSheen, fadeAt: 0.6)
         ctx.innerStroke(shape, theme.windowBorder, width: 1)
-        if theme.isDark {
-            ctx.withState {
-                ctx.addPath(shape); ctx.clip()
-                let ring = CGMutablePath(); ring.addPath(shape); ring.addPath(rounded(rect.offsetBy(dx: 0, dy: 1), radius))
-                ctx.addPath(ring); ctx.setFillColor(white(0.08).cgColor); ctx.fillPath(using: .evenOdd)
-            }
-        }
+        if theme.isDark { ctx.fillEdge(shape, outside: rounded(rect.offsetBy(dx: 0, dy: 1), radius), white(0.08)) }
     }
 
     /// Header row: a slim toolbar. The mark and name at toolbar size, desktop tabs on the right
@@ -34,7 +28,7 @@ enum PopoverChrome {
         HeadroomMark.draw(in: CGRect(x: x + 4, y: mid - 9, width: 18, height: 18), ctx: ctx)
         Text(title, F.sf(13, 650), theme.ink, kern: -0.08).draw(x: x + 4 + 18 + 7, capCenter: mid, in: ctx)
         // Hairline under the toolbar, running to the window's edges.
-        ctx.fill(CGPath(rect: CGRect(x: x - pad, y: rule, width: width + pad * 2, height: 0.5), transform: nil), theme.separator)
+        ctx.fill(CGRect(x: x - pad, y: rule, width: width + pad * 2, height: 0.5), theme.separator)
         guard let tabs else { return }
         let font = F.sf(12.5, 600), gap: CGFloat = 16
         let widths = tabs.map { Text($0, font, theme.ink).width }
@@ -42,10 +36,8 @@ enum PopoverChrome {
         for (i, label) in tabs.enumerated() {
             let w = widths[i], on = i == selected
             Text(label, font, on ? theme.ink : theme.muted).draw(x: tx, capCenter: mid, in: ctx)
-            if on {
-                // The underline sits on the hairline, like a toolbar tab strip.
-                ctx.fill(rounded(CGRect(x: tx, y: rule - 2, width: w, height: 2), 1), theme.ink)
-            }
+            // The underline sits on the hairline, like a toolbar tab strip.
+            if on { ctx.fill(rounded(CGRect(x: tx, y: rule - 2, width: w, height: 2), 1), theme.ink) }
             out?.add(CGRect(x: tx - 8, y: y + 2, width: w + 16, height: rule - y - 2), action: .tab(i), hover: 6)
             tx += w + gap
         }
@@ -53,8 +45,7 @@ enum PopoverChrome {
 
     static func drawFooter(_ f: FooterModel, x: CGFloat, y: CGFloat, width: CGFloat, theme: Theme, ctx: CGContext, out: RenderOutput?) {
         let mid = y + 11 + 7
-        let color: NSColor = switch f.status { case .fresh: theme.ok; case .stale: theme.stale; case .error: theme.error }
-        drawStatusDot(center: CGPoint(x: x + 6 + 3, y: mid), color: color, ctx: ctx)
+        drawStatusDot(center: CGPoint(x: x + 6 + 3, y: mid), color: theme.freshness(f.status), ctx: ctx)
         Text(f.text, F.sf(11.5, 500), theme.muted).draw(x: x + 6 + 12, capCenter: mid, in: ctx)
         let iconColor = theme.isDark ? rgb(0xF4F4F6, 0.55) : rgb(0x1C1C1E, 0.5)
         let gear = CGRect(x: x + width - 6 - 14, y: mid - 7, width: 14, height: 14)
@@ -72,7 +63,6 @@ struct Segmented {
     var selected: Int
     var font: NSFont
     var padX: CGFloat
-    var height: CGFloat
 
     var segmentWidths: [CGFloat] { items.map { Text($0, font, .black).width + padX * 2 } }
     var width: CGFloat { segmentWidths.reduce(0, +) + 4 }
@@ -87,17 +77,10 @@ struct Segmented {
             let seg = CGRect(x: x, y: r.minY + 2, width: w, height: r.height - 4)
             if i == selected {
                 let s = rounded(seg, 8)
-                ctx.withState {
-                    ctx.setShadow(offset: CGSize(width: 0, height: -1), blur: 3, color: (theme.isDark ? black(0.35) : black(0.12)).cgColor)
-                    ctx.fill(s, theme.isDark ? rgb(0x2E2F34) : .white)
-                }
+                ctx.fill(s, theme.isDark ? rgb(0x2E2F34) : .white, shadow: theme.isDark ? black(0.35) : black(0.12), blur: 3, dy: 1)
                 ctx.fillVertical(s, theme.segmentOnTop, theme.segmentOnBottom)
                 if theme.isDark {
-                    ctx.withState {
-                        ctx.addPath(s); ctx.clip()
-                        let ring = CGMutablePath(); ring.addPath(s); ring.addPath(rounded(seg.offsetBy(dx: 0, dy: 0.5), 8))
-                        ctx.addPath(ring); ctx.setFillColor(white(0.2).cgColor); ctx.fillPath(using: .evenOdd)
-                    }
+                    ctx.fillEdge(s, outside: rounded(seg.offsetBy(dx: 0, dy: 0.5), 8), white(0.2))
                 } else {
                     ctx.stroke(rounded(seg.insetBy(dx: -0.25, dy: -0.25), 8), black(0.04), width: 0.5)
                 }

@@ -370,7 +370,7 @@ final class SettingsView: SettingsCanvas, NSTextFieldDelegate {
     /// The card's name and the longest of `statuses` that ends before `right`.
     private func heroText(_ title: String, _ statuses: [String], _ color: NSColor, in r: CGRect, right: CGFloat) {
         let font = F.sf(12, 500), room = right - 14 - (r.minX + 16 + 40 + 14 + 13)
-        var status = PaceCardRenderer.fit(statuses, font: font, width: room)
+        var status = Text.first(statuses, font: font, fitting: room)
         while Text(status, font, .black).width > room, status.count > 4 { status = String(status.dropLast(2)) + "…" }
         cardText(title, status, color, in: r)
     }
