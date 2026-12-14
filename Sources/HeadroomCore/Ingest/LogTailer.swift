@@ -39,16 +39,6 @@ public struct FileCursor: Codable, Sendable, Hashable {
     public var mtime: Double
     public var compressed: Bool
     public var codex: CodexFileState?
-
-    public init(device: Int64, inode: UInt64, size: Int64, offset: Int64, mtime: Double, compressed: Bool, codex: CodexFileState? = nil) {
-        self.device = device
-        self.inode = inode
-        self.size = size
-        self.offset = offset
-        self.mtime = mtime
-        self.compressed = compressed
-        self.codex = codex
-    }
 }
 
 /// What a scan did, for logs, the footer progress and the bench.
@@ -60,8 +50,6 @@ public struct ScanReport: Sendable {
     public var eventsAdded = 0
     public var seconds: Double = 0
     public var errors: [String] = []
-
-    public init() {}
 }
 
 /// Result of reading one file, produced off the actor and merged serially.
@@ -249,8 +237,6 @@ public struct IngestState: Codable, Sendable {
     public var ledger = Data()
     public var passiveLatest: PassiveCodexLimits?
     public var passiveTrusted: PassiveCodexLimits?
-
-    public init() {}
 }
 
 /// The ingestion actor (PLAN §4): tails Claude and Codex logs, dedupes, prices and buckets usage.

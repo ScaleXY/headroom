@@ -286,11 +286,6 @@ public struct SVGShape: Shape {
         let cg = Self.parse(d)
         return Path(cg.copy(using: &t) ?? cg)
     }
-
-    public init(d: String, box: CGSize) {
-        self.d = d
-        self.box = box
-    }
 }
 
 /// The warning triangle the graphs end on when the allowance runs out first.

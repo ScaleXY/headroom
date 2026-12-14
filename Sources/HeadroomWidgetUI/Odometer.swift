@@ -51,11 +51,6 @@ public struct Odometer: View {
         Text("\(d)").font(.system(size: height * 0.62, weight: .semibold).monospacedDigit()).foregroundStyle(p.ink)
             .frame(height: height * 0.62)
     }
-
-    public init(text: String, height: CGFloat = 26) {
-        self.text = text
-        self.height = height
-    }
 }
 
 /// Tokens per hour across the last day, the current hour lit.
@@ -85,11 +80,5 @@ public struct HourBars: View {
             }
             .frame(width: g.size.width, height: g.size.height, alignment: .bottomLeading)
         }
-    }
-
-    public init(tokens: [Int64], provider: Provider, tone: Tone) {
-        self.tokens = tokens
-        self.provider = provider
-        self.tone = tone
     }
 }

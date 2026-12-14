@@ -42,8 +42,6 @@ public struct SyncRecords: Sendable {
     /// Records whose payload came from a newer, incompatible app.
     public var tooNew = 0
 
-    public init() {}
-
     public var isEmpty: Bool { devices.isEmpty && live.isEmpty }
 }
 

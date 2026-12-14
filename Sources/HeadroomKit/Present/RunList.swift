@@ -22,17 +22,13 @@ public enum RunPhase: Int, Sendable, Hashable, Comparable, CaseIterable {
 public struct RunLineModel: Sendable, Hashable {
     /// "Asks you", "Your turn · 14m", "3 running", "Quiet 18m", "Done", "Left at 95%".
     public var key: String
-    public var keyTone: RunTone
+    public var keyTone: RunTone = .neutral
     /// "2 open · must-haves done", "Refund webhooks, Receipts", "12 tasks · 1h 26m working".
     public var detail: String?
     /// "62%", "7/9" while live; the cost once settled.
     public var figure: String?
     /// "~1h 50m" left, "44m" worked, or the clock time a settled run settled at.
     public var time: String?
-
-    public init(key: String, keyTone: RunTone = .neutral, detail: String? = nil, figure: String? = nil, time: String? = nil) {
-        self.key = key; self.keyTone = keyTone; self.detail = detail; self.figure = figure; self.time = time
-    }
 }
 
 /// What the lead card adds to a run's card: a badge with how long it's been, what's left (with
@@ -44,17 +40,12 @@ public struct RunLeadModel: Sendable, Hashable {
     /// "6m ago", "8m · worked 24m this turn".
     public var since: String?
     /// "What's left" for your turn (yours first), the open tasks under way while working.
-    public var rows: [RunRowModel]
+    public var rows: [RunRowModel] = []
     /// "What's left · 3", "Doing".
     public var rowsTitle: String?
     /// "Working on Rewrite the routes and 2 more.", or the limit: "Paused at the limit · back 3:30 PM".
     public var note: String?
-    public var noteTone: RunTone
-
-    public init(badge: String, tone: RunTone, since: String? = nil, rows: [RunRowModel] = [], rowsTitle: String? = nil, note: String? = nil,
-                noteTone: RunTone = .quiet) {
-        self.badge = badge; self.tone = tone; self.since = since; self.rows = rows; self.rowsTitle = rowsTitle; self.note = note; self.noteTone = noteTone
-    }
+    public var noteTone: RunTone = .quiet
 }
 
 /// The settled runs of one calendar day, with a total that covers every one of them (the ones
@@ -67,21 +58,15 @@ public struct RunDaySection: Sendable, Hashable, Identifiable {
     public var summary: String
     public var cards: [RunCardModel]
     /// Rows past the ones listed ("+ 2 more").
-    public var more: Int
+    public var more: Int = 0
     /// Sessions too small to list one by one, folded into `shortLine`.
-    public var short: [RunCardModel]
+    public var short: [RunCardModel] = []
     /// "3 short sessions · 12m · $2.19".
     public var shortLine: String?
     public var runs: Int
     public var worked: Double
     public var cost: Double?
-    public var outcomes: RunOutcomes
-
-    public init(id: String, title: String, summary: String, cards: [RunCardModel], more: Int = 0, short: [RunCardModel] = [], shortLine: String? = nil,
-                runs: Int, worked: Double, cost: Double? = nil, outcomes: RunOutcomes = RunOutcomes([])) {
-        self.id = id; self.title = title; self.summary = summary; self.cards = cards; self.more = more; self.short = short; self.shortLine = shortLine
-        self.runs = runs; self.worked = worked; self.cost = cost; self.outcomes = outcomes
-    }
+    public var outcomes: RunOutcomes = RunOutcomes([])
 }
 
 /// With nothing live, the lead card is the day's receipt: what it cost, how long the agents
@@ -100,11 +85,6 @@ public struct RunDayReceipt: Sendable, Hashable {
     public var outcomes: String
     /// A block per run, as wide as its share of the day's work.
     public var segments: [RunSegment]
-
-    public init(title: String, cost: String?, costCaption: String, worked: String, workedCaption: String, outcomes: String, segments: [RunSegment]) {
-        self.title = title; self.cost = cost; self.costCaption = costCaption; self.worked = worked; self.workedCaption = workedCaption
-        self.outcomes = outcomes; self.segments = segments
-    }
 }
 
 /// How settled runs ended, and what they cost together.

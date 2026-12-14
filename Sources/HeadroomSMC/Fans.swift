@@ -4,11 +4,6 @@ import Foundation
 public struct FanRange: Equatable, Sendable {
     public var min: Double
     public var max: Double
-
-    public init(min: Double, max: Double) {
-        self.min = min
-        self.max = max
-    }
 }
 
 /// The fan curve: lowest speed at `minTemp`, full speed at `maxTemp`, a straight line between.

@@ -14,8 +14,6 @@ public struct SchedulerPolicy: Sendable, Hashable {
     /// Timer leeway as a fraction of the delay, so macOS can coalesce wakeups (10–20%).
     public var leewayFraction: Double = 0.15
 
-    public init() {}
-
     public static let standard = SchedulerPolicy()
 }
 

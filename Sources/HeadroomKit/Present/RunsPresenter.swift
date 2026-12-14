@@ -44,9 +44,7 @@ public struct RunQuestionModel: Sendable, Hashable {
     /// "Switch the queries over is asking", or "The agent is asking".
     public var asker: String
     public var text: String
-    public var options: [String]
-
-    public init(asker: String, text: String, options: [String] = []) { self.asker = asker; self.text = text; self.options = options }
+    public var options: [String] = []
 }
 
 /// A live run against its provider's 5-hour window: working, paused at the limit, working again.
@@ -57,22 +55,18 @@ public struct RunTimelineModel: Sendable, Hashable {
         public var kind: Kind
         public var start: Double
         public var end: Double
-        public init(kind: Kind, start: Double, end: Double) { self.kind = kind; self.start = start; self.end = end }
     }
     /// Labelled ticks: "now 1:40", "window empty 2:10", "resets 3:00", "done ~3:25".
     public struct Tick: Sendable, Hashable {
         public var label: String
         public var time: String
         public var at: Double
-        public var strong: Bool
-        public init(label: String, time: String, at: Double, strong: Bool = false) { self.label = label; self.time = time; self.at = at; self.strong = strong }
+        public var strong: Bool = false
     }
     public var spans: [Span]
     public var ticks: [Tick]
     /// "Using 62% of what Claude is spending now · needs about 1.1M more tokens, the window has room for 0.6M".
     public var note: String?
-
-    public init(spans: [Span], ticks: [Tick], note: String? = nil) { self.spans = spans; self.ticks = ticks; self.note = note }
 }
 
 /// A finished run's receipt: how long, how much, how it went, and where the time went.
@@ -102,19 +96,16 @@ public struct RunReceiptModel: Sendable, Hashable {
 /// What a person can do with a run from its card. The Mac acts on these; the phone shows none.
 public struct RunActionSet: Sendable, Hashable {
     /// Bring the app hosting the session forward (the run knows its host or folder).
-    public var openSession: Bool
+    public var openSession: Bool = false
     /// Copy a command that resumes the session in a terminal.
-    public var copyResume: Bool
-    public var hide: Bool
+    public var copyResume: Bool = false
+    public var hide: Bool = false
     /// Close a run that isn't finished (`run.abandon` on disk).
-    public var close: Bool
+    public var close: Bool = false
     /// The session's work is open and the person moves next (your turn, left): opening the
     /// session is resuming it, and says so.
-    public var resume: Bool
+    public var resume: Bool = false
 
-    public init(openSession: Bool = false, copyResume: Bool = false, hide: Bool = false, close: Bool = false, resume: Bool = false) {
-        self.openSession = openSession; self.copyResume = copyResume; self.hide = hide; self.close = close; self.resume = resume
-    }
     public static let none = RunActionSet()
     public var any: Bool { openSession || copyResume || hide || close }
 }
@@ -134,11 +125,11 @@ public struct RunRowModel: Sendable, Hashable, Identifiable {
     }
 
     public var id: String
-    public var kind: Kind
+    public var kind: Kind = .task
     public var glyph: RunGlyph
     public var tone: RunTone
     /// 0…2; deeper work is rolled into its ancestor at 2.
-    public var depth: Int
+    public var depth: Int = 0
     public var title: String
     /// "critical" or "optional".
     public var marker: String?
@@ -147,22 +138,14 @@ public struct RunRowModel: Sendable, Hashable, Identifiable {
     public var tokens: String?
     /// The note that matters for the state: the wait note, the failure, the last note.
     public var detail: String?
-    public var detailTone: RunTone
+    public var detailTone: RunTone = .quiet
     /// Doesn't count toward the run (skipped, cancelled, a failed optional, a helper agent).
-    public var quiet: Bool
+    public var quiet: Bool = false
     /// The row opened: labelled lines ("Evidence", "Failed because", "Took") shown beneath it.
     /// Nil while closed; empty when there's nothing more to say.
     public var details: [RunDetailLine]?
     /// Has more to show when opened (a full note, evidence, failure, time, agents).
-    public var opens: Bool
-
-    public init(id: String, kind: Kind = .task, glyph: RunGlyph, tone: RunTone, depth: Int = 0, title: String, marker: String? = nil,
-                steps: String? = nil, tokens: String? = nil, detail: String? = nil, detailTone: RunTone = .quiet, quiet: Bool = false,
-                details: [RunDetailLine]? = nil, opens: Bool = false) {
-        self.id = id; self.kind = kind; self.glyph = glyph; self.tone = tone; self.depth = depth; self.title = title; self.marker = marker
-        self.steps = steps; self.tokens = tokens; self.detail = detail; self.detailTone = detailTone; self.quiet = quiet
-        self.details = details; self.opens = opens
-    }
+    public var opens: Bool = false
 
     /// The finished summary row: clicking it shows or hides the finished rows.
     public var toggles: Bool { if case .finished = kind { true } else { false } }
@@ -181,14 +164,9 @@ public struct RunHeroModel: Sendable, Hashable {
     public var side: String?
     public var sideCaption: String?
     /// The side figure is time left (drawn with the hourglass, as Pace's renewal).
-    public var hourglass: Bool
+    public var hourglass: Bool = false
     /// How far along, 0…1, for a meter when there's no task map to draw.
-    public var fraction: Double
-
-    public init(number: String, unit: String, label: String, side: String? = nil, sideCaption: String? = nil, hourglass: Bool = false, fraction: Double = 0) {
-        self.number = number; self.unit = unit; self.label = label; self.side = side; self.sideCaption = sideCaption; self.hourglass = hourglass
-        self.fraction = fraction
-    }
+    public var fraction: Double = 0
 }
 
 /// Under the meter: the state badge with a figure on its right, then a plain sentence and a
@@ -200,17 +178,12 @@ public struct RunVerdictModel: Sendable, Hashable {
     public var primary: String?
     /// "Must-haves 2 of 3 · done around 2:40–3:00 PM at this rate."
     public var secondary: String?
-
-    public init(figure: String? = nil, primary: String? = nil, secondary: String? = nil) {
-        self.figure = figure; self.primary = primary; self.secondary = secondary
-    }
 }
 
 /// A labelled line in an opened row.
 public struct RunDetailLine: Sendable, Hashable {
     public var label: String
     public var value: String
-    public init(label: String, value: String) { self.label = label; self.value = value }
 }
 
 public struct RunCardModel: Sendable, Hashable, Identifiable {
@@ -330,16 +303,11 @@ public struct RunsMenuBarModel: Sendable, Hashable {
     public var needsInput: Bool
     public var spoken: String
     /// Live runs in all, so "46% · 3" can say the figure is one of several.
-    public var liveCount: Int
+    public var liveCount: Int = 1
     /// Runs waiting on you ("2 need you").
-    public var needsInputCount: Int
+    public var needsInputCount: Int = 0
     /// The run shown has gone quiet: show that instead of a stale percent.
-    public var quiet: Bool
-
-    public init(fraction: Double, text: String, needsInput: Bool, spoken: String, liveCount: Int = 1, needsInputCount: Int = 0, quiet: Bool = false) {
-        self.fraction = fraction; self.text = text; self.needsInput = needsInput; self.spoken = spoken
-        self.liveCount = liveCount; self.needsInputCount = needsInputCount; self.quiet = quiet
-    }
+    public var quiet: Bool = false
 }
 
 // MARK: - Presenter

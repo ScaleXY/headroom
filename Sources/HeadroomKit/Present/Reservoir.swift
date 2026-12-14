@@ -61,14 +61,7 @@ public enum Reservoir {
         /// The room for the line under the number before it would meet the fill's edge or the tag.
         public var labelRoom: Double
         /// The number's size relative to `numberSize`: 1 except in a squeeze (see `place`).
-        public var scale: Double
-
-        public init(inside: Bool, x: Double, labelRoom: Double, scale: Double = 1) {
-            self.inside = inside
-            self.x = x
-            self.labelRoom = labelRoom
-            self.scale = scale
-        }
+        public var scale: Double = 1
     }
 
     /// Where the number goes so no text ever crosses the fill's edge or runs under the tag.

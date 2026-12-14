@@ -17,12 +17,6 @@ public struct ServiceStatus: Codable, Sendable, Hashable {
     public var description: String?
     public var checkedAt: Date
 
-    public init(level: Level, description: String?, checkedAt: Date) {
-        self.level = level
-        self.description = description
-        self.checkedAt = checkedAt
-    }
-
     public var isOutage: Bool { level >= .partialOutage }
 
     /// The fault the card shows during an outage.

@@ -163,13 +163,6 @@ public struct WidgetContext {
 
     public var stale: Bool { copy.now.timeIntervalSince(feed.generatedAt) > 20 * 60 }
     public var others: [WidgetProvider] { feed.providers.filter { $0.week != nil || $0.session != nil } }
-
-    public init(feed: WidgetFeed, focus: WidgetProvider, copy: Copy, family: WidgetFamily) {
-        self.feed = feed
-        self.focus = focus
-        self.copy = copy
-        self.family = family
-    }
 }
 
 /// "Updated 2h ago" with an amber dot, when the app hasn't written for a while.
@@ -184,10 +177,6 @@ public struct StaleNote: View {
                 Text(ctx.copy.ago(ctx.feed.generatedAt)).font(Fonts.text(8.5, .semibold)).foregroundStyle(Palette(scheme).muted2)
             }
         }
-    }
-
-    public init(ctx: WidgetContext) {
-        self.ctx = ctx
     }
 }
 
@@ -325,10 +314,6 @@ public struct BurnWidget: View {
             Text(text).font(Fonts.text(size, .semibold)).foregroundStyle(color).lineLimit(1).minimumScaleFactor(0.8)
         }
     }
-
-    public init(ctx: WidgetContext) {
-        self.ctx = ctx
-    }
 }
 
 /// "5H" / "WEEK" in a quiet pill.
@@ -342,10 +327,6 @@ public struct WindowChip: View {
             .padding(.horizontal, 5).padding(.vertical, 2)
             .background(Capsule().fill(p.chipFill))
             .overlay(Capsule().strokeBorder(p.chipBorder, lineWidth: 0.5))
-    }
-
-    public init(text: String) {
-        self.text = text
     }
 }
 
@@ -380,11 +361,6 @@ public struct TokensPanel: View {
         .padding(11)
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(p.groupFill))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(p.groupBorder, lineWidth: 0.5))
-    }
-
-    public init(provider: WidgetProvider, tone: Tone) {
-        self.provider = provider
-        self.tone = tone
     }
 }
 
@@ -516,10 +492,6 @@ public struct PaceWidget: View {
             }
         }
     }
-
-    public init(ctx: WidgetContext) {
-        self.ctx = ctx
-    }
 }
 
 // MARK: - The other limits
@@ -557,12 +529,6 @@ public struct Hero: View {
                 .baselineOffset(size * 0.33)
         }
     }
-
-    public init(left: Double, size: CGFloat, state: PacingState? = nil) {
-        self.left = left
-        self.size = size
-        self.state = state
-    }
 }
 
 public struct RenewLine: View {
@@ -576,11 +542,6 @@ public struct RenewLine: View {
             if week.hourglass { Hourglass(color: p.azure, height: 9) }
             Text(copy.renews(week.resetsAt)).font(Fonts.text(9.5, .semibold)).foregroundStyle(week.hourglass ? p.azure : p.muted2).lineLimit(1)
         }
-    }
-
-    public init(week: WidgetWeek, copy: Copy) {
-        self.week = week
-        self.copy = copy
     }
 }
 
@@ -640,12 +601,6 @@ public struct OverviewRow: View {
             }
         }
     }
-
-    public init(provider: WidgetProvider, copy: Copy, dim: Bool) {
-        self.provider = provider
-        self.copy = copy
-        self.dim = dim
-    }
 }
 
 public struct SessionRow: View {
@@ -674,11 +629,6 @@ public struct SessionRow: View {
         .padding(9)
         .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(p.groupFill))
         .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(p.groupBorder, lineWidth: 0.5))
-    }
-
-    public init(session: WidgetSession, copy: Copy) {
-        self.session = session
-        self.copy = copy
     }
 }
 
@@ -751,10 +701,6 @@ public struct SessionWidget: View {
                 .lineLimit(1).minimumScaleFactor(0.75)
         }
     }
-
-    public init(ctx: WidgetContext) {
-        self.ctx = ctx
-    }
 }
 
 /// The ring of what's left of the session, with the live countdown to its reset inside.
@@ -793,12 +739,6 @@ public struct CountdownRing: View {
             .frame(width: g.size.width, height: g.size.height)
         }
     }
-
-    public init(session: WidgetSession, copy: Copy, width: CGFloat) {
-        self.session = session
-        self.copy = copy
-        self.width = width
-    }
 }
 
 // MARK: - Empty
@@ -826,13 +766,6 @@ public struct EmptyWidget: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    public init(kind: HeadroomWidgetKind, family: WidgetFamily, waiting: Bool, message: String? = nil) {
-        self.kind = kind
-        self.family = family
-        self.waiting = waiting
-        self.message = message
     }
 }
 #endif

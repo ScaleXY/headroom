@@ -59,11 +59,6 @@ public struct SpeedDial: View {
             for i in stride(from: steps, through: 0, by: -1) { p.addLine(to: point(a0 + (a1 - a0) * Double(i) / Double(steps), inner)) }
             p.closeSubpath()
         }
-
-        public init(D: CGFloat, origin: CGPoint) {
-            self.D = D
-            self.origin = origin
-        }
     }
 
     @ViewBuilder

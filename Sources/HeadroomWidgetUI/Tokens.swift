@@ -105,13 +105,6 @@ public struct Tone {
     public let text: Color
 
     public var fill: LinearGradient { LinearGradient(colors: [top, bottom], startPoint: .top, endPoint: .bottom) }
-
-    public init(top: Color, bottom: Color, glow: Color, text: Color) {
-        self.top = top
-        self.bottom = bottom
-        self.glow = glow
-        self.text = text
-    }
 }
 
 /// Brand identity colors (`Brand` in the app): identity only, never a pacing state. In the UI a

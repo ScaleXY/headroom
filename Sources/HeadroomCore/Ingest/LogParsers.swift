@@ -121,12 +121,6 @@ public struct PassiveCodexLimits: Codable, Sendable, Hashable {
         public var usedPercent: Double
         public var windowMinutes: Int?
         public var resetsAt: Date?
-
-        public init(usedPercent: Double, windowMinutes: Int?, resetsAt: Date?) {
-            self.usedPercent = usedPercent
-            self.windowMinutes = windowMinutes
-            self.resetsAt = resetsAt
-        }
     }
 
     public var timestamp: Date
@@ -139,21 +133,6 @@ public struct PassiveCodexLimits: Codable, Sendable, Hashable {
     public var hasCredits: Bool?
     public var unlimitedCredits: Bool?
     public var creditBalance: String?
-
-    public init(timestamp: Date, providerIsOpenAI: Bool, limitID: String? = nil, primary: Window? = nil,
-                secondary: Window? = nil, planType: String? = nil, rateLimitReachedType: String? = nil,
-                hasCredits: Bool? = nil, unlimitedCredits: Bool? = nil, creditBalance: String? = nil) {
-        self.timestamp = timestamp
-        self.providerIsOpenAI = providerIsOpenAI
-        self.limitID = limitID
-        self.primary = primary
-        self.secondary = secondary
-        self.planType = planType
-        self.rateLimitReachedType = rateLimitReachedType
-        self.hasCredits = hasCredits
-        self.unlimitedCredits = unlimitedCredits
-        self.creditBalance = creditBalance
-    }
 }
 
 /// Per-file state the Codex parser carries between appends. Persisted with the cursor.
@@ -168,8 +147,6 @@ public struct CodexFileState: Codable, Sendable, Hashable {
     /// Last `total_token_usage` (input, cached, output) to skip unchanged legacy events.
     public var lastTotal: [Int64]?
     public var legacyCount = 0
-
-    public init() {}
 }
 
 /// What one Codex line contributed.

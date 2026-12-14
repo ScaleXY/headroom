@@ -27,12 +27,12 @@ public struct UrgencyInput: Sendable, Hashable {
     public var provider: Provider
     /// Smoothed weekly state; nil when there's no weekly reading.
     public var pacing: PacingState?
-    public var hourglass: Bool
+    public var hourglass: Bool = false
     public var session: SessionStatus?
-    public var weeklyExhausted: Bool
+    public var weeklyExhausted: Bool = false
     public var weeklyResetsAt: Date?
     /// Model caps at 100% that apply to the active model: (label, reset time).
-    public var blockedCaps: [BlockedCap]
+    public var blockedCaps: [BlockedCap] = []
     public var fault: Fault?
     /// Description of a major outage, when one is active.
     public var majorOutage: String?
@@ -40,40 +40,12 @@ public struct UrgencyInput: Sendable, Hashable {
     public struct BlockedCap: Sendable, Hashable {
         public var label: String
         public var resetsAt: Date?
-        public init(label: String, resetsAt: Date?) {
-            self.label = label
-            self.resetsAt = resetsAt
-        }
-    }
-
-    public init(
-        provider: Provider,
-        pacing: PacingState?,
-        hourglass: Bool = false,
-        session: SessionStatus? = nil,
-        weeklyExhausted: Bool = false,
-        weeklyResetsAt: Date? = nil,
-        blockedCaps: [BlockedCap] = [],
-        fault: Fault? = nil,
-        majorOutage: String? = nil
-    ) {
-        self.provider = provider
-        self.pacing = pacing
-        self.hourglass = hourglass
-        self.session = session
-        self.weeklyExhausted = weeklyExhausted
-        self.weeklyResetsAt = weeklyResetsAt
-        self.blockedCaps = blockedCaps
-        self.fault = fault
-        self.majorOutage = majorOutage
     }
 }
 
 /// Comparable urgency for the menu bar's "Most urgent" mode: higher is more urgent.
 public struct Urgency: Comparable, Sendable, Hashable {
     public var score: Double
-
-    public init(score: Double) { self.score = score }
 
     public static func < (a: Urgency, b: Urgency) -> Bool { a.score < b.score }
 }

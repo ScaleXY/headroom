@@ -28,14 +28,10 @@ public struct AccountsWidget: View {
     public var feed: WidgetFeed
     public var family: WidgetFamily
     public var now: Date
-    public var filter: AccountsFilter
-    public var includeInactive: Bool
+    public var filter: AccountsFilter = .all
+    public var includeInactive: Bool = false
     @Environment(\.colorScheme) private var scheme
     @Environment(\.drawnOffscreen) private var offscreen
-
-    public init(feed: WidgetFeed, family: WidgetFamily, now: Date, filter: AccountsFilter = .all, includeInactive: Bool = false) {
-        self.feed = feed; self.family = family; self.now = now; self.filter = filter; self.includeInactive = includeInactive
-    }
 
     var rows: [WidgetProvider] {
         feed.providers
@@ -114,10 +110,6 @@ public struct ActivityWidget: View {
     public var now: Date
     @Environment(\.colorScheme) private var scheme
 
-    public init(provider: WidgetProvider, family: WidgetFamily, now: Date) {
-        self.provider = provider; self.family = family; self.now = now
-    }
-
     var series: (tokens: [Int64], caption: String, cost: Double) {
         switch family {
         case .systemMedium:
@@ -191,10 +183,6 @@ public struct SessionLargeWidget: View {
     public var trackButton: AnyView?
     @Environment(\.colorScheme) private var scheme
 
-    public init(ctx: WidgetContext, tracking: Bool? = nil, trackButton: AnyView? = nil) {
-        self.ctx = ctx; self.tracking = tracking; self.trackButton = trackButton
-    }
-
     public var body: some View {
         let p = Palette(scheme)
         if let s = ctx.focus.session {
@@ -243,8 +231,6 @@ public struct SessionLargeWidget: View {
 public struct PaceDashboardWidget: View {
     public var ctx: WidgetContext
     @Environment(\.colorScheme) private var scheme
-
-    public init(ctx: WidgetContext) { self.ctx = ctx }
 
     public var body: some View {
         let p = Palette(scheme)

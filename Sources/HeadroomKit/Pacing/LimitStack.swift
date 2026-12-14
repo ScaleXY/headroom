@@ -157,8 +157,6 @@ public enum LimitUse {
     public struct Memory: Codable, Sendable, Hashable {
         public var lastActive: Date?
         public var inUse: Bool
-
-        public init(lastActive: Date? = nil, inUse: Bool) { self.lastActive = lastActive; self.inUse = inUse }
     }
 
     /// Whether a log's model id ("claude-fable-5-2") is the limit's model ("Fable", "GPT-6 Astra").

@@ -48,12 +48,6 @@ public struct ActivityPresenter {
         public var starts: [Date]
         public var step: (Date) -> Date
         public var labels: [(Int, String)]
-
-        public init(starts: [Date], step: @escaping (Date) -> Date, labels: [(Int, String)]) {
-            self.starts = starts
-            self.step = step
-            self.labels = labels
-        }
     }
 
     public func bins(for range: ActivityRange) -> Bins {

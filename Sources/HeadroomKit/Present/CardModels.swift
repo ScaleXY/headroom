@@ -9,12 +9,6 @@ public struct Freshness: Equatable {
     public var status: Status
     /// Hover text (the fault reason when red).
     public var tooltip: String?
-
-    public init(text: String, status: Status, tooltip: String? = nil) {
-        self.text = text
-        self.status = status
-        self.tooltip = tooltip
-    }
 }
 
 public struct SessionBannerModel: Equatable {
@@ -25,15 +19,6 @@ public struct SessionBannerModel: Equatable {
     public var subtitle: String
     public var countdown: String
     public var caption: String
-
-    public init(level: SessionLevel, used: Double, title: String, subtitle: String, countdown: String, caption: String) {
-        self.level = level
-        self.used = used
-        self.title = title
-        self.subtitle = subtitle
-        self.countdown = countdown
-        self.caption = caption
-    }
 }
 
 /// The detailed 5-hour panel: where the session stands, a timeline and where it's heading.
@@ -59,25 +44,6 @@ public struct SessionModuleModel: Equatable {
     /// The session's own five cells and graph (Settings → Pace card); the slim timeline stands in when both are off.
     public var meter: MeterModel? = nil
     public var glide: GlideModel? = nil
-
-    public init(level: SessionLevel, outlook: SessionForecast.Outlook, tone: PacingState, used: Double, elapsed: Double, projectedUsed: Double? = nil, title: String, subtitle: String, countdown: String, caption: String, forecast: String, startLabel: String? = nil, endLabel: String? = nil, onTop: Bool, meter: MeterModel? = nil, glide: GlideModel? = nil) {
-        self.level = level
-        self.outlook = outlook
-        self.tone = tone
-        self.used = used
-        self.elapsed = elapsed
-        self.projectedUsed = projectedUsed
-        self.title = title
-        self.subtitle = subtitle
-        self.countdown = countdown
-        self.caption = caption
-        self.forecast = forecast
-        self.startLabel = startLabel
-        self.endLabel = endLabel
-        self.onTop = onTop
-        self.meter = meter
-        self.glide = glide
-    }
 }
 
 public struct HeroModel: Equatable {
@@ -181,8 +147,6 @@ public struct GlideModel: Equatable {
         public var t: Double
         /// "FABLE RENEWS 5 PM".
         public var label: String
-
-        public init(t: Double, label: String) { self.t = t; self.label = label }
     }
 
     public static func == (a: GlideModel, b: GlideModel) -> Bool {
@@ -212,14 +176,6 @@ public struct VerdictModel: Equatable {
     public var multiple: String
     public var primary: String
     public var secondary: String
-
-    public init(state: PacingState, title: String, multiple: String, primary: String, secondary: String) {
-        self.state = state
-        self.title = title
-        self.multiple = multiple
-        self.primary = primary
-        self.secondary = secondary
-    }
 }
 
 public struct CalloutModel: Equatable {
@@ -227,11 +183,6 @@ public struct CalloutModel: Equatable {
     public enum Kind: Equatable { case limitOut, earlyReset }
     public var kind: Kind
     public var text: String
-
-    public init(kind: Kind, text: String) {
-        self.kind = kind
-        self.text = text
-    }
 }
 
 public struct DetailRowModel: Equatable {
@@ -279,21 +230,9 @@ public struct SpendSplitModel: Equatable {
         public var percent: String
         /// Everything that isn't a tracked run.
         public var isOther: Bool
-
-        public init(label: String, share: Double, percent: String, isOther: Bool) {
-            self.label = label
-            self.share = share
-            self.percent = percent
-            self.isOther = isOther
-        }
     }
     public var title: String
     public var slices: [Slice]
-
-    public init(title: String, slices: [Slice]) {
-        self.title = title
-        self.slices = slices
-    }
 }
 
 /// One limit that isn't in the lead: a small reservoir of its own, with its name and one line.
@@ -312,19 +251,13 @@ public struct SiblingModel: Equatable, Sendable, Identifiable {
     /// One more fact, when the tile has the whole row to itself.
     public var note: String?
     /// The model is in use: a small dot by its name.
-    public var inUse: Bool
+    public var inUse: Bool = false
     /// Set when the limit itself is getting tight, very tight or out (and matters now).
     public var warning: PacingState?
     /// For a model you're not using: the number, muted, and nothing more.
-    public var quiet: Bool
+    public var quiet: Bool = false
     /// Waits for the week, which is used up.
-    public var moot: Bool
-
-    public init(id: String, kind: Kind, name: String, shortName: String, percentLeft: Int, lines: [String], note: String? = nil,
-                inUse: Bool = false, warning: PacingState? = nil, quiet: Bool = false, moot: Bool = false) {
-        self.id = id; self.kind = kind; self.name = name; self.shortName = shortName; self.percentLeft = percentLeft
-        self.lines = lines; self.note = note; self.inUse = inUse; self.warning = warning; self.quiet = quiet; self.moot = moot
-    }
+    public var moot: Bool = false
 
     public var line: String { lines.first ?? "" }
 }
@@ -332,11 +265,6 @@ public struct SiblingModel: Equatable, Sendable, Identifiable {
 public struct FaultBannerModel: Equatable {
     public var message: String
     public var detail: String?
-
-    public init(message: String, detail: String? = nil) {
-        self.message = message
-        self.detail = detail
-    }
 }
 
 public struct PaceCardModel: Equatable {
@@ -418,12 +346,6 @@ public struct BreakdownRow: Equatable {
     public var name: String
     public var micros: Int64
     public var share: Double
-
-    public init(name: String, micros: Int64, share: Double) {
-        self.name = name
-        self.micros = micros
-        self.share = share
-    }
 }
 
 public struct ActivityCardModel: Equatable {
@@ -504,12 +426,6 @@ public struct TokenPart: Equatable, Sendable {
     public var share: Double
     public var label: String { kind.label }
 
-    public init(kind: Kind, tokens: Int64, share: Double) {
-        self.kind = kind
-        self.tokens = tokens
-        self.share = share
-    }
-
     /// With cached reads: cached reads, new input (cache writes included) and output. Without:
     /// new input, cache write and output. Always three parts, in that order.
     public static func parts(_ t: TokenCounts, mode: ActivityMode) -> [TokenPart] {
@@ -529,12 +445,6 @@ public struct ActivitySummaryModel: Equatable, Sendable {
         public var micros: Int64
         /// Share of the summary's API value (by tokens when nothing is priced).
         public var share: Double
-
-        public init(provider: Provider, micros: Int64, share: Double) {
-            self.provider = provider
-            self.micros = micros
-            self.share = share
-        }
     }
 
     /// "API value · last 24 hours" (drawn uppercased).
@@ -562,16 +472,6 @@ public struct ActivitySummaryModel: Equatable, Sendable {
     }
 
     public static let splitCells = 20
-
-    public init(eyebrow: String, micros: Int64, tokens: Int64, includesCachedReads: Bool, cachedShare: Double, tokensCaption: String, slices: [Slice]) {
-        self.eyebrow = eyebrow
-        self.micros = micros
-        self.tokens = tokens
-        self.includesCachedReads = includesCachedReads
-        self.cachedShare = cachedShare
-        self.tokensCaption = tokensCaption
-        self.slices = slices
-    }
 }
 
 // MARK: - Past weeks
@@ -584,16 +484,6 @@ public struct WeekColumn: Equatable {
     public var earlyResets: Int = 0
     public var isCurrent: Bool = false
     public var caption: String
-
-    public init(used: Double, projected: Double? = nil, ranOutHoursEarly: Int? = nil, sessionHits: Int = 0, earlyResets: Int = 0, isCurrent: Bool = false, caption: String) {
-        self.used = used
-        self.projected = projected
-        self.ranOutHoursEarly = ranOutHoursEarly
-        self.sessionHits = sessionHits
-        self.earlyResets = earlyResets
-        self.isCurrent = isCurrent
-        self.caption = caption
-    }
 }
 
 public struct PastWeeksModel: Equatable {
@@ -616,27 +506,12 @@ public struct PastWeeksModel: Equatable {
         public var total: Int
         public var text: String { "\(hit) of \(total) sessions hit" }
         public var chip: (color: ChipDot, text: String) { (hit > 0 ? .amber : .muted, text) }
-
-        public init(hit: Int, total: Int) {
-            self.hit = hit
-            self.total = total
-        }
     }
 
     public static func == (a: PastWeeksModel, b: PastWeeksModel) -> Bool {
         a.provider == b.provider && a.weeks == b.weeks && a.planChange?.after == b.planChange?.after
             && a.planChange?.pill == b.planChange?.pill && a.chips.map(\.text) == b.chips.map(\.text) && a.chips.map(\.color) == b.chips.map(\.color)
             && a.collecting == b.collecting && a.sessionsHit == b.sessionsHit
-    }
-
-    public init(provider: Provider, weeks: [WeekColumn], planChange: (after: Int, pill: String)? = nil, chips: [(color: ChipDot, text: String)], collecting: Bool,
-                sessionsHit: SessionsHit? = nil) {
-        self.provider = provider
-        self.weeks = weeks
-        self.planChange = planChange
-        self.chips = chips
-        self.collecting = collecting
-        self.sessionsHit = sessionsHit
     }
 }
 
@@ -659,14 +534,6 @@ public struct SessionBar: Equatable {
     /// Weekday under the first session of each day.
     public var dayLabel: String?
     public var tooltip: String
-
-    public init(peak: Double, hitLimit: Bool, inProgress: Bool, dayLabel: String? = nil, tooltip: String) {
-        self.peak = peak
-        self.hitLimit = hitLimit
-        self.inProgress = inProgress
-        self.dayLabel = dayLabel
-        self.tooltip = tooltip
-    }
 }
 
 public struct SessionHistoryModel: Equatable {
@@ -678,13 +545,6 @@ public struct SessionHistoryModel: Equatable {
 
     public static func == (a: SessionHistoryModel, b: SessionHistoryModel) -> Bool {
         a.provider == b.provider && a.bars == b.bars && a.warnAt == b.warnAt && a.chips.map(\.text) == b.chips.map(\.text)
-    }
-
-    public init(provider: Provider, bars: [SessionBar], warnAt: Double, chips: [(color: PastWeeksModel.ChipDot, text: String)]) {
-        self.provider = provider
-        self.bars = bars
-        self.warnAt = warnAt
-        self.chips = chips
     }
 }
 
@@ -711,15 +571,6 @@ public struct LimitsLaneModel: Equatable, Sendable {
     /// Used share where a session warns: the dashed amber line, and amber bars from here.
     public var warnAt: Double = 0.75
 
-    public init(kind: Kind, hours: Double, sessions: [LaneSession] = [], current: LaneCurrentSession? = nil, days: [LaneDay] = [], warnAt: Double = 0.75) {
-        self.kind = kind
-        self.hours = hours
-        self.sessions = sessions
-        self.current = current
-        self.days = days
-        self.warnAt = warnAt
-    }
-
     /// Sessions this window that hit the limit, the running one included.
     public var limitHits: Int { sessions.filter(\.hitLimit).count + (current?.hitLimit == true ? 1 : 0) }
 }
@@ -734,14 +585,6 @@ public struct LaneSession: Equatable, Sendable {
     public var hitLimit: Bool
     /// "Tue 9 AM – 2 PM · peaked at 84%".
     public var tooltip: String
-
-    public init(start: Double, end: Double, peak: Double, hitLimit: Bool, tooltip: String) {
-        self.start = start
-        self.end = end
-        self.peak = peak
-        self.hitLimit = hitLimit
-        self.tooltip = tooltip
-    }
 }
 
 /// The session running now: an outlined track over its 5 hours, filled to now, with a dotted cap
@@ -761,16 +604,6 @@ public struct LaneCurrentSession: Equatable, Sendable {
     public var tooltip: String
 
     public var hitLimit: Bool { level == .blocked }
-
-    public init(start: Double, end: Double, used: Double, projectedUsed: Double? = nil, runsOutAt: Double? = nil, level: SessionLevel, tooltip: String) {
-        self.start = start
-        self.end = end
-        self.used = used
-        self.projectedUsed = projectedUsed
-        self.runsOutAt = runsOutAt
-        self.level = level
-        self.tooltip = tooltip
-    }
 }
 
 /// One local day in the daily-use lane.
@@ -789,17 +622,6 @@ public struct LaneDay: Equatable, Sendable {
     public var label: String?
     /// "Tuesday · 14% of the week (an even day is 14%)"; nil for days still ahead.
     public var tooltip: String?
-
-    public init(start: Double, end: Double, used: Double?, even: Double, isToday: Bool, isHeavy: Bool, label: String? = nil, tooltip: String? = nil) {
-        self.start = start
-        self.end = end
-        self.used = used
-        self.even = even
-        self.isToday = isToday
-        self.isHeavy = isHeavy
-        self.label = label
-        self.tooltip = tooltip
-    }
 }
 
 /// One entry in the keys row above the Limits chart. The first is drawn at full strength, the rest dimmed.
@@ -808,9 +630,4 @@ public struct LimitsKey: Equatable, Sendable {
     public enum Mark: String, Equatable, Sendable { case line, ghost, bar, cross }
     public var mark: Mark
     public var text: String
-
-    public init(mark: Mark, text: String) {
-        self.mark = mark
-        self.text = text
-    }
 }

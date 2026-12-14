@@ -61,8 +61,6 @@ public struct UsageTotals: Sendable, Hashable {
     public var unpricedTokens: Int64 = 0
     public var events: Int = 0
 
-    public init() {}
-
     public var micros: Int64 { cost.total }
     public var dollars: Double { Double(cost.total) / 1_000_000 }
 

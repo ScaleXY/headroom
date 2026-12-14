@@ -7,18 +7,12 @@ extension Demo {
         public var name: String
         public var runs: [TaskRun]
         /// Runs the user's other Macs synced, listed with this Mac's.
-        public var remote: [RunDigest]
-        public var expanded: Set<String>
+        public var remote: [RunDigest] = []
+        public var expanded: Set<String> = []
         /// Rows shown opened (`RunsPresenter.rowKey`).
-        public var opened: Set<String>
-        public var allRecent: Bool
+        public var opened: Set<String> = []
+        public var allRecent: Bool = false
         public var note: String
-
-        public init(name: String, runs: [TaskRun], remote: [RunDigest] = [], expanded: Set<String> = [], opened: Set<String> = [],
-                    allRecent: Bool = false, note: String) {
-            self.name = name; self.runs = runs; self.remote = remote; self.expanded = expanded; self.opened = opened
-            self.allRecent = allRecent; self.note = note
-        }
     }
 
     public static func runScenarios(now: Date) -> [RunScenario] {

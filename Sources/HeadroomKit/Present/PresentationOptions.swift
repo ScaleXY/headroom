@@ -99,12 +99,6 @@ public struct MenuBarProviderModel: Hashable {
         public var level: SessionLevel
         public var used: Double
         public var countdown: String
-
-        public init(level: SessionLevel, used: Double, countdown: String) {
-            self.level = level
-            self.used = used
-            self.countdown = countdown
-        }
     }
 
     public init(provider: Provider, state: PacingState, cells: Int, hourglass: Bool, session: SessionWarning? = nil, blockedCountdown: String? = nil, fault: Bool, spoken: String, percent: String? = nil, scope: String? = nil, tracksSession: Bool = false) {

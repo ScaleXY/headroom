@@ -125,12 +125,6 @@ public struct CodexPassiveRateLimits: Codable, Sendable, Hashable {
         public var used_percent: Double
         public var window_minutes: Int?
         public var resets_at: Int?
-
-        public init(used_percent: Double, window_minutes: Int?, resets_at: Int?) {
-            self.used_percent = used_percent
-            self.window_minutes = window_minutes
-            self.resets_at = resets_at
-        }
     }
 
     public struct Credits: Codable, Sendable, Hashable {
@@ -139,23 +133,12 @@ public struct CodexPassiveRateLimits: Codable, Sendable, Hashable {
         public var balance: String?
     }
 
-    public var limit_id: String?
+    public var limit_id: String? = "codex"
     public var primary: Window?
     public var secondary: Window?
     public var credits: Credits?
     public var plan_type: String?
     public var rate_limit_reached_type: String?
-
-    public init(limit_id: String? = "codex", primary: Window?, secondary: Window?, credits: Credits? = nil,
-                plan_type: String?, rate_limit_reached_type: String? = nil)
-    {
-        self.limit_id = limit_id
-        self.primary = primary
-        self.secondary = secondary
-        self.credits = credits
-        self.plan_type = plan_type
-        self.rate_limit_reached_type = rate_limit_reached_type
-    }
 
     /// Converts to a reading stamped with the log line's time.
     public func reading(at timestamp: Date, accountKey: String? = nil) -> LimitReading {

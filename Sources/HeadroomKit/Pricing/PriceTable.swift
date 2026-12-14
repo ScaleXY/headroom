@@ -91,28 +91,6 @@ public struct LongContextTier: Codable, Sendable, Hashable {
     public var cacheMultiplier: Double?
     public var outputMultiplier: Double?
 
-    public init(
-        abovePromptTokens: Int64,
-        input: Double? = nil,
-        cacheWrite5m: Double? = nil,
-        cacheWrite1h: Double? = nil,
-        cacheRead: Double? = nil,
-        output: Double? = nil,
-        inputMultiplier: Double? = nil,
-        cacheMultiplier: Double? = nil,
-        outputMultiplier: Double? = nil
-    ) {
-        self.abovePromptTokens = abovePromptTokens
-        self.input = input
-        self.cacheWrite5m = cacheWrite5m
-        self.cacheWrite1h = cacheWrite1h
-        self.cacheRead = cacheRead
-        self.output = output
-        self.inputMultiplier = inputMultiplier
-        self.cacheMultiplier = cacheMultiplier
-        self.outputMultiplier = outputMultiplier
-    }
-
     enum CodingKeys: String, CodingKey {
         case abovePromptTokens = "above_prompt_tokens"
         case input

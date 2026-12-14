@@ -122,20 +122,14 @@ extension ActivitySlot {
 /// Everything readers show, merged.
 public struct SyncSnapshot: Sendable {
     /// Active accounts first, then by provider, each provider's most recently updated first.
-    public var accounts: [MergedAccount]
-    public var devices: [DeviceInfo]
-    public var unreadable: Int
-    public var tooNew: Int
+    public var accounts: [MergedAccount] = []
+    public var devices: [DeviceInfo] = []
+    public var unreadable: Int = 0
+    public var tooNew: Int = 0
     /// The newest heartbeat from any Mac.
     public var lastHeard: Date?
     /// Agent runs from every Mac that syncs them, most pressing first (`RunMerge`).
-    public var runs: [RunDigest]
-
-    public init(accounts: [MergedAccount] = [], devices: [DeviceInfo] = [], unreadable: Int = 0, tooNew: Int = 0, lastHeard: Date? = nil,
-                runs: [RunDigest] = []) {
-        self.accounts = accounts; self.devices = devices; self.unreadable = unreadable; self.tooNew = tooNew; self.lastHeard = lastHeard
-        self.runs = runs
-    }
+    public var runs: [RunDigest] = []
 
     public func account(_ id: String) -> MergedAccount? { accounts.first { $0.id == id } }
     public func device(_ id: String) -> DeviceInfo? { devices.first { $0.id == id } }

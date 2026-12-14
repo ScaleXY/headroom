@@ -6,16 +6,9 @@ import Network
 public struct RetryPolicy: Sendable, Hashable {
     /// Retry after this delay. Nil means "only on an event".
     public var after: TimeInterval?
-    public var onPathSatisfied: Bool
-    public var onLogActivity: Bool
-    public var onSettingsChange: Bool
-
-    public init(after: TimeInterval?, onPathSatisfied: Bool = false, onLogActivity: Bool = false, onSettingsChange: Bool = false) {
-        self.after = after
-        self.onPathSatisfied = onPathSatisfied
-        self.onLogActivity = onLogActivity
-        self.onSettingsChange = onSettingsChange
-    }
+    public var onPathSatisfied: Bool = false
+    public var onLogActivity: Bool = false
+    public var onSettingsChange: Bool = false
 }
 
 /// Per-provider fault state: the current fault, the last good reading, and the retry schedule.

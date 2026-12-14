@@ -14,11 +14,6 @@ public struct ProviderReadOutcome: Sendable, Hashable {
     public var reading: LimitReading?
     public var fault: Fault?
 
-    public init(reading: LimitReading? = nil, fault: Fault? = nil) {
-        self.reading = reading
-        self.fault = fault
-    }
-
     public static func success(_ reading: LimitReading) -> ProviderReadOutcome { .init(reading: reading) }
     public static func failure(_ fault: Fault, fallback: LimitReading? = nil) -> ProviderReadOutcome {
         .init(reading: fallback, fault: fault)
@@ -109,15 +104,8 @@ public enum ISODate {
 public struct ProcessResult: Sendable, Hashable {
     public var status: Int32
     public var stdout: Data
-    public var stderr: Data
-    public var timedOut: Bool
-
-    public init(status: Int32, stdout: Data, stderr: Data = Data(), timedOut: Bool = false) {
-        self.status = status
-        self.stdout = stdout
-        self.stderr = stderr
-        self.timedOut = timedOut
-    }
+    public var stderr: Data = Data()
+    public var timedOut: Bool = false
 }
 
 /// Runs a short-lived child process. Injected so tests never spawn anything.
@@ -240,10 +228,6 @@ public enum HostAllowlist {
 public struct HTTPResponse: Sendable, Hashable {
     public var status: Int
     public var body: Data
-    public init(status: Int, body: Data) {
-        self.status = status
-        self.body = body
-    }
 }
 
 public enum HTTPTransportError: Error, Sendable, Hashable {

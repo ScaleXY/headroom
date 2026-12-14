@@ -40,8 +40,6 @@ public struct ActivityDayKey: Hashable, Sendable {
     public var provider: Provider
     public var accountKey: String
     public var day: Int
-
-    public init(provider: Provider, accountKey: String, day: Int) { self.provider = provider; self.accountKey = accountKey; self.day = day }
 }
 
 /// When each provider's signed-in account changed on a Mac. Logs carry no account, so activity is
@@ -50,7 +48,6 @@ public struct AccountTimeline: Codable, Sendable, Hashable {
     public struct Span: Codable, Sendable, Hashable {
         public var since: Date
         public var accountKey: String
-        public init(since: Date, accountKey: String) { self.since = since; self.accountKey = accountKey }
     }
 
     /// Provider raw value → spans, oldest first.

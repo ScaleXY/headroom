@@ -162,10 +162,6 @@ public struct WidgetLimit: Codable, Sendable, Hashable {
     public var warning: PacingState?
     /// Whether a model limit's model is in use; nil for the week.
     public var inUse: Bool?
-
-    public init(name: String, short: String, left: Double, resetsAt: Date?, warning: PacingState? = nil, inUse: Bool? = nil) {
-        self.name = name; self.short = short; self.left = left; self.resetsAt = resetsAt; self.warning = warning; self.inUse = inUse
-    }
 }
 
 /// One model's share of recent activity.

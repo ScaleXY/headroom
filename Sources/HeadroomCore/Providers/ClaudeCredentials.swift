@@ -9,13 +9,6 @@ public struct ClaudeCredentials: Sendable, Hashable, CustomStringConvertible, Cu
     public let subscriptionType: String?
     public let rateLimitTier: String?
 
-    public init(accessToken: String, expiresAt: Date?, subscriptionType: String?, rateLimitTier: String?) {
-        self.accessToken = accessToken
-        self.expiresAt = expiresAt
-        self.subscriptionType = subscriptionType
-        self.rateLimitTier = rateLimitTier
-    }
-
     public func isExpired(at now: Date, margin: TimeInterval = 60) -> Bool {
         guard let expiresAt else { return false }
         return expiresAt.timeIntervalSince(now) < margin

@@ -307,11 +307,6 @@ public struct GlideChartView: View {
     public struct Axis {
         public var lines: [Double]
         public var labels: [(t: Double, text: String, current: Bool)]
-
-        public init(lines: [Double], labels: [(t: Double, text: String, current: Bool)]) {
-            self.lines = lines
-            self.labels = labels
-        }
     }
 
     @ViewBuilder

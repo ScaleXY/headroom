@@ -41,12 +41,6 @@ public enum Demo {
         public var name: String
         public var inputs: [PaceInput]
         public var note: String
-
-        public init(name: String, inputs: [PaceInput], note: String) {
-            self.name = name
-            self.inputs = inputs
-            self.note = note
-        }
     }
 
     public static func claudeMockup(now: Date) -> PaceInput {

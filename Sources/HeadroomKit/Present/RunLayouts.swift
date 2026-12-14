@@ -32,8 +32,6 @@ public struct RunStatusModel: Sendable, Hashable {
     public var key: String
     /// "Refunds, Receipts, Cover checkout end to end", "on Rebuild the search index".
     public var detail: String?
-
-    public init(key: String, detail: String? = nil) { self.key = key; self.detail = detail }
 }
 
 /// The run will pause at its provider's 5-hour limit before it finishes.
@@ -46,10 +44,6 @@ public struct RunLimitModel: Sendable, Hashable {
     public var finish: String?
     /// The full forecast, for a tooltip.
     public var note: String?
-
-    public init(pause: String, resume: String, finish: String? = nil, note: String? = nil) {
-        self.pause = pause; self.resume = resume; self.finish = finish; self.note = note
-    }
 }
 
 /// A label and its figure on the run page: "Done" "~11:45 AM", "Must-haves" "2 of 3".
@@ -57,9 +51,7 @@ public struct RunFactModel: Sendable, Hashable {
     public var label: String
     public var value: String
     /// Drawn with the must-have diamond.
-    public var mustHave: Bool
-
-    public init(label: String, value: String, mustHave: Bool = false) { self.label = label; self.value = value; self.mustHave = mustHave }
+    public var mustHave: Bool = false
 }
 
 /// Open tasks under the parent they belong to ("Port the checkout endpoints › Rewrite the routes").
@@ -68,8 +60,6 @@ public struct RunGroupModel: Sendable, Hashable, Identifiable {
     /// Nil for top-level tasks.
     public var title: String?
     public var rows: [RunRowModel]
-
-    public init(id: String, title: String?, rows: [RunRowModel]) { self.id = id; self.title = title; self.rows = rows }
 }
 
 /// The run as a time chart: a lane per open task (and one for the finished ones), bars where
@@ -107,16 +97,11 @@ public struct RunLanesModel: Sendable, Hashable {
         /// Where it stands, on the right: "~10:14", "Asks you · 4m", "Quiet 18m", "Back 10:48", "Not started", "1 failed".
         public var status: String?
         /// The status's colour; `.neutral` reads as a plain figure.
-        public var statusTone: RunTone
+        public var statusTone: RunTone = .neutral
         public var tone: RunTone
         public var glyph: RunGlyph
-        public var mustHave: Bool
+        public var mustHave: Bool = false
         public var bars: [Bar]
-        public init(id: String, title: String, meta: String? = nil, status: String? = nil, statusTone: RunTone = .neutral, tone: RunTone,
-                    glyph: RunGlyph, mustHave: Bool = false, bars: [Bar]) {
-            self.id = id; self.title = title; self.meta = meta; self.status = status; self.statusTone = statusTone
-            self.tone = tone; self.glyph = glyph; self.mustHave = mustHave; self.bars = bars
-        }
 
         /// The lane that holds every finished task.
         public var isFinished: Bool { id == "~done" }
@@ -127,8 +112,7 @@ public struct RunLanesModel: Sendable, Hashable {
         public enum Kind: Sendable, Hashable { case plain, start, now, limit, finish }
         public var label: String
         public var at: Double
-        public var kind: Kind
-        public init(label: String, at: Double, kind: Kind = .plain) { self.label = label; self.at = at; self.kind = kind }
+        public var kind: Kind = .plain
     }
 
     public var lanes: [Lane]
@@ -168,29 +152,21 @@ public struct RunPageModel: Sendable, Hashable {
     public var status: RunStatusModel
     /// A short second line: the question, the pause, what's running.
     public var line: String?
-    public var facts: [RunFactModel]
+    public var facts: [RunFactModel] = []
     public var limit: RunLimitModel?
     /// Open tasks while live; what didn't finish once finished. The finished ones follow when `showDone`.
-    public var groups: [RunGroupModel]
+    public var groups: [RunGroupModel] = []
     /// "Open tasks" while live, "Didn't finish" once finished.
-    public var groupsTitle: String
-    public var openCount: Int
-    public var doneCount: Int
-    public var showDone: Bool
+    public var groupsTitle: String = "Open tasks"
+    public var openCount: Int = 0
+    public var doneCount: Int = 0
+    public var showDone: Bool = false
     /// Open rows past the cap.
-    public var moreOpen: Int
+    public var moreOpen: Int = 0
     public var lanes: RunLanesModel?
     /// The finished tasks can be listed (`showDone`). A synced run carries only its open ones, so
     /// it says how many finished without a way to show them.
-    public var listsDone: Bool
-
-    public init(status: RunStatusModel, line: String? = nil, facts: [RunFactModel] = [], limit: RunLimitModel? = nil, groups: [RunGroupModel] = [],
-                groupsTitle: String = "Open tasks", openCount: Int = 0, doneCount: Int = 0, showDone: Bool = false, moreOpen: Int = 0,
-                lanes: RunLanesModel? = nil, listsDone: Bool = true) {
-        self.status = status; self.line = line; self.facts = facts; self.limit = limit; self.groups = groups; self.groupsTitle = groupsTitle
-        self.openCount = openCount; self.doneCount = doneCount; self.showDone = showDone; self.moreOpen = moreOpen; self.lanes = lanes
-        self.listsDone = listsDone
-    }
+    public var listsDone: Bool = true
 }
 
 // MARK: - Building

@@ -11,11 +11,7 @@ public struct CLIInput {
     /// Whether input comes from a pipe or file rather than a terminal.
     public var isPiped: Bool
     /// Whether input (or end of file) is ready within this many milliseconds.
-    public var isReady: (Int32) -> Bool
-
-    public init(readAll: @escaping () -> Data, readLine: @escaping () -> String?, isPiped: Bool, isReady: @escaping (Int32) -> Bool = { _ in true }) {
-        self.readAll = readAll; self.readLine = readLine; self.isPiped = isPiped; self.isReady = isReady
-    }
+    public var isReady: (Int32) -> Bool = { _ in true }
 
     public static var standard: CLIInput {
         CLIInput(readAll: { FileHandle.standardInput.readDataToEndOfFile() }, readLine: { Swift.readLine(strippingNewline: true) },

@@ -20,13 +20,6 @@ public struct SessionActivityState: Codable, Hashable, Sendable {
     public var updatedAt: Date
     public var sourceDevice: String?
 
-    public init(used: Double, resetsAt: Date, startedAt: Date?, level: SessionLevel, outlook: SessionForecast.Outlook, runsOutAt: Date?,
-                leftAtReset: Double?, weekLeft: Double?, weekState: PacingState?, updatedAt: Date, sourceDevice: String?) {
-        self.used = used; self.resetsAt = resetsAt; self.startedAt = startedAt; self.level = level; self.outlook = outlook
-        self.runsOutAt = runsOutAt; self.leftAtReset = leftAtReset; self.weekLeft = weekLeft; self.weekState = weekState
-        self.updatedAt = updatedAt; self.sourceDevice = sourceDevice
-    }
-
     /// The state for an account in the feed, or nil when no session is running.
     public static func from(_ p: WidgetProvider, generatedAt: Date) -> SessionActivityState? {
         guard let s = p.session, let resetsAt = s.resetsAt, !s.isIdle else { return nil }

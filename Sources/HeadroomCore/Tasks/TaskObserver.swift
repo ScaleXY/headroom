@@ -45,7 +45,6 @@ public actor TaskObserver {
         public var filesRead = 0
         public var bytes: Int64 = 0
         public var events = 0
-        public init() {}
     }
 
     /// Counts over what has been written, for `tasks-scan`.
