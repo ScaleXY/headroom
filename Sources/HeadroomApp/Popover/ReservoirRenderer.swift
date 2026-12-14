@@ -72,26 +72,24 @@ enum ReservoirRenderer {
         return t.trimmingCharacters(in: .whitespaces) + "…"
     }
 
+    /// A recessed track of `shape`: its fill, `content` clipped to it, then its edge. Below full `alpha`, all of it fades as one.
+    static func recessed(_ shape: CGPath, fill: Reservoir.Color, stroke: Reservoir.Color, alpha: CGFloat, ctx: CGContext, content: () -> Void) {
+        func paint() {
+            ctx.fill(shape, color(fill))
+            ctx.clip(to: shape, content)
+            ctx.innerStroke(shape, color(stroke), width: 1)
+        }
+        if alpha < 1 { ctx.layer(alpha: alpha, paint) } else { paint() }
+    }
+
     static func draw(_ h: HeroModel, state: PacingState, filled: Bool, dim: Double, rect: CGRect, theme: Theme, ctx: CGContext) {
         let l = layout(h, filled: filled, rect: rect)
         let palette = Reservoir.palette(state, dark: theme.isDark)
         let track = Reservoir.track(dark: theme.isDark)
-        let shape = rounded(rect, CGFloat(Reservoir.radius))
-        ctx.withState {
-            if dim < 1 {
-                ctx.setAlpha(CGFloat(dim))
-                ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-            }
-            ctx.fill(shape, color(track.fill))
-            ctx.withState {
-                ctx.addPath(shape)
-                ctx.clip()
-                if l.fill > 0 { drawFill(palette, width: l.fill, full: Reservoir.isFull(percentLeft: h.percentLeft), rect: rect, theme: theme, ctx: ctx) }
-                drawNumber(h, layout: l, palette: palette, rect: rect, theme: theme, ctx: ctx)
-                if let tag = l.tag { drawTag(h, rect: tag, theme: theme, ctx: ctx) }
-            }
-            ctx.innerStroke(shape, color(track.stroke), width: 1)
-            if dim < 1 { ctx.endTransparencyLayer() }
+        recessed(rounded(rect, CGFloat(Reservoir.radius)), fill: track.fill, stroke: track.stroke, alpha: CGFloat(dim), ctx: ctx) {
+            if l.fill > 0 { drawFill(palette, width: l.fill, full: Reservoir.isFull(percentLeft: h.percentLeft), rect: rect, theme: theme, ctx: ctx) }
+            drawNumber(h, layout: l, palette: palette, rect: rect, theme: theme, ctx: ctx)
+            if let tag = l.tag { drawTag(h, rect: tag, theme: theme, ctx: ctx) }
         }
     }
 
@@ -108,10 +106,7 @@ enum ReservoirRenderer {
         guard !full else { return }
         let edgeW = CGFloat(Reservoir.edgeWidth), inset = CGFloat(Reservoir.edgeInset)
         let edge = rounded(CGRect(x: fillRect.maxX - edgeW, y: rect.minY + inset, width: edgeW, height: rect.height - inset * 2), 1)
-        ctx.withState {
-            ctx.setShadow(offset: .zero, blur: 4, color: white(0.75).cgColor)
-            ctx.fill(edge, white(theme.isDark ? 0.92 : 0.85))
-        }
+        ctx.fill(edge, white(theme.isDark ? 0.92 : 0.85), shadow: white(0.75), blur: 4)
     }
 
     /// The number with its raised "%" and the line under it: in the state's ink on the fill, in the
@@ -141,22 +136,12 @@ enum ReservoirRenderer {
     static func drawTag(_ h: HeroModel, rect: CGRect, theme: Theme, ctx: CGContext) {
         let style = Reservoir.tag(dark: theme.isDark)
         let shape = rounded(rect, CGFloat(Reservoir.tagRadius))
-        ctx.withState {
-            // Flipped context: CG shadow offsets are in base space (y up), so negate.
-            ctx.setShadow(offset: CGSize(width: 0, height: -2), blur: 6, color: color(style.shadow).cgColor)
-            ctx.fill(shape, color(style.fill))
-        }
+        ctx.fill(shape, color(style.fill), shadow: color(style.shadow), blur: 6, dy: -2)
         ctx.innerStroke(shape, color(style.stroke), width: 1)
-        if let hi = style.highlight {
-            ctx.fill(CGPath(rect: CGRect(x: rect.minX + 10, y: rect.minY + 0.5, width: rect.width - 20, height: 1), transform: nil), color(hi))
-        }
+        if let hi = style.highlight { ctx.fill(CGRect(x: rect.minX + 10, y: rect.minY + 0.5, width: rect.width - 20, height: 1), color(hi)) }
         let tx = rect.minX + CGFloat(Reservoir.tagPadding)
         Text("RENEWS IN", capsFont, theme.muted, kern: capsKern).draw(x: tx, baseline: rect.minY + 18, in: ctx)
-        if let count = h.renewIn {
-            Text(count, countFont, theme.ink, kern: countKern).draw(x: tx, baseline: rect.minY + 37, in: ctx)
-        }
-        if let date = h.renewAt {
-            Text(date, dateFont, theme.muted).draw(x: tx, baseline: rect.minY + 51, in: ctx)
-        }
+        if let count = h.renewIn { Text(count, countFont, theme.ink, kern: countKern).draw(x: tx, baseline: rect.minY + 37, in: ctx) }
+        if let date = h.renewAt { Text(date, dateFont, theme.muted).draw(x: tx, baseline: rect.minY + 51, in: ctx) }
     }
 }

@@ -1101,7 +1101,7 @@ final class SettingsView: CanvasControlView, NSTextFieldDelegate {
         let (statuses, dot) = updateStatus(state, available: available)
         let statusFont = F.sf(12, 500)
         let statusWidth = (headButton?.minX ?? right) - 14 - (tx + 13)
-        var status = PaceCardRenderer.fit(statuses, font: statusFont, width: statusWidth)
+        var status = Text.first(statuses, font: statusFont, fitting: statusWidth)
         while Text(status, statusFont, .black).width > statusWidth, status.count > 4 { status = String(status.dropLast(2)) + "…" }
         drawStatusDot(center: CGPoint(x: tx + 3, y: head.midY + 11), color: dot, ctx: ctx)
         Text(status, statusFont, t.muted).draw(x: tx + 13, capCenter: head.midY + 11, in: ctx)

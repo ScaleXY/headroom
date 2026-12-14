@@ -6,19 +6,19 @@ import HeadroomKit
 /// meter cells.
 @MainActor
 enum SummaryCardRenderer {
-    static let padTop: CGFloat = 13, padX: CGFloat = 14, padBottom: CGFloat = 12
-
     @discardableResult
     static func draw(_ m: ActivitySummaryModel, origin: CGPoint, width: CGFloat, theme: Theme, ctx: CGContext?, out: RenderOutput? = nil) -> CGFloat {
-        let x0 = origin.x + padX, w = width - padX * 2
-        let heroH: CGFloat = 34.4, labelTop: CGFloat = 7, labelH: CGFloat = 14.4
-        var h = padTop + 15 + 10 + heroH + labelTop + labelH
-        if m.showsSplit { h += 13 + 10 + 7 + 16 }
-        h += padBottom
-        guard let ctx else { return h }
-        CardChrome.draw(CGRect(x: origin.x, y: origin.y, width: width, height: h), provider: nil, theme: theme, ctx: ctx)
-        var y = origin.y + padTop
+        Canvas.card(origin, width, provider: nil, theme: theme, ctx: ctx, out: out) { c in
+            let top = c.y + 13
+            c.y += 13 + 15 + 10 + heroH + labelTop + labelH + (m.showsSplit ? 13 + 10 + 7 + 16 : 0) + 12
+            if let ctx = c.ctx { draw(m, x0: c.x, y: top, w: c.w, theme: theme, ctx: ctx, out: c.out) }
+        }
+    }
 
+    private static let heroH: CGFloat = 34.4, labelTop: CGFloat = 7, labelH: CGFloat = 14.4
+
+    private static func draw(_ m: ActivitySummaryModel, x0: CGFloat, y top: CGFloat, w: CGFloat, theme: Theme, ctx: CGContext, out: RenderOutput?) {
+        var y = top
         // Eyebrow and the switch.
         Text(m.eyebrow.uppercased(), F.sf(9, 650), theme.muted, kern: 1.08).draw(x: x0, capCenter: y + 7.5, in: ctx)
         drawSwitch(on: m.includesCachedReads, right: x0 + w, y: y, theme: theme, ctx: ctx, out: out)
@@ -27,11 +27,11 @@ enum SummaryCardRenderer {
         // Hero: dollars with the cents small, the tokens on the right.
         let money = NumberFormat.dollars(micros: m.micros, style: .precise)
         let (whole, cents) = split(money)
-        let bigFont = F.sf(40, 700, tabular: true)
+        let bigFont = F.tab(40, 700)
         let b = baseline(top: y, font: bigFont, lineHeight: heroH)
         let big = Text(whole, bigFont, theme.ink, kern: -1.8)
         big.draw(x: x0 - 1, baseline: b, in: ctx)
-        if let cents { Text(cents, F.sf(20, 650, tabular: true), theme.ink.fade(0.55), kern: -0.4).draw(x: x0 - 1 + big.width + 1, baseline: b, in: ctx) }
+        if let cents { Text(cents, F.tab(20, 650), theme.ink.fade(0.55), kern: -0.4).draw(x: x0 - 1 + big.width + 1, baseline: b, in: ctx) }
         let labelFont = F.sf(12, 500)
         Text("what this would cost at API rates", labelFont, theme.muted)
             .draw(x: x0, baseline: baseline(top: y + heroH + labelTop, font: labelFont, lineHeight: labelH), in: ctx)
@@ -40,12 +40,12 @@ enum SummaryCardRenderer {
         let capFont = F.sf(11.5, 500)
         let capTop = bottom - 15.5
         Text(m.tokensCaption, capFont, theme.muted).draw(x: x0 + w, baseline: baseline(top: capTop, font: capFont, lineHeight: 15.5), align: .right, in: ctx)
-        let tokFont = F.sf(18, 700, tabular: true)
+        let tokFont = F.tab(18, 700)
         Text(NumberFormat.tokens(m.tokens), tokFont, theme.ink, kern: -0.36)
             .draw(x: x0 + w, baseline: baseline(top: capTop - 18.9, font: tokFont, lineHeight: 18.9), align: .right, in: ctx)
         y = bottom
 
-        guard m.showsSplit else { return h }
+        guard m.showsSplit else { return }
         // The split: 20 cells, the first provider's share in its tone, the rest in the other's.
         y += 13
         let n = ActivitySummaryModel.splitCells, gap: CGFloat = 2
@@ -54,8 +54,7 @@ enum SummaryCardRenderer {
         let a = m.slices[0].provider, z = m.slices[m.slices.count - 1].provider
         for i in 0..<n {
             let r = CGRect(x: x0 + CGFloat(i) * (cellW + gap), y: y, width: cellW, height: 10)
-            let shape = rounded(r, left: i == 0 ? 5 : 2.5, right: i == n - 1 ? 5 : 2.5)
-            ctx.fill(shape, theme.providerTone(i < k ? a : z, 0.92))
+            ctx.fill(rounded(r, left: i == 0 ? 5 : 2.5, right: i == n - 1 ? 5 : 2.5), theme.providerTone(i < k ? a : z, 0.92))
         }
         for (j, slice) in [m.slices[0], m.slices[m.slices.count - 1]].enumerated() {
             let from = j == 0 ? 0 : k, to = j == 0 ? k : n
@@ -67,8 +66,8 @@ enum SummaryCardRenderer {
 
         // Legend: swatch, tile, name, dollars and share; the first on the left, the last on the right.
         for (j, slice) in [m.slices[0], m.slices[m.slices.count - 1]].enumerated() {
-            let name = Text("\(slice.provider.displayName) \(NumberFormat.dollars(micros: slice.micros, style: .precise))", F.sf(11.5, 600, tabular: true), theme.ink)
-            let pct = Text(" \(Int((slice.share * 100).rounded()))%", F.sf(11.5, 500, tabular: true), theme.ink.fade(0.55))
+            let name = Text("\(slice.provider.displayName) \(NumberFormat.dollars(micros: slice.micros, style: .precise))", F.tab(11.5, 600), theme.ink)
+            let pct = Text(" \(Int((slice.share * 100).rounded()))%", F.tab(11.5, 500), theme.ink.fade(0.55))
             let itemW = 7 + 6 + 16 + 6 + name.width + pct.width
             let x = j == 0 ? x0 : x0 + w - itemW
             let mid = y + 8
@@ -77,7 +76,6 @@ enum SummaryCardRenderer {
             name.draw(x: x + 35, capCenter: mid, in: ctx)
             pct.draw(x: x + 35 + name.width, capCenter: mid, in: ctx)
         }
-        return h
     }
 
     /// "$218.19" → ("$218", ".19"); amounts without cents ("$12.3K") stay whole.
@@ -94,11 +92,7 @@ enum SummaryCardRenderer {
         let trackColor: NSColor = on ? (theme.isDark ? rgb(0xECEDF1) : rgb(0x2A2C31)) : (theme.isDark ? white(0.16) : black(0.14))
         ctx.fill(rounded(track, 7.5), trackColor)
         let knob = CGRect(x: track.minX + (on ? 13 : 2), y: track.minY + 2, width: 11, height: 11)
-        let knobPath = CGMutablePath(); knobPath.addEllipse(in: knob)
-        ctx.withState {
-            ctx.setShadow(offset: CGSize(width: 0, height: -1), blur: 2, color: black(on ? 0.2 : 0.3).cgColor)
-            ctx.fill(knobPath, on && theme.isDark ? rgb(0x131418) : .white)
-        }
+        ctx.fill(oval(knob), on && theme.isDark ? rgb(0x131418) : .white, shadow: black(on ? 0.2 : 0.3), blur: 2, dy: -1)
         let label = Text("Include cached reads", F.sf(11, 600), theme.muted)
         label.draw(x: track.minX - 7, capCenter: track.midY, align: .right, in: ctx)
         let hit = CGRect(x: track.minX - 7 - label.width - 6, y: y - 4, width: label.width + 7 + 26 + 10, height: 23)

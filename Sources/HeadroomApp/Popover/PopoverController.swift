@@ -251,8 +251,7 @@ final class PopoverRootView: NSView, NSViewToolTipOwner {
         label.draw(x: x + 12, capCenter: mid, in: ctx)
         out?.add(CGRect(x: x - 4, y: y, width: label.width + 24, height: 26), tooltip: "Back to every run (Esc)", action: .closeRun, hover: 8)
         if let position {
-            RunCardRenderer.fit(position, F.sf(11.5, 550, tabular: true), t.muted, width: width - label.width - 40)
-                .draw(x: x + width - 3, capCenter: mid, align: .right, in: ctx)
+            Text(position, F.tab(11.5, 550), t.muted, fit: width - label.width - 40).draw(x: x + width - 3, capCenter: mid, align: .right, in: ctx)
         }
     }
 
@@ -260,12 +259,12 @@ final class PopoverRootView: NSView, NSViewToolTipOwner {
     /// "since Sat 11 AM"), the 24H · 7D · 30D control on the right.
     static func drawActivityControls(title: (title: String, since: String), range: ActivityRange, x: CGFloat, y: CGFloat, width: CGFloat,
                                      theme t: Theme, ctx: CGContext, out: RenderOutput?) {
-        let ranges = Segmented(items: ActivityRange.allCases.map(\.label), selected: range.rawValue, font: F.sf(11.5, 600), padX: 10, height: 26)
+        let ranges = Segmented(items: ActivityRange.allCases.map(\.label), selected: range.rawValue, font: F.sf(11.5, 600), padX: 10)
         let r = CGRect(x: x + width - 1 - ranges.width, y: y, width: ranges.width, height: 26)
         ranges.draw(in: r, theme: t, ctx: ctx, out: out) { .activityRange($0) }
         let room = r.minX - 8 - (x + 3)
-        Text(ActivityCardRenderer.fit(title.title, font: F.sf(13, 650), width: room), F.sf(13, 650), t.ink, kern: -0.065).draw(x: x + 3, capCenter: y + 6, in: ctx)
-        Text(ActivityCardRenderer.fit(title.since, font: F.sf(11, 500), width: room), F.sf(11, 500), t.muted).draw(x: x + 3, capCenter: y + 21, in: ctx)
+        Text(Text.shorten(title.title, font: F.sf(13, 650), width: room), F.sf(13, 650), t.ink, kern: -0.065).draw(x: x + 3, capCenter: y + 6, in: ctx)
+        Text(Text.shorten(title.since, font: F.sf(11, 500), width: room), F.sf(11, 500), t.muted).draw(x: x + 3, capCenter: y + 21, in: ctx)
     }
 
     /// Opens a run's own page (nil: the list), before the first rebuild.
