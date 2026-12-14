@@ -86,7 +86,7 @@ public struct RunActivityView: View {
     @Environment(\.calendar) private var calendar
     @Environment(\.locale) private var locale
     private let p = Palette(.dark)
-    private var copy: Copy { Copy(now: now, (calendar, locale)) }
+    private var copy: Copy { Copy(now: now, calendar: calendar, locale: locale) }
     private var color: Color { p.run(state.hue) }
     /// The state's color where it asks for a look, plain otherwise.
     private func figureColor(_ plain: Color) -> Color { state.hue == .alert || state.hue == .warn ? color : plain }

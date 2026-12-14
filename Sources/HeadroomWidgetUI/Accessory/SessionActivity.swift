@@ -22,7 +22,6 @@ public struct SessionActivityAttributes: ActivityAttributes {
 public struct SessionActivityState: Codable, Hashable, Sendable, SessionOutlook {
     public var used: Double
     public var resetsAt: Date
-    var startedAt: Date?
     public var level: SessionLevel
     public var outlook: SessionForecast.Outlook
     var runsOutAt: Date?
@@ -35,7 +34,7 @@ public struct SessionActivityState: Codable, Hashable, Sendable, SessionOutlook 
     /// The state for an account in the feed, or nil when no session is running.
     public static func from(_ p: WidgetProvider, generatedAt: Date) -> SessionActivityState? {
         guard let s = p.session, let resetsAt = s.resetsAt, !s.isIdle else { return nil }
-        return SessionActivityState(used: s.used, resetsAt: resetsAt, startedAt: s.startedAt, level: s.level, outlook: s.outlook,
+        return SessionActivityState(used: s.used, resetsAt: resetsAt, level: s.level, outlook: s.outlook,
                                     runsOutAt: s.runsOutAt, leftAtReset: s.leftAtReset, weekLeft: p.week?.left, weekState: p.week?.state,
                                     updatedAt: p.readingAt ?? generatedAt, sourceDevice: p.sourceDevice)
     }
@@ -69,7 +68,7 @@ public struct SessionActivityView: View {
     @Environment(\.calendar) private var calendar
     @Environment(\.locale) private var locale
     private let p = Palette(.dark)
-    private var copy: Copy { Copy(now: now, (calendar, locale)) }
+    private var copy: Copy { Copy(now: now, calendar: calendar, locale: locale) }
     private var tone: Tone { p.tone(state.state) }
     private var warns: Bool { state.level >= .amber }
 

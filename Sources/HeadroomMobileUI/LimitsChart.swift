@@ -13,7 +13,7 @@ struct LimitsChartView: View {
     var body: some View {
         let chart = WidgetFeedBuilder(now: Date()).chart(glide, limit: 400)
         ZStack(alignment: .topLeading) {
-            GlideChartView(chart: chart, tone: p.tone(glide.state), lane: lane != nil, extras: glide.neutral ? glide : nil)
+            p.glide(chart, p.tone(glide.state), lane: lane != nil, extras: glide.neutral ? glide : nil)
             if let lane {
                 LaneView(lane: lane, nowT: chart.nowT, state: glide.state).frame(height: GlideChartView.laneBand)
                     .padding(.top, GlideChartView.height(plot: plotHeight, lane: false) - GlideChartView.labelBand)

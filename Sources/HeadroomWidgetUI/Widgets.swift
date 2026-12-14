@@ -40,18 +40,16 @@ public enum HeadroomWidgetKind: String, CaseIterable, Sendable {
 
     public var families: [WidgetFamily] {
         #if os(iOS)
-        switch self {
-        case .pace: [.systemSmall, .systemMedium, .systemLarge, .systemExtraLarge]
-        case .burn, .session: [.systemSmall, .systemMedium, .systemLarge]
-        case .accounts, .activity: [.systemMedium, .systemLarge, .systemExtraLarge]
-        }
+        let all: [WidgetFamily] = [.systemSmall, .systemMedium, .systemLarge, .systemExtraLarge], sessions = 3
         #else
-        switch self {
-        case .burn, .pace: [.systemSmall, .systemMedium, .systemLarge]
-        case .session: [.systemSmall, .systemMedium]
-        case .accounts, .activity: [.systemMedium, .systemLarge]
-        }
+        let all: [WidgetFamily] = [.systemSmall, .systemMedium, .systemLarge], sessions = 2
         #endif
+        return switch self {
+        case .pace: all
+        case .burn: Array(all.prefix(3))
+        case .session: Array(all.prefix(sessions))
+        case .accounts, .activity: Array(all.dropFirst())
+        }
     }
 }
 
@@ -119,7 +117,7 @@ extension WidgetFeed {
         func need(_ p: WidgetProvider) -> Double {
             switch kind {
             case .burn:
-                let ratio = [p.session.flatMap { $0.isIdle ? nil : $0.burn.ratio }, p.week?.burn.ratio].compactMap { $0 }.max() ?? 0
+                let ratio = p.burnRatio ?? 0
                 return ratio.isFinite ? ratio : 1000
             case .session: return p.session.map { $0.isIdle ? 0 : 1 + Double($0.level.rawValue) * 2 + $0.used } ?? -1
             case .pace, .accounts, .activity:
@@ -182,7 +180,7 @@ extension WidgetContext {
     }
 
     /// The tile, the provider's name and its plan, then whatever belongs at the far end.
-    private func header(tile: CGFloat, @ViewBuilder note: () -> some View) -> some View {
+    private func header(_ tile: CGFloat, @ViewBuilder note: () -> some View) -> some View {
         HStack(spacing: 6) {
             p.tile(focus.id, tile)
             Text(focus.id.displayName).line(tile * 0.78, .semibold, p.ink)
@@ -212,6 +210,8 @@ extension WidgetContext {
 
     private func meter(_ w: WidgetWeek, _ height: CGFloat) -> some View { p.meter(w.state, cells: w.cells, caret: w.caret, height: height, dim: stale) }
 
+    private func graph(_ chart: WidgetChart?, _ state: PacingState) -> some View { chart.map { p.glide($0, p.tone(state)).fullHeight() } }
+
     /// "renews in 2d 4h", azure with the hourglass when it's time to spend what's left.
     private func renews(_ week: WidgetWeek) -> some View {
         HStack(spacing: 4) {
@@ -220,12 +220,22 @@ extension WidgetContext {
         }
     }
 
-    /// "Claude + GPT left this week", or "Claude + GPT left" where that's too long.
-    private func shortCaption(_ week: WidgetWeek) -> some View {
+    /// The small and medium widgets' big number, over the other limits (small) or its meter, and the renewal.
+    @ViewBuilder
+    private func summary(_ w: WidgetWeek, _ others: ArraySlice<LimitLine> = []) -> some View {
+        hero(w.left, !small ? 38 : others.count > 1 ? 37 : 40, w.state)
+        // "Claude + GPT left this week", or "Claude + GPT left" where that's too long.
         ViewThatFits(in: .horizontal) {
-            Text(week.shortCaption).line(10, p.muted).fixedSize()
-            Text(week.scope.map { "\($0) left" } ?? week.shortCaption).line(10, p.muted).minimumScaleFactor(0.85)
+            Text(w.shortCaption).line(10, p.muted).fixedSize()
+            Text(w.scope.map { "\($0) left" } ?? w.shortCaption).line(10, p.muted).minimumScaleFactor(0.85)
         }
+        .padding(.top, small ? 1 : 0)
+        if others.isEmpty {
+            meter(w, small ? 11 : 10).padding(.top, small ? 9 : 8)
+        } else {
+            VStack(spacing: 5) { ForEach(others) { p.limit($0, compact: true, dim: stale) } }.padding(.top, 7)
+        }
+        if others.count < 2 { renews(w).padding(.top, others.isEmpty ? 3 : 6) }
     }
 
     /// The long limits that aren't the big number, side by side.
@@ -276,7 +286,7 @@ extension WidgetContext {
             Spacer(minLength: 4)
             if let w = provider.week {
                 p.meter(w.state, cells: w.cells, height: 10, dim: stale).frame(width: 74)
-                Text(w.left.percent).set(.number(19), p.ink).frame(width: 46, alignment: .trailing)
+                p.number(w.left.percent, 19).frame(width: 46, alignment: .trailing)
             }
             if let s = provider.session, !s.isIdle { p.ring(s.left, p.tone(s.state), width: 2.6).square(20) }
         }
@@ -295,13 +305,13 @@ extension WidgetContext {
             if let r = session.flatMap({ $0.idle ? nil : $0 }) ?? week ?? session { burn(r) }
         } else {
             VStack(spacing: large ? 8 : 6) {
-                header(tile: large ? 18 : 15) { if stale { staleNote() } else { p.caps("Burn-o-meter") } }
+                header(large ? 18 : 15) { if stale { staleNote() } else { p.caps("Burn-o-meter") } }
                 HStack(spacing: large ? 12 : 10) {
                     column(session)
                     Rectangle().fill(p.separator).frame(width: 1).padding(.vertical, large ? 12 : 8)
                     column(week)
                 }
-                .frame(maxHeight: .infinity)
+                .fullHeight()
                 if large {
                     tokens.wraps()
                     if let verdict = focus.week?.verdict, !verdict.isEmpty { Text(verdict).set(10.5, p.muted).lineLimit(2).wraps().fullWidth() }
@@ -316,14 +326,10 @@ extension WidgetContext {
                 p.tile(focus.id, 14)
                 p.caps("Burn", 8.5, p.muted)
                 Spacer(minLength: 2)
-                if stale {
-                    staleNote()
-                } else {
-                    // "5-HOUR" / "WEEK" in a quiet pill.
-                    p.caps(r.label, 7.5, p.muted).inset(5, 2).plate(Capsule(), p.chipFill, edge: p.chipBorder)
-                }
+                // "5-HOUR" / "WEEK" in a quiet pill.
+                if stale { staleNote() } else { p.caps(r.label, 7.5, p.muted).inset(5, 2).plate(Capsule(), p.chipFill, edge: p.chipBorder) }
             }
-            dial(r, safe(r)).padding(.top, 6).frame(maxHeight: .infinity)
+            dial(r, safe(r)).padding(.top, 6).fullHeight()
             status(r, size: 9.5)
         }
     }
@@ -331,11 +337,11 @@ extension WidgetContext {
     private func column(_ r: BurnReading?) -> some View {
         VStack(spacing: r == nil ? 6 : 4) {
             if let r {
-                dial(r, r.label).frame(maxHeight: .infinity)
+                dial(r, r.label).fullHeight()
                 status(r, size: large ? 10 : 9)
                 if large, let safe = safe(r) { Text(safe.prefix(1).uppercased() + safe.dropFirst()).line(9, p.muted2) }
             } else {
-                SpeedDial(ratio: nil, value: "—", caption: "No limit", dim: true)
+                p.speedDial(nil, value: "—", caption: "No limit", dim: true)
                 Text("Not tracked on this plan").set(9, p.muted2)
             }
         }
@@ -344,7 +350,7 @@ extension WidgetContext {
 
     private func dial(_ r: BurnReading, _ caption: String?) -> some View {
         let readout = SpeedDial.readout(perHour: r.idle ? 0 : r.burn.perHour, ratio: r.ratio)
-        return SpeedDial(ratio: r.ratio, average: r.idle ? nil : r.burn.averageRatio, value: readout.value, unit: readout.unit, caption: caption, dim: stale)
+        return p.speedDial(r.ratio, average: r.idle ? nil : r.burn.averageRatio, value: readout.value, unit: readout.unit, caption: caption, dim: stale)
     }
 
     /// "safe to 119%/h": the speed at the dial's 1× mark, the most it can run and still last.
@@ -368,7 +374,7 @@ extension WidgetContext {
                 }
                 Spacer()
                 VStack(alignment: .trailing, spacing: 3) {
-                    Text(NumberFormat.dollars(focus.cost24hUSD, style: .precise)).set(.number(17), p.ink)
+                    p.number(NumberFormat.dollars(focus.cost24hUSD, style: .precise), 17)
                     p.caps("at API rates", 7.5)
                 }
             }
@@ -401,7 +407,7 @@ extension WidgetContext {
                 VStack(spacing: 0) {
                     Each(weekly.prefix(2)) { i, provider in
                         if i > 0 { Rectangle().fill(p.separator).frame(height: 1).padding(.vertical, 2) }
-                        overview(provider).frame(maxHeight: .infinity)
+                        overview(provider).fullHeight()
                     }
                 }
             } else {
@@ -420,15 +426,7 @@ extension WidgetContext {
             }
             Spacer(minLength: 4)
             if let w = focus.week {
-                let others = limits.prefix(2)
-                hero(w.left, others.count > 1 ? 37 : 40, w.state)
-                shortCaption(w).padding(.top, 1)
-                if others.isEmpty {
-                    meter(w, 11).padding(.top, 9)
-                } else {
-                    VStack(spacing: 5) { ForEach(others) { p.limit($0, compact: true, dim: stale) } }.padding(.top, 7)
-                }
-                if others.count < 2 { renews(w).padding(.top, others.isEmpty ? 3 : 6) }
+                summary(w, limits.prefix(2))
             } else if let s = focus.session {
                 hero(s.left, 40)
                 Text("left this session").set(10, p.muted)
@@ -438,7 +436,7 @@ extension WidgetContext {
 
     private var mediumPace: some View {
         Column(8) {
-            header(tile: 15) {
+            header(15) {
                 HStack(spacing: 8) {
                     staleNote()
                     if let w = focus.week { p.chip(w.state, w.verdictTitle) }
@@ -448,17 +446,14 @@ extension WidgetContext {
                 HStack(alignment: .bottom, spacing: 16) {
                     Column(0) {
                         Spacer(minLength: 0)
-                        hero(w.left, 38, w.state)
-                        shortCaption(w)
-                        meter(w, 10).padding(.top, 8)
-                        renews(w).padding(.top, 3)
+                        summary(w)
                     }
                     .frame(width: 118)
                     let others = limits
                     if !others.isEmpty {
                         VStack(spacing: 9) { ForEach(others.prefix(3)) { p.limit($0, dim: stale) } }
                     } else if let chart = w.chart {
-                        GlideChartView(chart: chart, tone: p.tone(w.state), nowChip: false)
+                        p.glide(chart, p.tone(w.state), nowChip: false)
                     }
                 }
             }
@@ -467,7 +462,7 @@ extension WidgetContext {
 
     private var largePace: some View {
         Column(0) {
-            header(tile: 18) { staleNote() }
+            header(18) { staleNote() }
             if let w = focus.week {
                 HStack(alignment: .lastTextBaseline) {
                     Column(1) {
@@ -478,18 +473,18 @@ extension WidgetContext {
                     VStack(alignment: .trailing, spacing: 1) {
                         HStack(spacing: 4) {
                             if w.hourglass { Hourglass(p.azure, 17) }
-                            Text(TimeFormat.compact(max(0, w.resetsAt.timeIntervalSince(copy.now)))).set(.number(26), p.ink)
+                            p.number(TimeFormat.compact(max(0, w.resetsAt.timeIntervalSince(copy.now))), 26)
                         }
                         Text(TimeFormat.renewalCaption(w.resetsAt, now: copy.now, calendar: copy.calendar, locale: copy.locale)).line(10.5, p.muted)
                     }
                 }
                 .padding(.top, 10)
                 meter(w, 13).padding(.top, 10)
-                if let chart = w.chart { GlideChartView(chart: chart, tone: p.tone(w.state)).frame(maxHeight: .infinity).padding(.top, 8) }
+                graph(w.chart, w.state).padding(.top, 8)
                 HStack {
                     p.chip(w.state, w.verdictTitle)
                     Spacer()
-                    if let m = w.multiple { Text(NumberFormat.headroom(m)).set(.number(10), p.muted) }
+                    if let m = w.multiple { p.number(NumberFormat.headroom(m), 10, p.muted) }
                 }
                 .padding(.top, 8)
                 Text(w.verdict).set(11, p.ink).lineLimit(2).padding(.top, 5)
@@ -523,7 +518,7 @@ extension WidgetContext {
     private var dashboard: some View {
         HStack(alignment: .top, spacing: 18) {
             Column(8) {
-                header(tile: 16) { if focus.shortLabel != focus.id.displayName, let email = focus.email { p.caps(email) } }
+                header(16) { if focus.shortLabel != focus.id.displayName, let email = focus.email { p.caps(email) } }
                 if let w = focus.week {
                     HStack(alignment: .lastTextBaseline) {
                         Column(1) {
@@ -534,7 +529,7 @@ extension WidgetContext {
                         renews(w)
                     }
                     meter(w, 11)
-                    if let chart = w.chart { GlideChartView(chart: chart, tone: p.tone(w.state)).frame(maxHeight: .infinity) }
+                    graph(w.chart, w.state)
                     otherLimits(compact: false)
                     HStack(spacing: 8) {
                         p.chip(w.state, w.verdictTitle)
@@ -546,8 +541,8 @@ extension WidgetContext {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             VStack(spacing: 10) {
-                if focus.session != nil { at(.systemMedium).session().frame(maxHeight: .infinity) }
-                at(.systemSmall).burn.frame(maxHeight: .infinity).padding(8).plate(14, p.groupFill)
+                if focus.session != nil { at(.systemMedium).session().fullHeight() }
+                at(.systemSmall).burn.fullHeight().padding(8).plate(14, p.groupFill)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -581,7 +576,7 @@ extension WidgetContext {
                 Spacer(minLength: 2)
                 if small { staleNote() }
             }
-            countdown(s, width: small ? 8.5 : 8).padding(.vertical, small ? 7 : 8).frame(maxHeight: .infinity)
+            countdown(s, width: small ? 8.5 : 8).padding(.vertical, small ? 7 : 8).fullHeight()
             status(copy.session(s), s.isHot ? tone : p.muted, dot: s.isIdle ? p.muted2 : tone, size: small ? 9.5 : 9, least: 0.75)
         }
     }
@@ -596,7 +591,7 @@ extension WidgetContext {
                     staleNote()
                 }
                 if let chart = s.chart {
-                    GlideChartView(chart: chart, tone: p.tone(s.state))
+                    p.glide(chart, p.tone(s.state))
                 } else {
                     Spacer()
                     Text("Sessions show here as you use them.").set(10, p.muted2)
@@ -621,12 +616,12 @@ extension WidgetContext {
             HStack(spacing: 14) {
                 countdown(s, width: 9).square(112)
                 Column(6) {
-                    Text(s.isIdle ? "Ready" : "\(s.left.percent) left").set(.number(26), p.ink)
+                    p.number(s.isIdle ? "Ready" : "\(s.left.percent) left", 26)
                     p.meter(s.tone, cells: PacingEngine.cells(remaining: s.left), height: 11)
                     Text(copy.session(s)).set(11.5, s.isHot ? tone.text : p.muted).lineLimit(2)
                 }
             }
-            if let chart = s.chart { GlideChartView(chart: chart, tone: tone).frame(maxHeight: .infinity) }
+            graph(s.chart, s.state)
             if let recent = focus.recentSessions, !recent.isEmpty {
                 HStack(alignment: .bottom, spacing: 5) {
                     p.caps("Recent", 7.5, p.muted)
@@ -712,12 +707,12 @@ extension WidgetContext {
                 p.caps(s.caption, 8, p.muted)
             }
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(NumberFormat.tokens(s.tokens.reduce(0, +))).set(.number(24), p.ink)
+                p.number(NumberFormat.tokens(s.tokens.reduce(0, +)), 24)
                 Text("tokens").set(11, p.muted)
                 Spacer()
-                Text(NumberFormat.dollars(s.cost)).set(.number(17), p.ink)
+                p.number(NumberFormat.dollars(s.cost), 17)
             }
-            p.hourBars(s.tokens, focus.id).frame(maxHeight: .infinity)
+            p.hourBars(s.tokens, focus.id).fullHeight()
             if family != .systemMedium, let models = focus.topModels, !models.isEmpty {
                 VStack(spacing: 4) {
                     ForEach(models, id: \.name) { m in
@@ -725,7 +720,7 @@ extension WidgetContext {
                             Text(m.name).line(10.5, p.ink)
                             Spacer()
                             Text(NumberFormat.tokens(m.tokens)).set(.number(10.5, .medium), p.muted)
-                            Text(NumberFormat.dollars(m.costUSD)).set(.number(10.5), p.ink).frame(width: 64, alignment: .trailing)
+                            p.number(NumberFormat.dollars(m.costUSD), 10.5).frame(width: 64, alignment: .trailing)
                         }
                     }
                 }

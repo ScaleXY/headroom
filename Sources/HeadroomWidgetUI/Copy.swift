@@ -7,11 +7,6 @@ public struct Copy {
     public var calendar = Calendar.current
     public var locale = Locale.current
 
-    public init(now: Date) { self.now = now }
-    init(now: Date, _ environment: (calendar: Calendar, locale: Locale)) {
-        self.now = now; (calendar, locale) = environment
-    }
-
     /// "10:41 AM" today, "Thu 6 PM" later.
     public func when(_ date: Date) -> String {
         isToday(date) ? clock(date) : TimeFormat.shortDayTime(date, now: now, calendar: calendar, locale: locale)
@@ -66,6 +61,10 @@ public struct Copy {
     func isStale(_ date: Date) -> Bool { now.timeIntervalSince(date) > 20 * 60 }
 }
 
+extension Copy {
+    public init(now: Date) { self.init(now: now, calendar: .current) }
+}
+
 /// One limit as a dial reads it: how fast it's going, and the forecast the session ring and the
 /// Pace graph show, so every widget tells the same story.
 public struct BurnReading {
@@ -80,16 +79,17 @@ public struct BurnReading {
     var isOut: Bool { left <= 0.0005 }
     /// The needle: the burn against the rate that lasts, `.infinity` once nothing is left.
     var ratio: Double? { isOut ? .infinity : idle ? 0 : burn.ratio }
+}
 
+extension BurnReading {
     public init(_ s: WidgetSession) {
-        label = "5-hour"; burn = s.burn; left = s.left; resetsAt = s.resetsAt; idle = s.isIdle
-        runsOutAt = s.runsOutAt; leftAtReset = s.leftAtReset
+        self.init(label: "5-hour", burn: s.burn, left: s.left, resetsAt: s.resetsAt, idle: s.isIdle, runsOutAt: s.runsOutAt, leftAtReset: s.leftAtReset)
     }
 
     /// `forecast: false` goes by the burn alone, whatever the graph says.
     public init(_ w: WidgetWeek, forecast: Bool = true) {
-        label = w.shortName; burn = w.burn; left = w.left; resetsAt = w.resetsAt
+        self.init(label: w.shortName, burn: w.burn, left: w.left, resetsAt: w.resetsAt)
         guard forecast, let c = w.chart else { return }
-        if c.runsOut { runsOutAt = c.start.addingTimeInterval(c.endT * 3600) } else { leftAtReset = c.endRemaining }
+        if c.runsOut { runsOutAt = c.start + c.endT * 3600 } else { leftAtReset = c.endRemaining }
     }
 }

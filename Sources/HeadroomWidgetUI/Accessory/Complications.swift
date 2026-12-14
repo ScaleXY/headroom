@@ -111,30 +111,27 @@ public struct ComplicationView: View {
     @Environment(\.locale) private var locale
 
     private var stale: Bool { generatedAt.map(copy.isStale) ?? true }
-    private var copy: Copy { Copy(now: now, (calendar, locale)) }
-    private func week(_ a: WidgetProvider) -> Reading { Reading(week: a.week, copy) }
+    private var copy: Copy { Copy(now: now, calendar: calendar, locale: locale) }
+    private var session: Reading { Reading(session: provider?.session, copy) }
+    private var week: Reading { Reading(week: provider?.week, copy) }
+    private var main: Reading { kind == .week ? week : session }
+    private var ratio: Double? { provider?.burnRatio }
 
     public var body: some View {
         if let a = provider, a.hasReading {
-            let session = Reading(session: a.session, copy), week = week(a), burn = burn(a)
-            let main = kind == .week ? week : session
             switch shape {
             case .circular:
-                if kind == .burn { dial(burn.ratio, figure: true) } else { circle(main) }
+                if kind == .burn { dial(ratio, figure: true) } else { circle(main) }
             case .rectangular:
                 Column(2) {
-                    rectangle(a, main, session, week, burn)
+                    rectangle(a)
                     if stale, let generatedAt { Text(copy.ago(generatedAt)).font(.fixed(9, .medium)).opacity(0.6) }
                 }
                 .fullWidth()
-            case .inline: Text(inline(a, session, week, burn.ratio))
+            case .inline: Text(inline(a))
             case .corner:
-                if kind == .burn {
-                    Text(Self.ratioText(burn.ratio)).font(.number(14))
-                        .cornerLabel(min((burn.ratio ?? 0) / BurnGauge.maxRatio, 1), "Burn")
-                } else {
-                    Text(main.left.percent).font(.number(14)).cornerLabel(main.left, cornerText(a, session))
-                }
+                Text(kind == .burn ? Self.ratioText(ratio) : main.left.percent).font(.number(14))
+                    .cornerLabel(kind == .burn ? (ratio ?? 0) / BurnGauge.maxRatio : main.left, cornerText(a))
             }
         } else {
             empty
@@ -143,8 +140,17 @@ public struct ComplicationView: View {
 
     // MARK: Circular
 
+    /// A full ring of what's left, drawn by hand so it looks the same on every platform and in previews.
     private func circle(_ r: Reading) -> some View {
-        ring(r) {
+        let circle = Circle().inset(by: 3.5)
+        return ZStack {
+            backdrop
+            circle.stroke(Color.primary.opacity(0.18), lineWidth: 4.5)
+            circle.trim(from: 0, to: max(0.001, min(r.left, 1)))
+                .stroke(tint(p.tone(r.tone).text), 4.5, round: true)
+                .rotationEffect(.degrees(-90))
+                .widgetAccentableIfMono(tint)
+                .opacity(stale ? 0.55 : 1)
             VStack(spacing: 0) {
                 if let end = r.resetsAt {
                     Countdown(now: now, to: end).font(.number(12)).multilineTextAlignment(.center).minimumScaleFactor(0.6).lineLimit(1)
@@ -160,7 +166,7 @@ public struct ComplicationView: View {
     // MARK: Rectangular
 
     @ViewBuilder
-    private func rectangle(_ a: WidgetProvider, _ main: Reading, _ session: Reading, _ week: Reading, _ burn: Burn) -> some View {
+    private func rectangle(_ a: WidgetProvider) -> some View {
         switch kind {
         case .session, .week:
             header(a, main.tag)
@@ -169,8 +175,8 @@ public struct ComplicationView: View {
             note(main.line)
         case .pace:
             if let second {
-                row(a, week)
-                row(second, self.week(second))
+                row(a)
+                row(second)
             } else {
                 header(a, nil)
                 line(week.tag, week.left, week.tone, week.detail)
@@ -183,10 +189,17 @@ public struct ComplicationView: View {
         case .burn:
             header(a, "BURN")
             HStack(spacing: 10) {
-                gauge(session.tag, burn.session)
-                gauge(week.tag, burn.week)
+                gauge(session.tag, a.sessionRatio)
+                gauge(week.tag, a.week?.burn.ratio)
             }
-            note(burn.sentence)
+            let sentence = switch ratio.map(BurnGauge.state) {
+            case nil: "Gathering history…"
+            case .plenty: "Cruising"
+            case .onPace: "Right on track"
+            case .tight: "Ease off a little"
+            case .veryTight: ratio?.isFinite == true ? "Slow down" : "Used up"
+            }
+            note(sentence)
         }
     }
 
@@ -208,8 +221,9 @@ public struct ComplicationView: View {
         }
     }
 
-    private func row(_ a: WidgetProvider, _ week: Reading) -> some View {
-        HStack(spacing: 5) {
+    private func row(_ a: WidgetProvider) -> some View {
+        let week = Reading(week: a.week, copy)
+        return HStack(spacing: 5) {
             name(a)
             Spacer(minLength: 2)
             cells(week.left, week.tone).frame(width: 40)
@@ -241,38 +255,27 @@ public struct ComplicationView: View {
 
     // MARK: Words
 
-    private func inline(_ a: WidgetProvider, _ session: Reading, _ week: Reading, _ ratio: Double?) -> String {
+    private func inline(_ a: WidgetProvider) -> String {
         let weekly = "\(a.week?.scope ?? a.name) \(week.left.percent) · "
         switch kind {
-        case .session:
-            return "\(a.name) 5h " + (session.resetsAt.map { "\(session.left.percent) · \(TimeFormat.countdown($0.timeIntervalSince(now)))" } ?? "ready")
+        case .session: return "\(a.name) 5h " + (session.resetsAt.map { "\(session.left.percent) · \(countdown($0))" } ?? "ready")
         case .week: return weekly + week.detail
         case .pace:
-            if let second { return "\(a.id.displayName) \(week.left.percent) · \(second.id.displayName) \(self.week(second).left.percent)" }
-            return weekly + (a.session == nil ? week.detail : "5h \(session.left.percent)")
+            let other = second.map { "\($0.id.displayName) \(Reading(week: $0.week, copy).left.percent)" }
+            return other.map { "\(a.id.displayName) \(week.left.percent) · \($0)" } ?? weekly + (a.session == nil ? week.detail : "5h \(session.left.percent)")
         case .burn: return "\(a.name) burning \(Self.ratioText(ratio))"
         }
     }
 
-    private func cornerText(_ a: WidgetProvider, _ session: Reading) -> String {
-        if kind == .week { return a.week?.scope.map { "\($0) left" } ?? "\(a.id.displayName) \(a.week?.monthly == true ? "month" : "week")" }
-        return session.resetsAt.map { "5h · " + TimeFormat.countdown($0.timeIntervalSince(now)) } ?? "5h ready"
-    }
-
-    private typealias Burn = (session: Double?, week: Double?, ratio: Double?, sentence: String)
-
-    private func burn(_ a: WidgetProvider) -> Burn {
-        let session = a.session.flatMap { $0.isIdle ? nil : $0.burn.ratio }, week = a.week?.burn.ratio
-        let ratio = [session, week].compactMap { $0 }.max()
-        let sentence = switch ratio.map(BurnGauge.state) {
-        case nil: "Gathering history…"
-        case .plenty: "Cruising"
-        case .onPace: "Right on track"
-        case .tight: "Ease off a little"
-        case .veryTight: ratio?.isFinite == true ? "Slow down" : "Used up"
+    private func cornerText(_ a: WidgetProvider) -> String {
+        switch kind {
+        case .burn: "Burn"
+        case .week: a.week?.scope.map { "\($0) left" } ?? "\(a.id.displayName) \(a.week?.monthly == true ? "month" : "week")"
+        case .session, .pace: session.resetsAt.map { "5h · \(countdown($0))" } ?? "5h ready"
         }
-        return (session, week, ratio, sentence)
     }
+
+    private func countdown(_ end: Date) -> String { TimeFormat.countdown(end.timeIntervalSince(now)) }
 
     /// "1.4×", "Out", or "—" without a reading.
     public static func ratioText(_ ratio: Double?) -> String {
@@ -310,21 +313,6 @@ public struct ComplicationView: View {
         #else
         Circle().fill(Color.primary.opacity(0.18))
         #endif
-    }
-
-    /// A full ring of what's left, drawn by hand so it looks the same on every platform and in previews.
-    private func ring(_ r: Reading, @ViewBuilder _ center: () -> some View) -> some View {
-        let circle = Circle().inset(by: 3.5)
-        return ZStack {
-            backdrop
-            circle.stroke(Color.primary.opacity(0.18), lineWidth: 4.5)
-            circle.trim(from: 0, to: max(0.001, min(r.left, 1)))
-                .stroke(tint(p.tone(r.tone).text), 4.5, round: true)
-                .rotationEffect(.degrees(-90))
-                .widgetAccentableIfMono(tint)
-                .opacity(stale ? 0.55 : 1)
-            center()
-        }
     }
 
     /// A Burn-o-meter in miniature: a 240° arc from 0 to 3× with a marker at the burn ratio.

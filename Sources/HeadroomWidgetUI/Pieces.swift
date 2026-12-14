@@ -134,6 +134,9 @@ extension Palette {
         Text(text.uppercased()).tracking(size * 0.09).line(size, .bold, color ?? chartLabel)
     }
 
+    /// A figure in ink.
+    func number(_ text: String, _ size: CGFloat, _ color: Color? = nil) -> Text { Text(text).set(.number(size), color ?? ink) }
+
     /// "Plenty available" with the state's dot.
     public func chip(_ state: PacingState, _ title: String) -> some View {
         let color = tone(state).text
