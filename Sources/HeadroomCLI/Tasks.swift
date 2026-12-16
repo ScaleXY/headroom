@@ -366,6 +366,7 @@ enum TaskOps {
     /// The run's metadata in front of its first event, so every run knows its project, harness,
     /// host app and folder; with `place`, also whenever the host or folder changed.
     static func withMeta(_ events: [TaskEvent], run: String, title: String?, project: String?, ctx: TaskContext, existing: [TaskEvent], place: Bool = false) -> [TaskEvent] {
+        let events = events + ThreadLink.update(run: run, home: ctx.home, environment: ctx.environment, at: ctx.now(), source: .agent)
         let first = !FileManager.default.fileExists(atPath: TaskJournal.url(run: run, stream: .journal, home: ctx.home).path)
         let pwd = ctx.environment["PWD"].flatMap { $0.isEmpty ? nil : $0 }
         let host = RunResolver.host(environment: ctx.environment)
@@ -389,7 +390,7 @@ enum TaskOps {
     static func lastPlace(_ events: [TaskEvent]) -> (host: String?, cwd: String?) {
         var host: String?, cwd: String?
         for e in events {
-            if case .meta(_, _, _, let h, let c, _, _, _) = e.op {
+            if case .meta(_, _, _, let h, let c, _, _, _, _) = e.op {
                 if let h { host = h }
                 if let c { cwd = c }
             }

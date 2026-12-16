@@ -171,6 +171,8 @@ public struct TaskRun: Codable, Sendable, Hashable, Identifiable {
     /// The repository slug and branch. Both stay on this Mac.
     public var repo: String?
     public var branch: String?
+    /// Opens the session's own thread in its host app (`run.meta`'s `link`). Never synced.
+    public var link: String?
 
     // Added with the run lifecycle. Every one is optional on disk.
 
@@ -193,7 +195,7 @@ public struct TaskRun: Codable, Sendable, Hashable, Identifiable {
                 hidden: Bool = false, abandoned: Bool = false, question: TaskQuestion? = nil, time: TaskTimeSplit = .zero, etaLowSeconds: Double? = nil,
                 etaHighSeconds: Double? = nil, tokensByModel: [String: Int64] = [:], recentTokensPerHour: Double? = nil, tokensToFinish: Int64? = nil,
                 limitOutlook: TaskLimitOutlook? = nil, mirrored: Bool = false, host: String? = nil, cwd: String? = nil,
-                sessionTitle: String? = nil, repo: String? = nil, branch: String? = nil, left: Bool = false, turnEndedAt: Date? = nil,
+                sessionTitle: String? = nil, repo: String? = nil, branch: String? = nil, link: String? = nil, left: Bool = false, turnEndedAt: Date? = nil,
                 turnSeconds: Double? = nil, jobs: Int? = nil) {
         self.id = id; self.title = title; self.project = project; self.harness = harness; self.startedAt = startedAt; self.updatedAt = updatedAt
         self.state = state; self.waitReason = waitReason; self.stale = stale; self.progress = progress; self.mustHaves = mustHaves
@@ -205,7 +207,7 @@ public struct TaskRun: Codable, Sendable, Hashable, Identifiable {
         self.etaLowSeconds = etaLowSeconds; self.etaHighSeconds = etaHighSeconds; self.tokensByModel = tokensByModel
         self.recentTokensPerHour = recentTokensPerHour; self.tokensToFinish = tokensToFinish; self.limitOutlook = limitOutlook
         self.mirrored = mirrored; self.host = host; self.cwd = cwd
-        self.sessionTitle = sessionTitle; self.repo = repo; self.branch = branch
+        self.sessionTitle = sessionTitle; self.repo = repo; self.branch = branch; self.link = link
         self.left = left; self.turnEndedAt = turnEndedAt; self.turnSeconds = turnSeconds; self.jobs = jobs
     }
 
@@ -236,7 +238,7 @@ public struct TaskRun: Codable, Sendable, Hashable, Identifiable {
         case scopeChanges = "scope_changes"
         case hasDeclaredTasks = "has_declared_tasks"
         case finishedEarlier = "finished_earlier"
-        case hidden, abandoned, question, time, mirrored, host, cwd, repo, branch
+        case hidden, abandoned, question, time, mirrored, host, cwd, repo, branch, link
         case sessionTitle = "session_title"
         case left, jobs
         case turnEndedAt = "turn_ended_at"
@@ -278,6 +280,7 @@ public struct TaskRun: Codable, Sendable, Hashable, Identifiable {
                   host: try c.decodeIfPresent(String.self, forKey: .host), cwd: try c.decodeIfPresent(String.self, forKey: .cwd),
                   sessionTitle: try c.decodeIfPresent(String.self, forKey: .sessionTitle),
                   repo: try c.decodeIfPresent(String.self, forKey: .repo), branch: try c.decodeIfPresent(String.self, forKey: .branch),
+                  link: try c.decodeIfPresent(String.self, forKey: .link),
                   left: try c.decodeIfPresent(Bool.self, forKey: .left) ?? false,
                   turnEndedAt: try c.decodeIfPresent(Date.self, forKey: .turnEndedAt),
                   turnSeconds: try c.decodeIfPresent(Double.self, forKey: .turnSeconds),

@@ -266,6 +266,7 @@ struct RunBuilder {
     var sessionTitle: String?
     var repo: String?
     var branch: String?
+    var link: String?
     var startedAt: Date
     var updatedAt: Date
     var tasks: [String: Rec] = [:]
@@ -340,7 +341,7 @@ struct RunBuilder {
             if byPerson { stoppedAt = nil; endedAt = nil; runWait = nil } else if byAgent { clearRunWait(at: e.at) }
         }
         switch e.op {
-        case .meta(let t, let p, let h, let host, let cwd, let sessionTitle, let repo, let branch):
+        case .meta(let t, let p, let h, let host, let cwd, let sessionTitle, let repo, let branch, let link):
             if let t = TaskText.title(t) { title = t; titleAt = e.at }
             if let p = TaskText.title(p) { project = p }
             if let h = TaskText.title(h) { harness = h }
@@ -349,6 +350,7 @@ struct RunBuilder {
             if let sessionTitle = TaskText.title(sessionTitle) { self.sessionTitle = sessionTitle }
             if let repo = TaskText.clean(repo, limit: 400) { self.repo = repo }
             if let branch = TaskText.clean(branch, limit: 400) { self.branch = branch }
+            if let link = TaskText.clean(link, limit: 2048) { self.link = link }
         case .add(let spec):
             let existed = tasks[spec.id] != nil
             if byAgent || byPerson, TaskPath.isValid(spec.id), tasks[TaskPath.components(spec.id)[0]] == nil, planFinished() {
@@ -1323,7 +1325,7 @@ struct RunBuilder {
                        hidden: hidden, abandoned: abandoned, question: question, time: time, etaLowSeconds: eta?.low, etaHighSeconds: eta?.high,
                        tokensByModel: byModel, recentTokensPerHour: live ? recentRate(working: working, end: end) : nil,
                        tokensToFinish: tokensToFinish, mirrored: mirrorActive, host: host, cwd: cwd,
-                       sessionTitle: sessionTitle, repo: repo, branch: branch, left: left,
+                       sessionTitle: sessionTitle, repo: repo, branch: branch, link: link, left: left,
                        turnEndedAt: state == .stopped ? stoppedAt : nil, turnSeconds: turnSeconds, jobs: jobs > 1 ? jobs : nil)
     }
 

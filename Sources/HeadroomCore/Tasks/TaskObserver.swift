@@ -88,6 +88,8 @@ public actor TaskObserver {
     private var readingMtime: Double = 0
     /// The Claude desktop app, by the `entrypoint` its sessions' lines carry.
     static let desktopHost = "com.anthropic.claudefordesktop"
+    /// The apps sessions run in, by the `entrypoint` their lines carry.
+    static let entrypointHosts = ["claude-desktop": desktopHost, "t3-code": "com.t3tools.t3code"]
 
     public init(roots: LogRoots = .standard(), home: URL, now: @escaping @Sendable () -> Date = { Date() }) {
         self.roots = roots
@@ -425,7 +427,7 @@ public actor TaskObserver {
             if s.project == nil, let cwd = line.cwd { s.project = Bytes.lastPathComponent(cwd) }
             if s.cwd == nil, let cwd = line.cwd, !cwd.isEmpty { s.cwd = cwd }
             if let branch = line.branch { s.branch = branch }
-            if s.host == nil, line.entrypoint == "claude-desktop" { s.host = Self.desktopHost }
+            if s.host == nil, let host = line.entrypoint.flatMap({ Self.entrypointHosts[$0] }) { s.host = host }
             s.tokens += tokens
             if let m = line.model, line.assistant, line.limit == nil, m != "<synthetic>" { s.model = m }
             if line.assistant {

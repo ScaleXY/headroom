@@ -88,6 +88,7 @@ enum HookCommand {
                 events.insert(TaskEvent(at: now, run: run, source: .hook, op: .meta(title: nil, project: nil, harness: nil, host: host ?? last.host, cwd: cwd ?? last.cwd)), at: 0)
             }
         }
+        events += ThreadLink.update(run: run, home: ctx.home, environment: ctx.environment, at: now, source: .hook)
         try? ctx.append(events)
         if let reason = blocking {
             let out = try? JSONSerialization.data(withJSONObject: ["decision": "block", "reason": reason], options: [.sortedKeys, .withoutEscapingSlashes])
