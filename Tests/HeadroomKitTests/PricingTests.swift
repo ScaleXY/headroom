@@ -5,12 +5,9 @@ import Testing
 /// Fixed mix used by the golden tests. Prompt = 100,000 tokens: exactly at, not above, the Haiku 5.5 tier.
 private let mix = TokenCounts(newInput: 10_000, cacheWrite5m: 20_000, cacheWrite1h: 30_000, cacheRead: 40_000, output: 5_000)
 
-private func engine() throws -> PricingEngine {
-    PricingEngine(table: try PriceTable.bundled())
-}
-
-private func event(_ model: String, _ tokens: TokenCounts = mix, speed: Speed = .standard, provider: Provider = .claude) -> UsageEvent {
-    UsageEvent(provider: provider, timestamp: Date(timeIntervalSince1970: 0), model: model, tokens: tokens, speed: speed)
+private func price(_ model: String, _ tokens: TokenCounts = mix, speed: Speed = .standard) throws -> Cost {
+    let event = UsageEvent(provider: model.hasPrefix("gpt") ? .codex : .claude, timestamp: Date(timeIntervalSince1970: 0), model: model, tokens: tokens, speed: speed)
+    return PricingEngine(table: try PriceTable.bundled()).price(event)
 }
 
 @Suite("Pricing table")
@@ -38,27 +35,22 @@ struct PriceTableTests {
         #expect(merged.rates(for: "claude-sonnet-5-5")?.output == 10)
     }
 
-    @Test func malformedOverrideIsIgnored() throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("pricing-bad-\(UUID().uuidString).json")
-        try Data("{ not json".utf8).write(to: url)
+    /// The table with an override file holding `text`, or none there.
+    func load(_ text: String?) throws -> PriceTable {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("pricing-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: url) }
-        let table = PriceTable.load(overrideURL: url)
-        #expect(table == (try PriceTable.bundled()))
+        try text.map { try Data($0.utf8).write(to: url) }
+        return PriceTable.load(overrideURL: url)
     }
 
-    @Test func missingOverrideIsIgnored() throws {
-        let table = PriceTable.load(overrideURL: URL(fileURLWithPath: "/nonexistent/pricing.override.json"))
-        #expect(table.models.count == 17)
+    @Test func malformedOrMissingOverrideIsIgnored() throws {
+        for text in ["{ not json", nil] { #expect(try load(text) == PriceTable.bundled(), "\(text ?? "missing")") }
     }
 
     @Test func overrideFileIsMerged() throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("pricing-ok-\(UUID().uuidString).json")
-        try Data(#"{"as_of": "2026-11-01", "models": {"glm-5.3": {"input": 0.5, "output": 2}}}"#.utf8).write(to: url)
-        defer { try? FileManager.default.removeItem(at: url) }
-        let table = PriceTable.load(overrideURL: url)
+        let table = try load(#"{"as_of": "2026-11-01", "models": {"glm-5.3": {"input": 0.5, "output": 2}}}"#)
         #expect(table.asOf == "2026-11-01")
-        #expect(table.rates(for: "glm-5.3") != nil)
-        #expect(table.rates(for: "claude-opus-5-5") != nil)
+        #expect(table.rates(for: "glm-5.3") != nil && table.rates(for: "claude-opus-5-5") != nil)
     }
 }
 
@@ -109,78 +101,45 @@ struct PricingEngineTests {
         ("gpt-5.6-luna", 21_300),
     ])
     func goldenRow(model: String, expected: Int64) throws {
-        let cost = try engine().price(event(model))
+        let cost = try price(model)
         #expect(cost.priced)
         #expect(cost.micros == expected)
         #expect(cost.micros == cost.input + cost.cacheWrite + cost.cacheRead + cost.output)
     }
 
-    @Test func classBreakdownForOpus55() throws {
-        let cost = try engine().price(event("claude-opus-5-5"))
-        #expect(cost.input == 40_000)
-        #expect(cost.cacheWrite == 100_000 + 240_000)
-        #expect(cost.cacheRead == 8_000)
-        #expect(cost.output == 100_000)
+    /// Input, cache writes, cache reads, output.
+    func classes(_ cost: Cost) -> [Int64] { [cost.input, cost.cacheWrite, cost.cacheRead, cost.output] }
+
+    @Test func classBreakdown() throws {
+        #expect(classes(try price("claude-opus-5-5")) == [40_000, 100_000 + 240_000, 8_000, 100_000])
+        // Fast mode doubles every class.
+        #expect(classes(try price("claude-opus-5-5", speed: .fast)) == [80_000, 680_000, 16_000, 200_000])
+        // OpenAI's long context, above 272K: 2× input and cache, 1.5× output.
+        let long = try price("gpt-6-astra", TokenCounts(newInput: 100_000, cacheWrite5m: 100_000, cacheRead: 100_000, output: 10_000))
+        #expect(classes(long) == [2_000_000, 2_500_000, 200_000, 750_000])
+        #expect(long.micros == 5_450_000)
     }
 
+    // Above 100K, strictly: `mix`, a 100,000-token prompt, is at Standard rates (`goldenRow`).
     @Test func haikuLongContextTierAbove100K() throws {
-        let tokens = TokenCounts(newInput: 50_000, cacheRead: 100_000, output: 10_000)
-        let cost = try engine().price(event("claude-haiku-5-5", tokens))
-        #expect(cost.micros == 25_000 + 5_000 + 25_000)
-    }
-
-    @Test func haikuTierBoundaryIsStrict() throws {
-        // `mix` has a 100,000-token prompt: Standard rates.
-        #expect(try engine().price(event("claude-haiku-5-5")).micros == 12_400)
-        let over = TokenCounts(newInput: 10_001, cacheWrite5m: 20_000, cacheWrite1h: 30_000, cacheRead: 40_000, output: 5_000)
+        #expect(try price("claude-haiku-5-5", TokenCounts(newInput: 50_000, cacheRead: 100_000, output: 10_000)).micros == 25_000 + 5_000 + 25_000)
         // 10,001×0.5 + 20,000×0.625 + 30,000×1 + 40,000×0.05 + 5,000×2.5
-        #expect(try engine().price(event("claude-haiku-5-5", over)).micros == 5_001 + 12_500 + 30_000 + 2_000 + 12_500)
+        let over = TokenCounts(newInput: 10_001, cacheWrite5m: 20_000, cacheWrite1h: 30_000, cacheRead: 40_000, output: 5_000)
+        #expect(try price("claude-haiku-5-5", over).micros == 5_001 + 12_500 + 30_000 + 2_000 + 12_500)
     }
 
-    @Test func openAILongContextAbove272K() throws {
-        let tokens = TokenCounts(newInput: 100_000, cacheWrite5m: 100_000, cacheRead: 100_000, output: 10_000)
-        let cost = try engine().price(event("gpt-6-astra", tokens, provider: .codex))
-        // 2× input and cache, 1.5× output.
-        #expect(cost.input == 2_000_000)
-        #expect(cost.cacheWrite == 2_500_000)
-        #expect(cost.cacheRead == 200_000)
-        #expect(cost.output == 750_000)
-        #expect(cost.micros == 5_450_000)
-    }
+    @Test(arguments: [("claude-opus-5-5", Speed.fast, Int64(976_000)), ("claude-opus-5", .fast, 1_240_000), ("gpt-6-astra", .ultrafast, 6_090_000),
+                      ("gpt-6.1-sol", .fast, 398_000),
+                      ("claude-sonnet-5-5", .fast, 248_000)]) // no premium: standard
+    func speedPremiums(model: String, speed: Speed, expected: Int64) throws { #expect(try price(model, speed: speed).micros == expected) }
 
-    @Test func fastModeDoublesEveryClass() throws {
-        let e = try engine()
-        #expect(e.price(event("claude-opus-5-5", speed: .fast)).micros == 976_000)
-        #expect(e.price(event("claude-opus-5", speed: .fast)).micros == 1_240_000)
-        let fast = e.price(event("claude-opus-5-5", speed: .fast))
-        #expect(fast.cacheRead == 16_000)
-        #expect(fast.cacheWrite == 680_000)
-    }
+    @Test(arguments: [("claude-haiku-4-5-20251001", Int64(124_000)), ("opus", 488_000), ("claude-opus-5-5[1m]", 488_000)])
+    func datedAndAliasedNamesArePriced(model: String, expected: Int64) throws { #expect(try price(model).micros == expected) }
 
-    @Test func speedPremiumsOnOpenAI() throws {
-        let e = try engine()
-        #expect(e.price(event("gpt-6-astra", speed: .ultrafast, provider: .codex)).micros == 6_090_000)
-        #expect(e.price(event("gpt-6.1-sol", speed: .fast, provider: .codex)).micros == 398_000)
-    }
-
-    @Test func modelsWithoutSpeedPremiumStayStandard() throws {
-        #expect(try engine().price(event("claude-sonnet-5-5", speed: .fast)).micros == 248_000)
-    }
-
-    @Test func datedAndAliasedNamesArePriced() throws {
-        let e = try engine()
-        #expect(e.price(event("claude-haiku-4-5-20251001")).micros == 124_000)
-        #expect(e.price(event("opus")).micros == 488_000)
-        #expect(e.price(event("claude-opus-5-5[1m]")).micros == 488_000)
-    }
-
-    @Test func unknownModelIsUnpriced() throws {
-        let e = try engine()
-        for model in ["glm-5.3-flash", "glm-5.3", "<synthetic>"] {
-            let cost = e.price(event(model))
-            #expect(!cost.priced)
-            #expect(cost.micros == 0)
-        }
+    @Test(arguments: ["glm-5.3-flash", "glm-5.3", "<synthetic>"])
+    func unknownModelIsUnpriced(model: String) throws {
+        let cost = try price(model)
+        #expect(!cost.priced && cost.micros == 0)
     }
 
     @Test func costSumPropagatesUnpriced() {
@@ -193,75 +152,64 @@ struct PricingEngineTests {
 
 @Suite("Unpriced accounting and plan comparison")
 struct UnpricedAndPlanTests {
+    func summary(_ tokens: [String: Int64]) throws -> UnpricedSummary {
+        UnpricedSummary(tokensByModel: tokens, engine: PricingEngine(table: try PriceTable.bundled()))
+    }
+
     @Test func footnoteNamesUnpricedModels() throws {
-        let summary = UnpricedSummary(
-            tokensByModel: ["claude-opus-5-5": 9_790, "glm-5.3-flash": 210],
-            engine: try engine()
-        )
-        #expect(summary.models == ["glm-5.3-flash"])
-        #expect(abs(summary.share - 0.021) < 1e-9)
-        #expect(summary.footnote == "Rates as of 2026-10-18 · 2.1% of tokens on unpriced models (glm-5.3-flash)")
+        let s = try summary(["claude-opus-5-5": 9_790, "glm-5.3-flash": 210])
+        #expect(s.models == ["glm-5.3-flash"])
+        #expect(abs(s.share - 0.021) < 1e-9)
+        #expect(s.footnote == "Rates as of 2026-10-18 · 2.1% of tokens on unpriced models (glm-5.3-flash)")
     }
 
     @Test func footnoteWithoutUnpricedModels() throws {
-        let summary = UnpricedSummary(tokensByModel: ["claude-opus-5-5": 100], engine: try engine())
-        #expect(summary.share == 0)
-        #expect(summary.footnote == "Rates as of 2026-10-18")
+        let s = try summary(["claude-opus-5-5": 100])
+        #expect(s.share == 0)
+        #expect(s.footnote == "Rates as of 2026-10-18")
     }
 
     @Test func unpricedOrderedByTokens() throws {
-        let summary = UnpricedSummary(tokensByModel: ["glm-5.3": 5, "glm-5.3-flash": 50, "gpt-6-luna": 945], engine: try engine())
-        #expect(summary.models == ["glm-5.3-flash", "glm-5.3"])
-        #expect(summary.footnote.hasSuffix("(glm-5.3-flash, glm-5.3)"))
+        let s = try summary(["glm-5.3": 5, "glm-5.3-flash": 50, "gpt-6-luna": 945])
+        #expect(s.models == ["glm-5.3-flash", "glm-5.3"])
+        #expect(s.footnote.hasSuffix("(glm-5.3-flash, glm-5.3)"))
+    }
+
+    // Claude Code still reports the $200 plan as `max` with a `max_20x` tier; Anthropic sells it as Ultra.
+    @Test(arguments: [
+        ("max", "default_claude_max_20x", "ULTRA", 200), ("max", "default_claude_max_5x", "MAX", 100), ("max", nil, "MAX", nil), ("max_20x", nil, "ULTRA", nil),
+        ("ultra", nil, nil, 200), ("pro", "default_claude_pro", "PRO", nil), ("team", "default_claude_team", nil, 25), ("team", "default_claude_max_5x", nil, 125),
+    ] as [(String, String?, String?, Double?)])
+    func claudePlansUseTodaysNames(type: String, tier: String?, pill: String?, dollars: Double?) throws {
+        let plan = try #require(PlanCatalog.claude(subscriptionType: type, rateLimitTier: tier))
+        if let pill { #expect(plan.pill == pill) }
+        if let dollars { #expect(plan.monthlyPriceUSD == dollars) }
+    }
+
+    // Weeks saved under the old names read as the same plan.
+    @Test func oldPlanNamesReadAsTodays() {
+        PT.each(["MAX 20×": "ULTRA", "MAX 5×": "MAX", "PLUS": "PLUS"]) { PlanCatalog.currentPill($0) }
+    }
+
+    func multiple(_ dollars: Int64, _ plan: PlanInfo?, monthly: Double? = nil, window: TimeInterval = PT.week) -> Double? {
+        PlanComparison.multiple(weeklyCostMicros: dollars * 1_000_000, plan: plan, monthlyOverrideUSD: monthly, window: window)
     }
 
     @Test func weeklyMultipleMatchesMockup() throws {
-        let ultra = try #require(PlanCatalog.claude(subscriptionType: "max", rateLimitTier: "default_claude_max_20x"))
-        let claude = try #require(PlanComparison.multiple(weeklyCostMicros: 412_000_000, plan: ultra))
-        #expect(NumberFormat.multiple(claude, suffix: "plan") == "8.9× plan")
-        let pro = try #require(PlanCatalog.codex(planType: "pro"))
-        let codex = try #require(PlanComparison.multiple(weeklyCostMicros: 186_000_000, plan: pro))
-        #expect(NumberFormat.multiple(codex, suffix: "plan") == "4.0× plan")
-    }
-
-    @Test func claudePlansUseTodaysNames() throws {
-        // Claude Code still reports the $200 plan as `max` with a `max_20x` tier; Anthropic sells it as Ultra.
-        let ultra = try #require(PlanCatalog.claude(subscriptionType: "max", rateLimitTier: "default_claude_max_20x"))
-        #expect(ultra.pill == "ULTRA")
-        #expect(ultra.monthlyPriceUSD == 200)
-        let max = try #require(PlanCatalog.claude(subscriptionType: "max", rateLimitTier: "default_claude_max_5x"))
-        #expect(max.pill == "MAX")
-        #expect(max.monthlyPriceUSD == 100)
-        #expect(PlanCatalog.claude(subscriptionType: "max", rateLimitTier: nil)?.pill == "MAX")
-        #expect(PlanCatalog.claude(subscriptionType: "max_20x", rateLimitTier: nil)?.pill == "ULTRA")
-        #expect(PlanCatalog.claude(subscriptionType: "ultra", rateLimitTier: nil)?.monthlyPriceUSD == 200)
-        #expect(PlanCatalog.claude(subscriptionType: "pro", rateLimitTier: "default_claude_pro")?.pill == "PRO")
-        #expect(PlanCatalog.claude(subscriptionType: "team", rateLimitTier: "default_claude_team")?.monthlyPriceUSD == 25)
-        #expect(PlanCatalog.claude(subscriptionType: "team", rateLimitTier: "default_claude_max_5x")?.monthlyPriceUSD == 125)
-        // Weeks saved under the old names read as the same plan.
-        #expect(PlanCatalog.currentPill("MAX 20×") == "ULTRA")
-        #expect(PlanCatalog.currentPill("MAX 5×") == "MAX")
-        #expect(PlanCatalog.currentPill("PLUS") == "PLUS")
+        let ultra = PlanCatalog.claude(subscriptionType: "max", rateLimitTier: "default_claude_max_20x")
+        #expect(NumberFormat.multiple(try #require(multiple(412, ultra)), suffix: "plan") == "8.9× plan")
+        #expect(NumberFormat.multiple(try #require(multiple(186, PlanCatalog.codex(planType: "pro"))), suffix: "plan") == "4.0× plan")
     }
 
     @Test func overrideReplacesListPrice() throws {
         let pro = try #require(PlanCatalog.codex(planType: "pro"))
-        let x = try #require(PlanComparison.multiple(weeklyCostMicros: 120_000_000, plan: pro, monthlyOverrideUSD: 52))
-        #expect(abs(x - 10) < 1e-9)
-    }
-
-    @Test func aMonthsCostIsSetAgainstAMonthOfThePlan() throws {
-        let pro = try #require(PlanCatalog.codex(planType: "pro"))
+        #expect(abs(try #require(multiple(120, pro, monthly: 52)) - 10) < 1e-9)
         // $520 a month is $120 a week: a 30-day window costs 30/7 of that.
-        let week = try #require(PlanComparison.multiple(weeklyCostMicros: 120_000_000, plan: pro, monthlyOverrideUSD: 520))
-        let month = try #require(PlanComparison.multiple(weeklyCostMicros: 120_000_000, plan: pro, monthlyOverrideUSD: 520, window: 30 * 86400))
-        #expect(abs(week - 1) < 1e-9)
-        #expect(abs(month - 7.0 / 30) < 1e-9)
+        #expect(abs(try #require(multiple(120, pro, monthly: 520)) - 1) < 1e-9)
+        #expect(abs(try #require(multiple(120, pro, monthly: 520, window: 30 * 86400)) - 7.0 / 30) < 1e-9)
     }
 
-    @Test func freeOrUnknownPlanHasNoMultiple() throws {
-        #expect(PlanComparison.multiple(weeklyCostMicros: 1_000_000, plan: PlanCatalog.codex(planType: "free")) == nil)
-        #expect(PlanComparison.multiple(weeklyCostMicros: 1_000_000, plan: nil) == nil)
-        #expect(PlanComparison.multiple(weeklyCostMicros: 1_000_000, plan: PlanCatalog.codex(planType: "promax")) == nil)
+    @Test func freeOrUnknownPlanHasNoMultiple() {
+        for plan in [PlanCatalog.codex(planType: "free"), nil, PlanCatalog.codex(planType: "promax")] { #expect(multiple(1, plan) == nil) }
     }
 }
