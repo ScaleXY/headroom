@@ -67,7 +67,7 @@ let package = Package(
         .testTarget(name: "HeadroomCLITests", dependencies: ["HeadroomCLI", "HeadroomKit"], swiftSettings: strict),
         .testTarget(name: "HeadroomPresentTests", dependencies: ["HeadroomKit"], swiftSettings: strict),
         .testTarget(name: "HeadroomAppTests", dependencies: ["HeadroomApp", "HeadroomKit", "HeadroomSync"], swiftSettings: strict),
-        .testTarget(name: "HeadroomSyncTests", dependencies: ["HeadroomSync", "HeadroomKit"],
+        .testTarget(name: "HeadroomSyncTests", dependencies: ["HeadroomSync", "HeadroomKit", "HeadroomWidgetUI", "HeadroomMobileUI", "HeadroomWatchUI"],
                     resources: [.copy("Fixtures")], swiftSettings: strict),
     ]
 )

@@ -94,7 +94,9 @@ protocol PayloadRecord: PersistentModel {
     var updatedAt: Date { get set }
     var payloadVersion: Int { get set }
     var payload: Data? { get set }
-    /// What tells one Mac's records of a type apart.
+    /// What `SyncStore.recordKey` calls the type.
+    static var kind: String { get }
+    /// What tells one Mac's records apart (`SyncStore.recordKey`).
     var key: String { get }
     static func written(by deviceID: String) -> Predicate<Self>
     /// Every copy of the record `e` came from or goes to.
@@ -111,14 +113,15 @@ protocol AccountRecord: PayloadRecord {
 }
 
 extension AccountRecord {
-    var key: String { provider + "|" + accountKey }
+    var key: String { SyncStore.recordKey(Self.kind, provider: provider, accountKey: accountKey) }
     func describe(_ e: inout Envelope<Payload>) { (e.provider, e.accountKey) = (Provider(rawValue: provider), accountKey) }
     func take(_ e: Envelope<Payload>) { (provider, accountKey) = (e.provider?.rawValue ?? "", e.accountKey) }
 }
 
 extension DeviceRecord: PayloadRecord {
     typealias Payload = DevicePayload
-    var key: String { "" }
+    static var kind: String { "device" }
+    var key: String { SyncStore.recordKey(Self.kind) }
     static func written(by id: String) -> Predicate<DeviceRecord> { #Predicate { $0.deviceID == id } }
     static func copies(of e: Envelope<DevicePayload>) -> Predicate<DeviceRecord> { written(by: e.deviceID) }
     func describe(_ e: inout Envelope<DevicePayload>) { e.lastSeenAt = lastSeenAt }
@@ -127,6 +130,7 @@ extension DeviceRecord: PayloadRecord {
 
 extension AccountLiveRecord: AccountRecord {
     typealias Payload = AccountLivePayload
+    static var kind: String { "live" }
     static func written(by id: String) -> Predicate<AccountLiveRecord> { #Predicate { $0.deviceID == id } }
     static func copies(of e: Envelope<AccountLivePayload>) -> Predicate<AccountLiveRecord> {
         let id = e.deviceID, p = e.provider?.rawValue ?? "", k = e.accountKey
@@ -139,6 +143,7 @@ extension AccountLiveRecord: AccountRecord {
 
 extension AccountArchiveRecord: AccountRecord {
     typealias Payload = AccountArchivePayload
+    static var kind: String { "archive" }
     static func written(by id: String) -> Predicate<AccountArchiveRecord> { #Predicate { $0.deviceID == id } }
     static func copies(of e: Envelope<AccountArchivePayload>) -> Predicate<AccountArchiveRecord> {
         let id = e.deviceID, p = e.provider?.rawValue ?? "", k = e.accountKey
@@ -148,7 +153,8 @@ extension AccountArchiveRecord: AccountRecord {
 
 extension ActivityDayRecord: AccountRecord {
     typealias Payload = ActivityDayPayload
-    var key: String { "\(provider)|\(accountKey)|\(day)" }
+    static var kind: String { "activity" }
+    var key: String { SyncStore.recordKey(Self.kind, provider: provider, accountKey: accountKey, day: day) }
     static func written(by id: String) -> Predicate<ActivityDayRecord> { #Predicate { $0.deviceID == id } }
     static func copies(of e: Envelope<ActivityDayPayload>) -> Predicate<ActivityDayRecord> {
         let id = e.deviceID, p = e.provider?.rawValue ?? "", k = e.accountKey, d = e.payload.day

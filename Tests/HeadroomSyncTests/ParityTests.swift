@@ -51,6 +51,7 @@ import HeadroomKit
         // The phone adds its own fields; everything the Mac fills must match exactly.
         #expect(phone.account == "\(demo.provider.rawValue):\(which)-parity")
         phone.account = nil; phone.email = nil; phone.shortLabel = nil; phone.sourceDevice = nil; phone.isActive = nil
+        phone.heardAt = nil
         phone.hourlyCostUSD = nil; phone.hourly7d = nil; phone.topModels = nil; phone.daily30 = nil
         phone.recentSessions = nil; phone.pastWeeks = nil; phone.planWeeklyUSD = nil
         #expect(phone == mac)

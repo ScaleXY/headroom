@@ -640,16 +640,22 @@ final class SettingsView: SettingsCanvas, NSTextFieldDelegate {
 
     /// The status line under the sync card, and its dot.
     private func syncStatus() -> (String, NSColor) {
-        guard settings.syncEnabled else { return ("Off", t.muted2) }
+        guard settings.syncEnabled || settings.syncRemoving else { return ("Off", t.muted2) }
         let waiting = t.pacing(.tight).bottom, stuck = t.pacing(.veryTight).bottom
+        func synced(_ at: Date) -> String {
+            let ago = TimeFormat.freshness(since: at, now: Date())
+            return ago == "now" ? "Synced just now" : "Synced \(ago) ago"
+        }
         switch model?.publisher.status ?? .off {
         case .off, .starting: return ("Connecting to iCloud…", waiting)
         case .synced(let at):
-            let ago = TimeFormat.freshness(since: at, now: Date())
-            return (ago == "now" ? "Synced just now" : "Synced \(ago) ago", t.ok)
+            return (synced(at), t.ok)
+        case .waiting(let last): return (last.map { "Waiting for iCloud. " + synced($0) } ?? "Waiting for iCloud…", waiting)
+        case .removing: return ("Removing this Mac's data from iCloud…", waiting)
         case .unavailable(.unsignedBuild): return ("This build can't sync: it wasn't signed with Headroom's iCloud profile.", t.muted2)
         case .unavailable(.noAccount): return ("Not signed in to iCloud. Open System Settings → Apple Account.", stuck)
         case .unavailable(.restricted): return ("iCloud is restricted on this Mac.", stuck)
+        case .unavailable(.notReady): return ("iCloud isn't ready. Open System Settings → Apple Account.", waiting)
         case .unavailable(.couldNotDetermine): return ("Couldn't reach iCloud. Headroom will try again.", waiting)
         case .failed(let message): return (message, stuck)
         }
@@ -673,12 +679,8 @@ final class SettingsView: SettingsCanvas, NSTextFieldDelegate {
         alert.addButton(withTitle: "Cancel")
         alert.beginSheetModal(for: window) { response in
             guard response == .alertFirstButtonReturn else { return }
-            Task { @MainActor in
-                if !model.publisher.isRunning { await model.publisher.start(model: model) }
-                await model.publisher.removeFromICloud()
-                self.settings.syncEnabled = false
-                self.needsDisplay = true
-            }
+            model.publisher.removeFromICloud()
+            self.needsDisplay = true
         }
     }
 

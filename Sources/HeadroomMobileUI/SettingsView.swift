@@ -57,6 +57,13 @@ struct MobileSettingsView: View {
                 Toggle("Show sample data", isOn: Binding(get: { model.reader.isDemo }, set: { on in Task { await model.setDemo(on) } }))
                     .disabled(model.iCloud == .unsupported)
                 LabeledContent("iCloud", value: iCloudText)
+                #if os(iOS)
+                if UIApplication.shared.backgroundRefreshStatus != .available {
+                    Text("Background App Refresh is off for Headroom, so widgets, Live Activities and run alerts only catch up when you open it.")
+                        .set(.footnote, .secondary)
+                    if let url = URL(string: UIApplication.openSettingsURLString) { Link("Open Settings", destination: url) }
+                }
+                #endif
             }
             Section("Privacy") {
                 Column(6) {
@@ -89,6 +96,7 @@ struct MobileSettingsView: View {
         case .available: model.reader.isDemo ? "Signed in (showing samples)" : "Signed in"
         case .noAccount: "Not signed in"
         case .restricted: "Restricted"
+        case .paused: "Not ready"
         case .unsupported: "Not in this build"
         case .unknown: "Unavailable"
         }
