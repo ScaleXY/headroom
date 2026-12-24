@@ -91,9 +91,11 @@ enum RenderCommand {
             }
             if wants("onboarding") {
                 for step in OnboardingView.steps.indices { shot("onboarding-\(step + 1)", page.onboarding(step: step)) }
+                for step in OnboardingView.steps.indices { shot("onboarding-full-\(step + 1)", page.onboarding(step: step, full: true)) }
             }
             if wants("settings") {
                 for section in SettingsView.Section.allCases { shot("settings-\(section.rawValue + 1)", page.settings(section)) }
+                for f in SettingsFixture.worst { shot("settings-full-\(f.name)", page.settings(f)) }
             }
             if wants("updates") {
                 let states: [(String, AppUpdater.State)] = [
@@ -332,26 +334,32 @@ struct PopoverPage {
         }
     }
 
-    /// One welcome step as a typical user sees it: both tools found, a timer always on.
-    func onboarding(step: Int) -> NSBitmapImageRep? {
+    /// One welcome step as a typical user sees it: the tools found, a timer always on. `full` fills it as `SettingsFixture.worst` does Settings.
+    func onboarding(step: Int, full: Bool = false) -> NSBitmapImageRep? {
         window { settings in
             settings.alwaysShowSessionTimer = step >= 2
-            let view = OnboardingView(settings: settings) { p in .signedIn(plan: p == .claude ? "MAX" : "PRO") }
+            if full {
+                SettingsFixture.turnEverythingOn(settings)
+                settings.meterFocus = .session
+            }
+            let plans = [Provider.claude: PlanCatalog.claude(subscriptionType: "max", rateLimitTier: nil), .codex: PlanCatalog.codex(planType: "pro"),
+                         .gemini: PlanCatalog.gemini(.pro)]
+            let readings = SettingsFixture.longAccounts.map { p, reading in
+                var reading = reading
+                reading.plan = full ? (p == .gemini ? nil : reading.plan) : plans[p]!
+                return (p, reading)
+            }
+            let view = OnboardingView(settings: settings, model: nil, preview: AppFacts(readings: Dictionary(uniqueKeysWithValues: readings)))
             view.go(to: step, animated: false)
             return view
         }
     }
 
+    func settings(_ fixture: SettingsFixture) -> NSBitmapImageRep? { window(fixture.view) }
+
     func settings(_ section: SettingsView.Section, update: AppUpdater.State = .upToDate, runsPage: SettingsView.RunsPage = .connect,
-                         configure: (AppSettings) -> Void = { _ in }) -> NSBitmapImageRep? {
-        window { settings in
-            settings.alwaysShowSessionTimer = true
-            configure(settings)
-            let view = SettingsView(settings: settings, model: nil, updater: AppUpdater(settings: settings, preview: update))
-            view.select(section, animated: false)
-            view.runsPage = runsPage
-            return view
-        }
+                  configure: @escaping (AppSettings) -> Void = { _ in }) -> NSBitmapImageRep? {
+        settings(SettingsFixture(name: "", section: section, runsPage: runsPage, update: update, configure: configure))
     }
 
     /// The popover banner on its own, at popover width.

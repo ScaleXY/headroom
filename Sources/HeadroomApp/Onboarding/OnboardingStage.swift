@@ -121,7 +121,7 @@ struct Stage: Painter {
         mark(at: c, side: side, halo: rgb(0x30D158, t.isDark ? 0.22 : 0.18))
         // A few sparks around the mark.
         let sparks: [(CGFloat, CGFloat, CGFloat, UInt32)] = [
-            (-86, -40, 12, 0x8CC2FF), (82, -58, 9, 0xFFC248), (92, 30, 13, 0xECEDF1), (-74, 48, 8, 0xFF6982), (-20, -88, 7, 0x8CC2FF),
+            (-86, -40, 12, 0x8CC2FF), (82, -58, 9, 0xFFC248), (92, 30, 13, t.isDark ? 0xECEDF1 : 0x50535B), (-74, 48, 8, 0xFF6982), (-20, -88, 7, 0x8CC2FF),
         ]
         for (dx, dy, size, color) in sparks {
             ctx.withState {
@@ -132,8 +132,8 @@ struct Stage: Painter {
         menuBarStrip(items, inset: 18, y: c.y + side / 2 + 40)
         let meter = [MeterFocus.week: "weekly", .session: "session", .tighter: "tighter"][settings.meterFocus]!
         let tools = settings.enabledProviders.sorted().map(\.displayName).joined(separator: " + ")
-        let summary = [tools, "warns at \(percent(settings.sessionWarnAt))", "\(meter) meter"].filter { !$0.isEmpty }
-        text(summary.joined(separator: " · "), F.sf(11.5, 500), t.muted, x: rect.midX, mid: c.y + side / 2 + 98, .center)
+        text(tools, F.sf(12, 600), t.ink.fade(0.8), x: rect.midX, mid: c.y + side / 2 + 98, .center)
+        text("Warns at \(percent(settings.sessionWarnAt)) · \(meter) meter", F.sf(11.5, 500), t.muted, x: rect.midX, mid: c.y + side / 2 + 116, .center)
     }
 
     // MARK: Pieces
@@ -149,7 +149,7 @@ struct Stage: Painter {
     /// A small centered label, and a sentence under it.
     func caption(_ label: String, _ y: CGFloat, line: String? = nil, at lineY: CGFloat = 0) {
         text(label, F.sf(9.5, 700), t.muted, x: rect.midX, mid: y, .center, kern: 1)
-        if let line { text(line, F.sf(12, 500), t.muted, x: rect.midX, mid: lineY, .center) }
+        if let line { text(line, F.sf(12, 500), t.muted, x: rect.midX, mid: lineY, .center, fit: rect.width - 32) }
     }
 
     /// A slice of menu bar with the status item at its right, like the README hero.
@@ -166,7 +166,7 @@ struct Stage: Painter {
         }
     }
 
-    /// A macOS-style notification banner. Returns its height.
+    /// A macOS-style notification banner, its title on one line as macOS keeps it. Returns its height.
     func notification(_ title: String, _ body: String, y: CGFloat) -> CGFloat {
         let w = rect.width - 32
         let block = TextBlock(body, F.sf(11.5), t.ink.fade(0.82), width: w - 56, lineHeight: 15)
@@ -174,7 +174,8 @@ struct Stage: Painter {
         ctx.box(r, 16, t.isDark ? rgb(0x2A2B31, 0.96) : white(0.96), stroke: t.tint(0.10, 0.05), shadow: black(t.isDark ? 0.45 : 0.15), blur: 18,
                 dy: 6)
         HeadroomMark.draw(in: CGRect(x: r.minX + 11, y: r.minY + 12, width: 28, height: 28), ctx: ctx, dropShadow: false)
-        text(title, F.sf(12, 650), x: r.minX + 47, baseline: baseline(top: r.minY + 11, font: F.sf(12, 650), lineHeight: 15))
+        let font = F.sf(12, 650)
+        draw(Text(title, font, t.ink, fit: w - 47 - 14), x: r.minX + 47, baseline: baseline(top: r.minY + 11, font: font, lineHeight: 15))
         block.draw(x: r.minX + 47, top: r.minY + 11 + 16, in: ctx)
         return r.height
     }

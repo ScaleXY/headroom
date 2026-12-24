@@ -43,7 +43,7 @@ extension Palette {
                 title("Waiting for your Mac")
                 Column(12) {
                     step(1, "Install Headroom on your Mac", "It reads your Claude, Codex and Gemini limits and sits in the menu bar.")
-                    step(2, "Turn on sync", "In Headroom's Settings → iPhone & Watch, choose Turn On.")
+                    step(2, "Turn on sync", "It's in Headroom's Settings on the Mac, under iPhone & Watch.")
                     step(3, "Keep this open", "Your readings appear here within a minute or two.")
                 }
                 .padding(16)

@@ -1,16 +1,36 @@
 import AppKit
 import HeadroomKit
 
+/// What the welcome window and Settings show of the running app.
+struct AppFacts {
+    var readings: [Provider: LimitReading] = [:]
+    var faults: [Provider: Fault] = [:]
+    var sync = CloudPublisher.Status.off
+    /// The date of the API rates in use.
+    var ratesAsOf: String?
+}
+
+extension AppModel {
+    var facts: AppFacts {
+        AppFacts(readings: faults.compactMapValues(\.lastGood), faults: faults.compactMapValues(\.fault), sync: publisher.status,
+                 ratesAsOf: pricingEngine.asOf)
+    }
+}
+
 /// What the welcome window and Settings have in common: a page of drawn controls that write
 /// through to `AppSettings` at once.
 @MainActor
 class SettingsCanvas: CanvasControlView {
     let settings: AppSettings
-    private let providerState: (Provider) -> ProviderStatusLine.State?
+    private(set) weak var model: AppModel?
+    private let preview: AppFacts?
+    var facts: AppFacts { preview ?? model?.facts ?? AppFacts() }
 
-    init(settings: AppSettings, size: NSSize, providerState: @escaping (Provider) -> ProviderStatusLine.State?) {
+    /// `preview` stands in for the running app in drawn previews and tests.
+    init(settings: AppSettings, size: NSSize, model: AppModel?, preview: AppFacts? = nil) {
         self.settings = settings
-        self.providerState = providerState
+        self.model = model
+        self.preview = preview
         super.init(frame: NSRect(origin: .zero, size: size))
     }
 
@@ -67,7 +87,7 @@ class SettingsCanvas: CanvasControlView {
     func providerCards(height: CGFloat, gap: CGFloat, keepOne: Bool) {
         for p in Provider.allCases {
             let on = settings.enabledProviders.contains(p)
-            providerCard(p, on: on, status: ProviderStatusLine.text(p, state: providerState(p), enabled: on), height: height) { [settings] in
+            providerCard(p, on: on, status: ProviderStatusLine.text(p, facts, enabled: on), height: height) { [settings] in
                 // Keep at least one: an empty menu bar item helps no one.
                 if keepOne, settings.enabledProviders == [p] { return NSSound.beep() }
                 settings.enabledProviders.formSymmetricDifference([p])

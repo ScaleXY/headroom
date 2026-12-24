@@ -6,7 +6,7 @@ import HeadroomKit
 ///
 /// Controls are laid out as they're drawn: each goes at `y` in the column `x`…`x + w` and moves `y` past itself.
 @MainActor
-class CanvasControlView: DrawnView, Painter {
+class CanvasControlView: DrawnView, Painter, NSViewToolTipOwner {
     struct Region {
         var rect: CGRect
         /// The same from one draw to the next, so the control under the pointer stays lit.
@@ -18,6 +18,8 @@ class CanvasControlView: DrawnView, Painter {
     /// that needs the view must not hold it.)
     private var regions: [Region] = []
     var hovered: AnyHashable?
+    /// What the last draw had no room for, and where it's cut: the pointer gets the whole of it there.
+    private(set) var cuts: [(rect: CGRect, text: String)] = []
 
     /// The draw in progress.
     private var drawing: CGContext?
@@ -39,11 +41,22 @@ class CanvasControlView: DrawnView, Painter {
 
     override func render(_ ctx: CGContext) {
         regions.removeAll()
+        cuts.removeAll()
         drawing = ctx
         t = theme
         drawContent()
         // Not kept: it holds the whole bitmap.
         drawing = nil
+    }
+
+    override func updateLayer() {
+        super.updateLayer()
+        removeAllToolTips()
+        for cut in cuts { addToolTip(cut.rect, owner: self, userData: nil) }
+    }
+
+    func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
+        cuts.first { $0.rect.contains(point) }?.text ?? ""
     }
 
     /// Drops the drawn image (about 10 MB for Settings at 2x) while the window is closed.
@@ -85,6 +98,28 @@ class CanvasControlView: DrawnView, Painter {
         needsDisplay = true
     }
 
+    // MARK: Text
+
+    /// One line that ends before `right` (the column's edge, unless told otherwise), whatever it says. All of a page's own
+    /// text goes through here or `block`, so none can run under a control or out of the page.
+    func line(_ s: String, _ font: NSFont, _ color: NSColor? = nil, x: CGFloat, mid: CGFloat, to right: CGFloat? = nil, middle: Bool = false) {
+        let room = (right ?? self.x + w) - x, color = color ?? t.ink
+        if Text(s, font, color).width > room { cuts.append((CGRect(x, mid - 9, room, 18), s)) }
+        draw(Text(s, font, color, fit: room, middle: middle), x: x, mid: mid)
+    }
+
+    /// Wrapped text of at most `lines`, from `top`, or centered on `mid`. Returns its height.
+    @discardableResult
+    func block(_ s: String, _ font: NSFont, _ color: NSColor, x: CGFloat, top: CGFloat = 0, mid: CGFloat? = nil, width: CGFloat, lineHeight: CGFloat,
+               lines: Int) -> CGFloat {
+        let block = TextBlock(s, font, color, width: width, lineHeight: lineHeight, lines: lines), top = mid.map { $0 - block.height / 2 } ?? top
+        if TextBlock(s, font, color, width: width, lineHeight: lineHeight).height > block.height + 0.5 {
+            cuts.append((CGRect(x, top, width, block.height), s))
+        }
+        draw(block, x: x, top: top)
+        return block.height
+    }
+
     // MARK: Controls
 
     /// A small uppercase section label.
@@ -113,20 +148,22 @@ class CanvasControlView: DrawnView, Painter {
         y += r.height + (gap ?? segmentGap)
     }
 
-    /// A title, a line of detail and a switch on the right; the whole row toggles.
+    /// A title, a line of detail and a switch on the right, which both end well before; the whole row toggles.
     func toggle(_ title: String, _ detail: String, on: Bool, enabled: Bool = true, flip: @escaping () -> Void) {
         let r = CGRect(x, y, w, 40), zone = r.insetBy(dx: -8, dy: -2)
         dimmed(enabled ? nil : 0.4) {
             if enabled, hovered == AnyHashable(title) { ctx.fill(rounded(zone, 10), t.tint(0.035, 0.025)) }
-            text(title, F.sf(13, 600), x: x, mid: r.minY + 12)
-            text(detail, F.sf(12), t.muted, x: x, mid: r.minY + 30)
-            drawSwitch(on: on, right: r.maxX, mid: r.midY)
+            let end = drawSwitch(on: on, right: r.maxX, mid: r.midY) - 12
+            line(title, F.sf(13, 600), x: x, mid: r.minY + 12, to: end)
+            line(detail, F.sf(12), t.muted, x: x, mid: r.minY + 30, to: end)
         }
         if enabled { hit(zone, title, flip) }
         y += rowStep
     }
 
-    func drawSwitch(on: Bool, right: CGFloat, mid: CGFloat) {
+    /// Returns its left edge.
+    @discardableResult
+    func drawSwitch(on: Bool, right: CGFloat, mid: CGFloat) -> CGFloat {
         let rect = CGRect(right - 36, mid - 11, 36, 22), track = rounded(rect, 11)
         if on {
             let c = t.pacing(.plenty)
@@ -136,18 +173,20 @@ class CanvasControlView: DrawnView, Painter {
             ctx.box(rect, 11, t.tint(0.13, 0.11), stroke: t.tint(0.06, 0.04))
         }
         ctx.fill(oval(CGRect(on ? rect.maxX - 20 : rect.minX + 2, rect.minY + 2, 18, 18)), .white, shadow: black(0.3), blur: 3, dy: 1)
+        return rect.minX
     }
 
     enum ButtonStyle { case primary, plain, tinted }
 
     /// A button right-aligned at `right`: primary (ink pill), plain (text) or tinted (soft pill). Returns its rect.
+    /// A plain one has no edge to align until it's hovered, so its text ends at `right` and its hover fill goes past it.
     /// `id` is for a button whose title changes, or isn't the only one with it.
     @discardableResult
     func button(_ title: String, id: AnyHashable? = nil, right: CGFloat, mid: CGFloat, style: ButtonStyle = .tinted, enabled: Bool = true,
                 height: CGFloat = 28, act: @escaping () -> Void) -> CGRect {
         let small = height < 30, id = id ?? AnyHashable(title)
-        let font = F.sf(small ? 12 : 13, 650), width = Text(title, font, .black).width, pad: CGFloat = small ? 24 : 36
-        let r = CGRect(right - width - pad, mid - height / 2, width + pad, height), radius: CGFloat = small ? 8.5 : 11
+        let font = F.sf(small ? 12 : 13, 650), width = Text(title, font, .black).width, pad: CGFloat = small ? style == .plain ? 16 : 24 : 36
+        let r = CGRect(right - width - (style == .plain ? pad / 2 : pad), mid - height / 2, width + pad, height), radius: CGFloat = small ? 8.5 : 11
         let shape = rounded(r, radius), hover = enabled && hovered == id
         func name(_ ink: NSColor) { text(title, font, ink, x: r.midX, mid: r.midY, .center) }
         switch style {
@@ -180,12 +219,18 @@ class CanvasControlView: DrawnView, Painter {
         ctx.innerStroke(rounded(r, 16), edge ?? t.tint(0.08, 0.08), width: edge == nil ? 1 : 1.5)
     }
 
-    /// A card's name over its status, beside a tile of `side` at its left.
-    func cardText(_ title: String, _ status: String, _ color: NSColor, in r: CGRect, side: CGFloat = 40, lift: CGFloat = 10) {
-        let left = r.minX + 16 + side + 14
-        text(title, F.sf(14.5, 650), x: left, mid: r.midY - lift, kern: -0.1)
-        dot(color, x: left + 3, mid: r.midY + 11)
-        text(status, F.sf(12, 500), t.muted, x: left + 13, mid: r.midY + 11)
+    /// A card's name over its status, beside a tile of `side` at its left and up to `right`: the first of `statuses` that
+    /// fits on a line, else the first on two.
+    func cardText(_ title: String, _ statuses: [String], _ color: NSColor, in r: CGRect, to right: CGFloat, side: CGFloat = 40, lift: CGFloat = 10) {
+        let left = r.minX + 16 + side + 14, font = F.sf(12, 500), room = right - left - 13
+        let short = statuses.first { Text($0, font, .black).width <= room }, up: CGFloat = short == nil ? 7 : 0
+        text(title, F.sf(14.5, 650), x: left, mid: r.midY - lift - up, kern: -0.1, fit: right - left)
+        dot(color, x: left + 3, mid: r.midY + 11 - up)
+        if let short {
+            text(short, font, t.muted, x: left + 13, mid: r.midY + 11)
+        } else {
+            block(statuses[0], font, t.muted, x: left + 13, top: r.midY + 11 - up - 7.5, width: room, lineHeight: 15, lines: 2)
+        }
     }
 
     /// A provider choice: brand tile, name, a status line and a check. The whole card toggles.
@@ -194,7 +239,7 @@ class CanvasControlView: DrawnView, Painter {
         // A tone signature, never a glow (redesign §2 rules 6 and 7).
         cardSurface(r, t.isDark ? white(hover ? 0.07 : 0.045) : rgb(hover ? 0xFAFAFC : 0xFFFFFF), edge: on ? tone.fade(t.isDark ? 0.75 : 0.6) : nil)
         tile(p, in: r.icon(16, side))
-        cardText(p.toolName, status.text, status.good.map { $0 ? t.ok : t.amber } ?? t.muted2, in: r, side: side, lift: 9)
+        cardText(p.toolName, [status.text], status.good.map { $0 ? t.ok : t.amber } ?? t.muted2, in: r, to: r.maxX - 26 - 11 - 12, side: side, lift: 9)
         let c = CGPoint(x: r.maxX - 26, y: r.midY)
         if on {
             ctx.fill(circle(c, 11), tone)
@@ -210,18 +255,18 @@ class CanvasControlView: DrawnView, Painter {
 /// What Headroom knows about a provider so far, as a status line (welcome and Settings).
 @MainActor
 enum ProviderStatusLine {
-    enum State { case signedIn(plan: String?), fault(Fault) }
-
-    static func text(_ p: Provider, state: State?, enabled: Bool) -> (text: String, good: Bool?) {
-        switch state {
-        // Antigravity doesn't say which Google AI plan it's on: the plan comes from Settings.
-        case .signedIn(nil) where p == .gemini: return ("Signed in · choose your plan in Advanced", true)
-        case .signedIn(let plan): return ("Signed in" + (plan.map { " · \($0)" } ?? ""), true)
-        case .fault(.cliMissing): return ("Not found on this Mac", false)
-        case .fault(.signedOut): return ("Found · signed out", false)
-        case .fault(.apiKeyLogin) where p == .gemini: return ("Gemini API key · no plan limits", nil)
-        case .fault(.enterprise), .fault(.apiKeyLogin): return ("No plan limits · cost only", nil)
-        case .fault: return ("Found · will retry", nil)
+    static func text(_ p: Provider, _ facts: AppFacts, enabled: Bool) -> (text: String, good: Bool?) {
+        if let reading = facts.readings[p] {
+            // Antigravity doesn't say which Google AI plan it's on: the plan comes from Settings.
+            if p == .gemini, reading.plan == nil { return ("Signed in · set your plan in Advanced", true) }
+            return ("Signed in" + (reading.plan.map { " · \($0.pill)" } ?? ""), true)
+        }
+        switch facts.faults[p] {
+        case .cliMissing: return ("Not found on this Mac", false)
+        case .signedOut: return ("Found · signed out", false)
+        case .apiKeyLogin where p == .gemini: return ("Gemini API key · no plan limits", nil)
+        case .enterprise, .apiKeyLogin: return ("No plan limits · cost only", nil)
+        case .some: return ("Found · will retry", nil)
         case nil: break
         }
         let dir = switch p {
@@ -232,10 +277,5 @@ enum ProviderStatusLine {
         let home = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(dir)
         guard FileManager.default.fileExists(atPath: home.path) else { return ("Not set up yet · add it any time", nil) }
         return (enabled ? "Found · reading limits…" : "Found on this Mac", nil)
-    }
-
-    static func state(_ p: Provider, model: AppModel?) -> State? {
-        let known = model?.faults[p]
-        return known?.lastGood.map { .signedIn(plan: $0.plan?.pill) } ?? known?.fault.map(State.fault)
     }
 }

@@ -105,7 +105,7 @@ extension Stage {
         alerts([
             (settings.taskNotifies(.needsInput), RunWords.alertNeedsInput("Database upgrade"),
              "May I drop the unused audit table? Nothing has read it since March."),
-            (settings.taskNotifies(.stopped), RunWords.alertTurnEnded("Contacts import", after: "24m"), "3 of 5 tasks done."),
+            (settings.taskNotifies(.stopped), RunWords.alertTurnEnded("Backfill", after: "24m"), "3 of 5 tasks done."),
             (settings.taskNotifies(.criticalFailed), RunWords.alertCriticalFailed("Ship the 2.3 release"), "Sign and notarize"),
             (settings.taskNotifies(.stale), RunWords.alertQuiet("Billing jobs"), "No agent activity for \(TaskAlerts.span(settings.runQuietAfter))."),
             (settings.taskNotifies(.finished), RunWords.alertFinished("Speed up image uploads"), "4 tasks done."),
