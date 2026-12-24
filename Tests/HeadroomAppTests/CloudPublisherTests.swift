@@ -180,12 +180,7 @@ import Testing
         let mac = try Mac(), publisher = mac.publisher()
         try await mac.start(publisher)
         #expect(mac.opened == 1)
-        let sent = Date() - 400
-        publisher.mirror.update {
-            $0.exportEnded(started: Date() + 1, at: sent)
-            $0.willSave(at: Date() - 300)
-        }
-        publisher.update()
+        let sent = stall(publisher)
         #expect(try await eventually { mac.opened == 2 && publisher.status == .waiting(sent) })
         #expect(!mac.overlapped)
         // It goes on publishing through the new one, and doesn't open a third so soon.
@@ -194,6 +189,70 @@ import Testing
         #expect(try await eventually { try await mac.records().devices.first?.payload.sessionWarnAt == 0.5 })
         #expect(mac.opened == 2)
         try await mac.stop(publisher)
+    }
+
+    /// Makes the next flush open the store again.
+    @discardableResult private func stall(_ publisher: CloudPublisher) -> Date {
+        let sent = Date() - 400
+        publisher.mirror.update {
+            $0.startOver(at: sent)
+            $0.exportEnded(started: Date() + 1, at: sent)
+            $0.willSave(at: sent + 100)
+        }
+        publisher.update()
+        return sent
+    }
+
+    @Test func aStoreOpenedAgainWithoutANetworkStaysOpen() async throws {
+        let mac = try Mac(), publisher = mac.publisher()
+        try await mac.start(publisher)
+        mac.unavailable = .couldNotDetermine
+        stall(publisher)
+        #expect(try await eventually { mac.opened == 2 })
+        #expect(publisher.isRunning)
+        try await mac.stop(publisher)
+    }
+
+    @Test func aStoreOpenedAgainWhileTheMacSleepsDoesNotSayItsAwake() async throws {
+        let mac = try Mac(), publisher = mac.publisher()
+        try await mac.start(publisher)
+        stall(publisher)
+        NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.willSleepNotification, object: NSWorkspace.shared)
+        #expect(try await eventually { mac.opened == 2 })
+        // Time for the new store to be read and written to.
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(try await mac.records().devices.first?.payload.state == .sleeping)
+        try await mac.stop(publisher)
+    }
+
+    @Test func turnedOnAgainItDoesNotCountTheTimeItWasOff() async throws {
+        let mac = try Mac(), publisher = mac.publisher()
+        try await mac.start(publisher)
+        try await mac.stop(publisher)
+        // What was saved last never got out.
+        publisher.mirror.update {
+            $0.exportEnded(started: Date() + 1, at: Date() - 400)
+            $0.willSave(at: Date() - 300)
+        }
+        try await mac.start(publisher)
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(mac.opened == 2 && !publisher.mirror.health.isLate(now: Date()))
+        try await mac.stop(publisher)
+    }
+
+    @Test func theNetworkComingBackTriesAtOnce() async throws {
+        let mac = try Mac(), publisher = mac.publisher()
+        mac.unavailable = .couldNotDetermine
+        publisher.follow(mac.model)
+        #expect(try await eventually { publisher.status == .unavailable(.couldNotDetermine) })
+        mac.unavailable = nil
+        publisher.networkReturned()
+        #expect(try await eventually { try await mac.records().live.count == 2 })
+        #expect(mac.opened == 1)
+        try await mac.stop(publisher)
+        publisher.networkReturned()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(mac.opened == 1 && publisher.status == .off)
     }
 
     @Test func errorsSayWhatTheUserCanDo() {

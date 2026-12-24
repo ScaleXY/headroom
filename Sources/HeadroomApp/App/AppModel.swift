@@ -114,6 +114,7 @@ final class AppModel {
                 if path.status == .satisfied, !online, let self {
                     scheduler.refreshNow(Set(faults.filter { $0.value.retryPolicy?.onPathSatisfied == true }.keys))
                     tick()
+                    publisher.networkReturned()
                 }
                 online = path.status == .satisfied
             }
