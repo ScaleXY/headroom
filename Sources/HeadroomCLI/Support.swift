@@ -296,16 +296,18 @@ func waitForChange(_ paths: [String], notification: String? = nil, timeout: Time
     // Out of descriptors: callers loop on this, so wait a moment instead of spinning.
     guard kq >= 0 else { return Thread.sleep(forTimeInterval: min(max(0, timeout), 1)) }
     defer { close(kq) }
-    func watch(_ fd: Int32, _ filter: Int32, _ changes: Int32 = 0) {
-        var event = kevent(ident: UInt(fd), filter: Int16(filter), flags: UInt16(EV_ADD | EV_CLEAR), fflags: UInt32(changes), data: 0, udata: nil)
+    func watch(_ id: UInt, _ filter: Int32, _ changes: Int32 = 0) {
+        var event = kevent(ident: id, filter: Int16(filter), flags: UInt16(EV_ADD | EV_CLEAR), fflags: UInt32(changes), data: 0, udata: nil)
         _ = kevent(kq, &event, 1, nil, 0, nil)
     }
     let files = paths.map { open($0, O_EVTONLY) }.filter { $0 >= 0 }
     defer { files.forEach { close($0) } }
-    for fd in files { watch(fd, EVFILT_VNODE, NOTE_WRITE | NOTE_EXTEND | NOTE_RENAME | NOTE_DELETE) }
-    var token: Int32 = 0, posted: Int32 = -1
-    if let notification, notify_register_file_descriptor(notification, &posted, 0, &token) == NOTIFY_STATUS_OK { watch(posted, EVFILT_READ) }
-    defer { if posted >= 0 { notify_cancel(token) } }
+    for fd in files { watch(UInt(fd), EVFILT_VNODE, NOTE_WRITE | NOTE_EXTEND | NOTE_RENAME | NOTE_DELETE) }
+    // On a port, not a descriptor: the system fills that one from this process, and a notification
+    // that comes as it's cancelled ended the command with SIGPIPE.
+    var token = NOTIFY_TOKEN_INVALID, posted = mach_port_t()
+    if let notification, notify_register_mach_port(notification, &posted, 0, &token) == NOTIFY_STATUS_OK { watch(UInt(posted), EVFILT_MACHPORT) }
+    defer { if token != NOTIFY_TOKEN_INVALID { notify_cancel(token) } }
     let deadline = Date().addingTimeInterval(timeout)
     repeat {
         if until?() == true { return }
