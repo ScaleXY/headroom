@@ -370,12 +370,15 @@ import Testing
     }
 }
 
-/// Waits up to `seconds` for `condition`: long, because the suites that draw share the main actor.
+/// Waits up to `seconds` for `condition`, and for a hundred turns on the main actor: the suites that draw
+/// share it, and on CI can hold it for most of that time.
 @MainActor private func eventually(_ seconds: Double = 30, _ condition: @MainActor () async throws -> Bool) async throws -> Bool {
     let end = Date().addingTimeInterval(seconds)
-    while Date() < end {
+    var turns = 0
+    while Date() < end || turns < 100 {
         if try await condition() { return true }
         try await Task.sleep(for: .milliseconds(50))
+        turns += 1
     }
     return try await condition()
 }
