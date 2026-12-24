@@ -51,25 +51,21 @@ final class FanControl {
     func updateReadout() {
         let wanted = state == .on && settings.showFanInMenuBar
         guard wanted != (readoutTimer != nil) else { return }
-        readoutTimer?.invalidate()
-        readoutTimer = nil
-        guard wanted else {
-            if readout != nil { readout = nil; onChange?() }
-            return
-        }
-        refreshReadout()
-        readoutTimer = .onMain(every: 3, tolerance: 1, in: .default) { [weak self] in self?.refreshReadout() }
+        readoutTimer.run(while: wanted, .onMain(every: 3, tolerance: 1, in: .default) { [weak self] in self?.refreshReadout() })
+        if wanted { refreshReadout() } else { show(nil) }
     }
 
     /// Reads off the main thread: a pass over every die sensor takes tens of milliseconds.
     private func refreshReadout() {
         reader.readInBackground(settings.fanSensor) { [weak self] reading in
-            guard let self, self.readoutTimer != nil else { return }
-            let next = FanReadout(reading)
-            guard next != self.readout else { return }
-            self.readout = next
-            self.onChange?()
+            if let self, readoutTimer != nil { show(FanReadout(reading)) }
         }
+    }
+
+    private func show(_ next: FanReadout?) {
+        guard next != readout else { return }
+        readout = next
+        onChange?()
     }
 
     /// At launch: turns back on if it was on when Headroom last quit. Doesn't open System Settings.
@@ -129,19 +125,13 @@ final class FanControl {
     private func awaitApproval(interactive: Bool) {
         set(.needsApproval)
         if interactive { openLoginItems() }
-        guard approvalPoll == nil else { return }
-        approvalPoll = .onMain(every: 2, in: .default) { [weak self] in
+        approvalPoll.run(while: true, .onMain(every: 2, in: .default) { [weak self] in
             guard let self else { return }
             let waiting = state == .needsApproval
             if waiting, service.status != .enabled { return }
-            endApprovalPoll()
+            approvalPoll.stop()
             if waiting { sendCurve() }
-        }
-    }
-
-    private func endApprovalPoll() {
-        approvalPoll?.invalidate()
-        approvalPoll = nil
+        })
     }
 
     // MARK: Helper connection
@@ -195,7 +185,7 @@ final class FanControl {
 
     /// Cancelling the connection is the signal: the helper gives the fans back.
     private func disconnect() {
-        endApprovalPoll()
+        approvalPoll.stop()
         guard let connection else { return }
         self.connection = nil
         xpc_connection_cancel(connection)

@@ -95,10 +95,9 @@ struct TaskAlerts {
 
     /// What the run is asking, in its own words when known.
     static func question(_ r: TaskRun) -> String {
-        if let q = r.question?.text.trimmingCharacters(in: .whitespacesAndNewlines), !q.isEmpty { return q }
         let waiting = r.nodes.first { $0.state == .waiting && $0.waitReason == .input }
-        if let note = waiting?.waitNote?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty { return note }
-        return waiting.map { "\($0.title) is waiting for your answer." } ?? "An agent is waiting for your answer."
+        let words = [r.question?.text, waiting?.waitNote].lazy.compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+        return words.first { !$0.isEmpty } ?? waiting.map { "\($0.title) is waiting for your answer." } ?? "An agent is waiting for your answer."
     }
 
     /// Done leaves, counted ones and those with their unit ("5 tasks"); compacted leaves were done.
