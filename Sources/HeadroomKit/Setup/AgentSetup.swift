@@ -150,16 +150,6 @@ public enum HookInstaller {
             .first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
-    /// Notes that a hook for `harness` just ran (called by `headroom task hook`).
-    public static func recordHeartbeat(_ harness: AgentHarness, at: Date, store: URL) {
-        HookHeartbeat.record(harness, at: at, store: store)
-    }
-
-    /// When a Headroom hook last ran for `harness`, if ever.
-    public static func lastEvent(_ harness: AgentHarness, store: URL) -> Date? {
-        HookHeartbeat.read(store: store)[harness.rawValue]
-    }
-
     /// The command a hook runs: the binary (quoted when it needs to be), `task hook`, the flags.
     public static func hookCommand(binary: String, enforce: Bool, harness: AgentHarness) -> String {
         let safe = binary.allSatisfy { $0.isLetter || $0.isNumber || "/._-+@".contains($0) }

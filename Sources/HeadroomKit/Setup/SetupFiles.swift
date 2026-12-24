@@ -51,20 +51,24 @@ enum SetupFiles {
     }
 }
 
-/// When a Headroom hook last ran, per harness: `<store>/tasks/hook-heartbeat.json`,
-/// `{"claude-code": "2026-11-13T10:00:00.000Z", …}`. Proof the hooks fire.
-enum HookHeartbeat {
-    static func url(store: URL) -> URL { TaskJournal.directory(home: store).appendingPathComponent("hook-heartbeat.json") }
+// When a Headroom hook last ran, per harness: `<store>/tasks/hook-heartbeat.json`,
+// `{"claude-code": "2026-11-13T10:00:00.000Z", …}`. Proof the hooks fire.
+extension HookInstaller {
+    private static func heartbeats(store: URL) -> URL { TaskJournal.directory(home: store).appendingPathComponent("hook-heartbeat.json") }
 
-    static func read(store: URL) -> [String: Date] {
-        guard let data = try? Data(contentsOf: url(store: store)),
+    private static func beats(store: URL) -> [String: Date] {
+        guard let data = try? Data(contentsOf: heartbeats(store: store)),
               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return [:] }
         return obj.compactMapValues { ($0 as? String).flatMap(ISO8601DateFormatter.headroomEventDate) }
     }
 
-    /// Skips the write when the last beat is under 5 seconds old: hooks fire in bursts.
-    static func record(_ harness: AgentHarness, at: Date, store: URL) {
-        var beats = read(store: store)
+    /// When a Headroom hook last ran for `harness`, if ever.
+    public static func lastEvent(_ harness: AgentHarness, store: URL) -> Date? { beats(store: store)[harness.rawValue] }
+
+    /// Notes that a hook for `harness` just ran (called by `headroom task hook`). Skips the write when the last beat is under
+    /// 5 seconds old: hooks fire in bursts.
+    public static func recordHeartbeat(_ harness: AgentHarness, at: Date, store: URL) {
+        var beats = beats(store: store)
         if let last = beats[harness.rawValue], abs(at.timeIntervalSince(last)) < 5 { return }
         beats[harness.rawValue] = at
         let obj = beats.mapValues { ISO8601DateFormatter.headroomEventString($0) }
@@ -73,6 +77,6 @@ enum HookHeartbeat {
         try? TaskJournal.makeDirectory(dir)
         let tmp = dir.appendingPathComponent(".hook-heartbeat-\(getpid())-\(UInt32.random(in: 0...UInt32.max))")
         guard FileManager.default.createFile(atPath: tmp.path, contents: data, attributes: [.posixPermissions: 0o600]) else { return }
-        if rename(tmp.path, url(store: store).path) != 0 { try? FileManager.default.removeItem(at: tmp) }
+        if rename(tmp.path, heartbeats(store: store).path) != 0 { try? FileManager.default.removeItem(at: tmp) }
     }
 }
