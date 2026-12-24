@@ -135,7 +135,7 @@ final class AppModel {
             readyToRead = true
             scheduler.refreshNow()
             tick()
-            if settings.syncEnabled { Task { await publisher.start(model: self) } }
+            publisher.follow(self)
             await firstScan()
         }
     }
@@ -172,11 +172,7 @@ final class AppModel {
             scheduler.refreshNow()
             tick()
         }
-        if settings.syncEnabled, !publisher.isRunning, publisher.status == .off {
-            Task { await publisher.start(model: self) }
-        } else if !settings.syncEnabled, publisher.isRunning {
-            publisher.stop()
-        }
+        publisher.follow(self)
         if firstScanDone { updateTaskTracking() }
         if settings.runQuietAfter != quietAfter {
             quietAfter = settings.runQuietAfter
@@ -314,8 +310,8 @@ final class AppModel {
 
     func flushOnQuit() async {
         await tasks?.flush()
-        await publisher.quit()
         await save()
+        await publisher.quit()
     }
 
     // MARK: Scheduling

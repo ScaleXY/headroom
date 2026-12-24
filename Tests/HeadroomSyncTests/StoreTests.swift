@@ -100,6 +100,21 @@ import HeadroomKit
         #expect(try await s.counts().devices == 1)
     }
 
+    /// Core Data sends iCloud what the store's history says changed: a deletion that isn't there never leaves the Mac.
+    @Test func everyRemovedRecordIsInTheHistoryICloudIsSentFrom() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("headroom-history-\(UUID().uuidString)/Headroom.store")
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let container = try SyncContainer.make(.file(url), cloudKit: false), s = SyncStore(container: container)
+        try await s.upsertDevice("A", payload: devicePayload(), lastSeenAt: now)
+        try await s.upsertLive(deviceID: "A", provider: .claude, accountKey: "k", payload: livePayload(0.1))
+        try await s.upsertArchive(deviceID: "A", provider: .claude, accountKey: "k", payload: AccountArchivePayload(weeks: [], sessions: []))
+        try await s.upsertActivity(deviceID: "A", provider: .claude, accountKey: "k", payload: ActivityDayPayload(day: 1, slots: []))
+        try await s.removeAll(deviceID: "A")
+        let history = try ModelContext(container).fetchHistory(HistoryDescriptor<DefaultHistoryTransaction>())
+        let deleted = history.flatMap(\.changes).count { if case .delete = $0 { true } else { false } }
+        #expect(deleted == 4)
+    }
+
     /// What `--init-cloudkit-schema` sends to CloudKit: four entities, payloads and account keys encrypted.
     @Test func theSchemaBecomesTheModelCloudKitMirrors() throws {
         let model = try #require(NSManagedObjectModel.makeManagedObjectModel(for: HeadroomSchemaV1.models))

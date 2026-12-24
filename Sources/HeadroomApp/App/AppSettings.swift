@@ -217,6 +217,9 @@ final class AppSettings {
     /// When this Mac first turned sync on (cleared by "Remove from iCloud").
     @Setting("sync.since") var syncSince: Date?
 
+    /// "Remove from iCloud" was asked for and iCloud hasn't confirmed it yet: carried on at the next launch.
+    @Setting("sync.removing", quiet: true) var syncRemoving: Bool
+
     // MARK: Keep awake (caffeinate)
 
     /// The assertions Keep Awake holds. Idle sleep only by default, like `caffeinate` itself.

@@ -171,13 +171,24 @@ public actor SyncStore: ModelActor, SyncReading {
     private static let recordTypes: [any PayloadRecord.Type] = [DeviceRecord.self, AccountLiveRecord.self, AccountArchiveRecord.self,
                                                                 ActivityDayRecord.self]
 
-    /// Removes duplicate copies of this Mac's records (run after each import).
-    public func dedupe(deviceID: String) throws {
+    /// What one of a Mac's records is known by among all of them.
+    public static func recordKey(_ kind: String, provider: String = "", accountKey: String = "", day: Int? = nil) -> String {
+        "\(kind)|\(provider)|\(accountKey)|\(day ?? 0)"
+    }
+
+    /// Removes duplicate copies of this Mac's records (run after each import). Returns the keys of those it has.
+    @discardableResult
+    public func dedupe(deviceID: String) throws -> Set<String> {
+        var keys: Set<String> = []
         func sweep<R: PayloadRecord>(_: R.Type) throws {
-            for same in Dictionary(grouping: try copies(R.written(by: deviceID)), by: \.key).values { keepNewest(same) }
+            for (key, same) in Dictionary(grouping: try copies(R.written(by: deviceID)), by: \.key) {
+                keepNewest(same)
+                keys.insert(key)
+            }
         }
         for type in Self.recordTypes { try sweep(type) }
         if modelContext.hasChanges { try modelContext.save() }
+        return keys
     }
 
     /// Drops this Mac's activity before `day`, and live and archive records for accounts it hasn't

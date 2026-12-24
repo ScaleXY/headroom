@@ -1,4 +1,5 @@
 import AppKit
+import CloudKit
 import CoreData
 import Foundation
 import HeadroomCore
@@ -19,14 +20,22 @@ private let syncLog = Logger(subsystem: "com.scalexy.headroom", category: "sync"
 /// most every 5 minutes (`RunPublishGate`).
 ///
 /// The same store imports what the user's other Macs posted for Runs and Activity.
+///
+/// Writing only saves to the store on this Mac; Core Data exports it to iCloud later. `mirror` follows
+/// what got there, for the status in Settings and to open the store again when exports stop coming.
 @MainActor
 final class CloudPublisher {
     enum Status: Equatable {
         case off
         case unavailable(SyncCapability.Unavailable)
         case starting
+        /// Everything saved until then has reached iCloud.
         case synced(Date)
+        /// Something saved is taking its time to get there; when something last did.
+        case waiting(Date?)
         case failed(String)
+        /// Deleting what this Mac wrote.
+        case removing
     }
 
     private(set) var status: Status = .off { didSet { if status != oldValue { onStatus?() } } }
@@ -51,17 +60,30 @@ final class CloudPublisher {
         var settle = Duration.seconds(20)
         /// How often readings go out while no color changes.
         var liveInterval: TimeInterval = 60
+        /// How long the store gets to settle after an import before it's looked over.
+        var tidyAfter = Duration.seconds(10)
+        /// How long a removal waits for the store's first import, which can bring records it hasn't seen.
+        var importPatience: TimeInterval = 120
     }
 
+    /// What the settings ask of it.
+    private enum Goal { case off, publish, remove }
+
     let deviceID = DeviceIdentity.deviceID
+    let mirror = MirrorMonitor()
     private let environment: Environment
+    private var goal = Goal.off
+    /// The step under way towards `goal`. Each waits for the one before to let go of the store.
+    private var step: Task<Void, Never>?
+    /// Times in a row iCloud or the store wasn't there.
+    private var attempts = 0
     private var store: SyncStore?
     /// It knows what this Mac already has in iCloud. Until then nothing is written: every record would look new and go out again.
     private var isSeeded = false
     private weak var model: AppModel?
     /// Record key → the payload bytes last written.
     private var published: [String: Data] = [:]
-    /// Account key → what a reader would color it, to send color changes at once.
+    /// Live record key → what a reader would color it, to send color changes at once.
     private var looks: [String: [Int]] = [:]
     private var lastLiveWrite = Date.distantPast
     private var lastActivityWrite = Date.distantPast
@@ -74,61 +96,125 @@ final class CloudPublisher {
     /// The next flush, and when it's due.
     private var pending: (task: Task<Void, Never>, due: Date)?
     private var isFlushing = false
+    /// The last flush couldn't save to the store.
+    private var saveFailed = false
     private var dedupeTask: Task<Void, Never>?
     private var heartbeat: Timer?
     private var observers: [NSObjectProtocol] = []
     /// The user's other Macs, empty while sync isn't running.
     let remote = RemoteRuns()
 
-    var isRunning: Bool { store != nil }
+    /// Sync is on and iCloud is there for it.
+    var isRunning: Bool { if goal != .publish { false } else if case .unavailable = status { false } else { true } }
 
     init(environment: Environment = Environment()) { self.environment = environment }
 
     // MARK: Lifecycle
 
-    func start(model: AppModel) async {
-        guard !isRunning else { return }
+    /// Starts, stops or removes, as the settings now ask.
+    func follow(_ model: AppModel) {
         self.model = model
-        status = .starting
-        if let reason = await environment.check() {
-            status = .unavailable(reason)
-            return
+        let settings = model.settings
+        if settings.syncEnabled { settings.syncRemoving = false }
+        let wanted: Goal = settings.syncEnabled ? .publish : settings.syncRemoving ? .remove : .off
+        guard wanted != goal else { return }
+        goal = wanted
+        attempts = 0
+        if wanted == .off {
+            stopObserving()
+            remote.stop()
+            status = .off
+        } else {
+            if observers.isEmpty { observe() }
+            status = wanted == .remove ? .removing : .starting
         }
-        let opened: SyncStore
-        do {
-            opened = SyncStore(container: try environment.open())
-        } catch {
-            syncLog.error("sync store failed to open: \(String(describing: error), privacy: .public)")
-            status = .failed("Couldn't open the sync store.")
-            return
-        }
-        store = opened
-        observe()
-        // The other Macs can show from what's already imported, before the seed.
-        remote.start(store: opened)
-        if model.settings.syncSince == nil { model.settings.syncSince = Date() }
-        try? await Task.sleep(for: environment.settle)
-        guard let store else { return }
-        try? await store.dedupe(deviceID: deviceID)
-        await seed(from: store)
-        isSeeded = true
-        await flush(force: true)
+        begin()
     }
 
-    func stop() {
-        store = nil
+    /// Takes the next step towards `goal`, once the one under way has stopped. `reopening` the store
+    /// it had open skips the wait for a first import.
+    private func begin(after delay: TimeInterval = 0, reopening: Bool = false) {
+        let before = step
+        before?.cancel()
+        step = Task { [weak self] in
+            await before?.value
+            if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+            guard !Task.isCancelled else { return }
+            await self?.take(reopening: reopening)
+        }
+    }
+
+    private func take(reopening: Bool) async {
+        await close()
+        guard goal != .off, !Task.isCancelled else { return }
+        let opened = Date()
+        guard let store = await open(), !Task.isCancelled else { return }
+        self.store = store
+        attempts = 0
+        if goal == .remove { await remove(from: store, opened: opened) } else { await publish(to: store, reopening: reopening) }
+    }
+
+    /// Opens the store when iCloud is there; else says why not, and looks again in a while.
+    private func open() async -> SyncStore? {
+        let reason = await environment.check()
+        guard !Task.isCancelled else { return nil }
+        if let reason {
+            status = .unavailable(reason)
+            remote.stop()
+            guard reason != .unsignedBuild else { return nil }
+        } else {
+            do {
+                return SyncStore(container: try environment.open())
+            } catch {
+                syncLog.error("sync store failed to open: \(String(describing: error), privacy: .public)")
+                status = .failed("Couldn't open the sync store.")
+            }
+        }
+        attempts += 1
+        begin(after: min(60 * pow(2, Double(min(attempts, 7) - 1)), 3600))
+        return nil
+    }
+
+    /// Lets go of the store. The mirror stops only when its container is gone, and Core Data
+    /// won't mirror a store that's still open elsewhere in the app.
+    private func close() async {
         isSeeded = false
         pending?.task.cancel(); pending = nil
-        dedupeTask?.cancel(); dedupeTask = nil
-        heartbeat?.invalidate(); heartbeat = nil
-        for o in observers { NotificationCenter.default.removeObserver(o); NSWorkspace.shared.notificationCenter.removeObserver(o) }
-        observers.removeAll()
-        remote.stop()
+        dedupeTask?.cancel()
+        await dedupeTask?.value
+        dedupeTask = nil
+        while isFlushing { await pause() }
+        remote.detach()
+        weak var container: ModelContainer?
+        container = store?.modelContainer
+        store = nil
         published.removeAll()
         looks.removeAll()
         runGate = RunPublishGate()
         lastActiveAt = nil
-        status = .off
+        for _ in 0..<100 where container != nil { await pause() }
+    }
+
+    /// A moment for others to finish in. Unlike `Task.sleep` it lasts even when this step was cancelled.
+    private func pause() async {
+        await withCheckedContinuation { done in DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { done.resume() } }
+    }
+
+    private func publish(to store: SyncStore, reopening: Bool) async {
+        guard let model else { return }
+        power = .awake
+        // The other Macs can show from what's already imported, before the seed.
+        remote.start(store: store)
+        if model.settings.syncSince == nil { model.settings.syncSince = Date() }
+        if !reopening {
+            try? await Task.sleep(for: environment.settle)
+            guard !Task.isCancelled else { return }
+            _ = try? await store.dedupe(deviceID: deviceID)
+        }
+        await seed(from: store)
+        guard !Task.isCancelled else { return }
+        isSeeded = true
+        await flush(force: !reopening)
     }
 
     /// Something changed on the Mac: publish soon (coalesced).
@@ -151,74 +237,146 @@ final class CloudPublisher {
         pending = (task, due)
     }
 
-    /// Writes "quitting" so readers stop expecting this Mac. Best effort: the export may not finish.
-    func quit() async {
-        guard isRunning else { return }
-        power = .quitting
-        await writeDevice(force: true)
+    /// Deletes every record this Mac wrote and turns sync off. It carries on, over launches if need
+    /// be, until iCloud has the deletions: with sync off nothing else would ever send them.
+    func removeFromICloud() {
+        guard let settings = model?.settings else { return }
+        settings.syncSince = nil
+        settings.syncRemoving = true
+        settings.syncEnabled = false
     }
 
-    /// Deletes every record this Mac wrote, then stops.
-    func removeFromICloud() async {
-        guard let store else { stop(); return }
-        pending?.task.cancel()
+    private func remove(from store: SyncStore, opened: Date) async {
+        status = .removing
         do {
-            try await store.removeAll(deviceID: deviceID)
-            // Mirroring exports in the background; give it a moment before the container goes away.
-            try? await Task.sleep(for: .seconds(5))
+            // Counts even when nothing is left here: an earlier try may have deleted it without getting to send that.
+            mirror.update { $0.willSave(at: opened) }
+            repeat {
+                if try await holdsRecords(store) {
+                    mirror.update { $0.willSave(at: Date()) }
+                    try await store.removeAll(deviceID: deviceID)
+                }
+                while !(await mirror.waitUntilSent(within: 60)) {
+                    guard !Task.isCancelled else { return }
+                    if let due = mirror.health.reopenDue(now: Date()), due <= 0 { return reopen() }
+                }
+                await mirror.waitForImport(since: opened, within: environment.importPatience)
+                guard !Task.isCancelled else { return }
+            } while try await holdsRecords(store)
         } catch {
             syncLog.error("remove failed: \(String(describing: error), privacy: .public)")
+            return begin(after: 60)
         }
-        model?.settings.syncSince = nil
-        stop()
+        model?.settings.syncRemoving = false
+        if let model { follow(model) }
+    }
+
+    private func holdsRecords(_ store: SyncStore) async throws -> Bool {
+        try await store.counts(deviceID: deviceID) != (0, 0, 0, 0)
+    }
+
+    /// Exports have stopped coming: a new mirror starts with a clean slate.
+    private func reopen() {
+        syncLog.notice("nothing reaches iCloud; opening the sync store again")
+        mirror.update { $0.reopened(at: Date()) }
+        begin(reopening: true)
     }
 
     private func observe() {
-        let workspace = NSWorkspace.shared.notificationCenter
+        let workspace = NSWorkspace.shared.notificationCenter, center = NotificationCenter.default
         observers = [
-            workspace.observe(NSWorkspace.willSleepNotification) { [weak self] in
-                self?.power = .sleeping
-                Task { _ = await self?.writeDevice(force: true) }
-            },
+            workspace.observe(NSWorkspace.willSleepNotification) { [weak self] in self?.sleep() },
             workspace.observe(NSWorkspace.didWakeNotification) { [weak self] in
                 self?.power = .awake
+                self?.mirror.update { $0.woke(at: Date()) }
                 self?.update()
             },
             // After each import, clean up any copies of this Mac's own records and read the other Macs.
-            NotificationCenter.default.observe(.NSPersistentStoreRemoteChange) { [weak self] in
+            center.observe(.NSPersistentStoreRemoteChange) { [weak self] in
                 self?.scheduleDedupe()
                 self?.remote.storeChanged()
             },
+            center.observe(.CKAccountChanged) { [weak self] in self?.accountChanged() },
+            mirror.observe { [weak self] in self?.refreshStatus() },
         ]
         heartbeat = .onMain(every: Self.heartbeatInterval, tolerance: 60) { [weak self] in self?.update() }
     }
 
+    private func stopObserving() {
+        heartbeat?.invalidate(); heartbeat = nil
+        for o in observers { NotificationCenter.default.removeObserver(o); NSWorkspace.shared.notificationCenter.removeObserver(o) }
+        observers.removeAll()
+    }
+
+    /// Signed in, out, or as someone else. Core Data starts the store over for another account; what
+    /// that leaves missing is written again (see `scheduleDedupe`).
+    func accountChanged() {
+        Task { [weak self] in
+            guard let self, goal != .off else { return }
+            let reason = await environment.check()
+            if (reason == nil) != (store != nil) { begin() } else { scheduleDedupe() }
+        }
+    }
+
+    /// Clears copies of this Mac's records, and forgets having written any that are gone: deleted
+    /// in iCloud's settings, or with the account they were in. They're then written again.
     private func scheduleDedupe() {
-        guard dedupeTask == nil, let store else { return }
-        let id = deviceID
+        guard dedupeTask == nil, isSeeded, let store else { return }
+        let id = deviceID, delay = environment.tidyAfter
         dedupeTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(10))
-            try? await store.dedupe(deviceID: id)
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
             self?.dedupeTask = nil
+            guard let held = try? await store.dedupe(deviceID: id), let self, isSeeded else { return }
+            let known = published.count
+            published = published.filter { held.contains($0.key) }
+            looks = looks.filter { held.contains($0.key) }
+            if published.count < known { update() }
         }
     }
 
     /// Learns what this Mac already has in iCloud, so unchanged records aren't rewritten.
     private func seed(from store: SyncStore) async {
         guard let records = try? await store.records() else { return }
-        if let mine = records.devices.filter({ $0.deviceID == deviceID }).max(by: { $0.updatedAt < $1.updatedAt }) {
-            runGate.seed(mine.payload.runs, at: mine.updatedAt)
-            published["device"] = try? PayloadCodec.encode(mine.payload)
-        }
         func remember<Payload: Encodable>(_ kind: String, _ records: [Envelope<Payload>]) {
             for e in records where e.deviceID == deviceID { published[key(kind, e.provider, e.accountKey, e.day)] = try? PayloadCodec.encode(e.payload) }
         }
+        remember("device", records.devices)
         remember("live", records.live)
         remember("archive", records.archives)
         remember("activity", records.activity)
+        if let mine = records.devices.first(where: { $0.deviceID == deviceID }) { runGate.seed(mine.payload.runs, at: mine.updatedAt) }
+    }
+
+    func refreshStatus() {
+        guard goal == .publish, store != nil else { return }
+        let health = mirror.health
+        status = switch health.problem {
+        case .storageFull: .failed("Your iCloud storage is full, so nothing new syncs.")
+        case .signedOut: .unavailable(.noAccount)
+        case .other: .failed("Couldn't save to iCloud. Headroom will try again.")
+        case _ where saveFailed: .failed("Couldn't save to iCloud. Headroom will try again.")
+        case .unreachable: .waiting(health.lastExport)
+        case nil: health.isLate(now: Date()) ? .waiting(health.lastExport) : health.lastExport.map(Status.synced) ?? .starting
+        }
     }
 
     // MARK: Publishing
+
+    /// One record to write, and what `published` and `looks` will know about it.
+    private struct Write: Sendable {
+        var key: String
+        /// Nil for the heartbeat alone.
+        var data: Data?
+        var look: [Int]?
+        var save: @Sendable (SyncStore) async throws -> Void
+    }
+
+    /// What's due now, and how long until something held back is.
+    private struct Plan {
+        var writes: [Write] = []
+        var wakes: [TimeInterval] = []
+    }
 
     private func flush(force: Bool) async {
         pending = nil
@@ -228,97 +386,145 @@ final class CloudPublisher {
         isFlushing = true
         defer { isFlushing = false }
         let now = Date()
-        /// The payload's bytes, when they aren't what was last written under `key`.
-        func unpublished(_ payload: some Encodable, _ key: String) -> Data? {
-            (try? PayloadCodec.encode(payload)).flatMap { $0 == published[key] ? nil : $0 }
-        }
-        // Held back until their interval is up; each wakes the flush at its own due time.
-        let liveDue = force || now.timeIntervalSince(lastLiveWrite) >= environment.liveInterval
-        var liveDeferred = false
-        var activityDeferred = false
-        let runsRetry = await writeDevice(force: force)
+        var plan = plan(model, now: now, force: force)
         do {
-            for item in livePayloads(model, now: now) {
-                let key = key("live", item.provider, item.accountKey)
-                guard let data = unpublished(item.payload, key) else { continue }
-                // Accounts no longer signed in here are written once (backfill), then left as they were.
-                if !item.current, published[key] != nil { continue }
-                let urgent = looks[key] != item.look
-                if !liveDue, !urgent { liveDeferred = true; continue }
-                try await store.upsertLive(deviceID: deviceID, provider: item.provider, accountKey: item.accountKey, payload: item.payload, now: now)
-                published[key] = data
-                looks[key] = item.look
-                lastLiveWrite = now
+            for write in plan.writes {
+                mirror.update { $0.willSave(at: Date()) }
+                try await write.save(store)
+                wrote(write, at: now)
             }
-
-            for (hkey, account) in model.history.accounts where !account.weeks.isEmpty || !account.sessions.isEmpty {
-                guard let (provider, accountKey) = syncAccount(hkey) else { continue }
-                let payload = PayloadBuilder.archive(account), key = key("archive", provider, accountKey)
-                guard let data = unpublished(payload, key) else { continue }
-                try await store.upsertArchive(deviceID: deviceID, provider: provider, accountKey: accountKey, payload: payload, now: now)
-                published[key] = data
-            }
-
-            if force || now.timeIntervalSince(lastActivityWrite) >= Self.activityInterval {
-                for (k, payload) in activityPayloads(model, now: now) {
-                    let key = key("activity", k.provider, k.accountKey, k.day)
-                    guard let data = unpublished(payload, key) else { continue }
-                    try await store.upsertActivity(deviceID: deviceID, provider: k.provider, accountKey: k.accountKey, payload: payload, now: now)
-                    published[key] = data
-                    // This Mac's new days can identify mirrors among the imported records.
-                    remote.storeChanged()
-                }
-                lastActivityWrite = now
-            } else {
-                activityDeferred = true
-            }
-
             if now.timeIntervalSince(lastCollect) > 86400 {
                 try await store.collectGarbage(deviceID: deviceID, activityBefore: Self.firstActivityDay(now: now),
                                                staleBefore: now.addingTimeInterval(-Self.staleAfter))
                 lastCollect = now
             }
-            status = .synced(now)
+            saveFailed = false
         } catch {
             syncLog.error("publish failed: \(String(describing: error), privacy: .public)")
-            status = .failed("Couldn't save to iCloud. Headroom will try again.")
+            saveFailed = true
+            lastActivityWrite = .distantPast
         }
-        let wakes = [liveDeferred ? max(5, environment.liveInterval - now.timeIntervalSince(lastLiveWrite)) : nil,
-                     activityDeferred ? max(5, Self.activityInterval - now.timeIntervalSince(lastActivityWrite)) : nil,
-                     runsRetry.map { max(5, $0) },
-                     // While a run waits on input, keep saying you're here, so phones keep holding their alert.
-                     lastActiveAt == nil ? nil : 60]
-        if let wait = wakes.compactMap(\.self).min() { flush(within: wait) }
+        refreshStatus()
+        guard isSeeded else { return }
+        if let due = mirror.health.reopenDue(now: Date()) {
+            guard due > 0 else { return reopen() }
+            plan.wakes.append(due)
+        }
+        if let wait = plan.wakes.min() { flush(within: max(5, wait)) }
     }
 
-    /// Writes the device record when it changed, else touches the heartbeat when due. Returns how
-    /// long until held-back run changes may go out, when some are waiting.
-    @discardableResult
-    private func writeDevice(force: Bool) async -> TimeInterval? {
-        guard isSeeded, let store, let model else { return nil }
-        let now = Date()
+    private func wrote(_ write: Write, at now: Date) {
+        if let data = write.data { published[write.key] = data }
+        if let look = write.look {
+            looks[write.key] = look
+            lastLiveWrite = now
+        }
+        if write.key == key("device") { lastHeartbeat = now }
+        // This Mac's new days can identify mirrors among the imported records.
+        if write.key.hasPrefix("activity") { remote.storeChanged() }
+    }
+
+    private func plan(_ model: AppModel, now: Date, force: Bool) -> Plan {
+        var plan = Plan()
+        let id = deviceID
+        /// Adds the write, unless its bytes are what was last written under `key`.
+        func add(_ key: String, _ payload: some Encodable, look: [Int]? = nil, save: @escaping @Sendable (SyncStore) async throws -> Void) {
+            guard let data = try? PayloadCodec.encode(payload), data != published[key] else { return }
+            plan.writes.append(Write(key: key, data: data, look: look, save: save))
+        }
+        planDevice(model, now: now, force: force, into: &plan)
+
+        let liveDue = force || now.timeIntervalSince(lastLiveWrite) >= environment.liveInterval
+        for item in livePayloads(model, now: now) {
+            let key = key("live", item.provider, item.accountKey), known = plan.writes.count
+            // Accounts no longer signed in here are written once (backfill), then left as they were.
+            if !item.current, published[key] != nil { continue }
+            add(key, item.payload, look: item.look) {
+                try await $0.upsertLive(deviceID: id, provider: item.provider, accountKey: item.accountKey, payload: item.payload, now: now)
+            }
+            if !liveDue, plan.writes.count > known, looks[key] == item.look {
+                plan.writes.removeLast()
+                plan.wakes.append(environment.liveInterval - now.timeIntervalSince(lastLiveWrite))
+            }
+        }
+
+        for (hkey, account) in model.history.accounts where !account.weeks.isEmpty || !account.sessions.isEmpty {
+            guard let (provider, accountKey) = syncAccount(hkey) else { continue }
+            let payload = PayloadBuilder.archive(account)
+            add(key("archive", provider, accountKey), payload) {
+                try await $0.upsertArchive(deviceID: id, provider: provider, accountKey: accountKey, payload: payload, now: now)
+            }
+        }
+
+        if force || now.timeIntervalSince(lastActivityWrite) >= Self.activityInterval {
+            for (k, payload) in activityPayloads(model, now: now) {
+                add(key("activity", k.provider, k.accountKey, k.day), payload) {
+                    try await $0.upsertActivity(deviceID: id, provider: k.provider, accountKey: k.accountKey, payload: payload, now: now)
+                }
+            }
+            lastActivityWrite = now
+        } else {
+            plan.wakes.append(Self.activityInterval - now.timeIntervalSince(lastActivityWrite))
+        }
+        return plan
+    }
+
+    /// The device record when it changed, else its heartbeat when due.
+    private func planDevice(_ model: AppModel, now: Date, force: Bool, into plan: inout Plan) {
+        let s = model.settings, id = deviceID, key = key("device")
         var payload = devicePayload(model)
-        let s = model.settings
         let fresh = s.taskTracking
             ? RunSummaryBuilder.summaries(model.taskRuns, includeNames: s.syncTaskNames, includeQuestion: s.syncTaskNames && s.syncQuestionText, now: now)
             : nil
         let gated = runGate.pass(fresh, now: now, force: force)
         payload.runs = gated.runs
         payload.activeAt = activeAt(runs: gated.runs, now: now)
-        guard let data = try? PayloadCodec.encode(payload) else { return gated.retryAfter }
-        do {
-            if data != published["device"] {
-                try await store.upsertDevice(deviceID, payload: payload, lastSeenAt: now, now: now)
-                published["device"] = data
-                lastHeartbeat = now
-            } else if force || now.timeIntervalSince(lastHeartbeat) >= Self.heartbeatInterval {
-                try await store.touchDevice(deviceID, lastSeenAt: now)
-                lastHeartbeat = now
-            }
-        } catch {
-            syncLog.error("device write failed: \(String(describing: error), privacy: .public)")
+        if let retry = gated.retryAfter { plan.wakes.append(retry) }
+        // While a run waits on input, keep saying you're here, so phones keep holding their alert.
+        if lastActiveAt != nil { plan.wakes.append(60) }
+        guard let data = try? PayloadCodec.encode(payload) else { return }
+        if data != published[key] {
+            plan.writes.append(Write(key: key, data: data) { [payload] in
+                try await $0.upsertDevice(id, payload: payload, lastSeenAt: now, now: now)
+            })
+        } else if force || now.timeIntervalSince(lastHeartbeat) >= Self.heartbeatInterval {
+            plan.writes.append(Write(key: key) { try await $0.touchDevice(id, lastSeenAt: now) })
         }
-        return gated.retryAfter
+    }
+
+    /// The Mac is going to sleep, which waits while this handles it: says so and sends what's held
+    /// back, or the phone goes on expecting this Mac. An export cut off by sleep also blocks the ones after it.
+    private func sleep() {
+        power = .sleeping
+        sendLastWord(within: 3)
+    }
+
+    /// Writes "quitting" so readers stop expecting this Mac, and gives it a moment to get out.
+    func quit() async {
+        power = .quitting
+        guard isSeeded, let store, let model, !isFlushing else { return }
+        for write in plan(model, now: Date(), force: true).writes {
+            mirror.update { $0.willSave(at: Date()) }
+            try? await write.save(store)
+        }
+        await mirror.waitUntilSent(within: mirror.health.isLate(now: Date()) ? 0 : 2)
+    }
+
+    /// Writes everything due and waits for the export, holding the main thread for at most `seconds`.
+    private func sendLastWord(within seconds: TimeInterval) {
+        let now = Date()
+        guard isSeeded, let store, let model, !isFlushing, !mirror.health.isLate(now: now) else { return }
+        let writes = plan(model, now: now, force: true).writes, done = DispatchSemaphore(value: 0)
+        Task.detached { [mirror] in
+            for write in writes {
+                mirror.update { $0.willSave(at: Date()) }
+                try? await write.save(store)
+            }
+            await mirror.waitUntilSent(within: seconds)
+            done.signal()
+        }
+        // Those not written by then are written again after waking.
+        if done.wait(timeout: .now() + seconds + 0.5) == .success { for write in writes { wrote(write, at: now) } }
     }
 
     /// When the user last touched this Mac, while a synced run waits on input, so phones can hold
@@ -339,8 +545,8 @@ final class CloudPublisher {
     // MARK: Payloads
 
     /// What `published` and `looks` know a record by.
-    private func key(_ kind: String, _ provider: Provider?, _ account: String, _ day: Int? = nil) -> String {
-        "\(kind)|\(provider?.rawValue ?? "")|\(account)|\(day ?? 0)"
+    private func key(_ kind: String, _ provider: Provider? = nil, _ account: String = "", _ day: Int? = nil) -> String {
+        SyncStore.recordKey(kind, provider: provider?.rawValue ?? "", accountKey: account, day: day)
     }
 
     /// The synced key for an account: its hash, or a key scoped to this Mac when the provider gave none.

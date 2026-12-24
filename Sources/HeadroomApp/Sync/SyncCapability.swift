@@ -13,8 +13,10 @@ enum SyncCapability {
         case unsignedBuild
         /// No iCloud account on this Mac.
         case noAccount
-        /// iCloud is restricted (Screen Time, MDM) or temporarily unavailable.
+        /// iCloud is restricted (Screen Time, MDM).
         case restricted
+        /// Signed in, but the account wants something first (often its password).
+        case notReady
         case couldNotDetermine
     }
 
@@ -25,14 +27,18 @@ enum SyncCapability {
         return (value as? [String])?.contains(SyncContainer.cloudKitIdentifier) ?? false
     }
 
+    /// Kept: `CKAccountChanged` is only posted while the app holds a container. Never touched by a build that isn't entitled.
+    private static let container = CKContainer(identifier: SyncContainer.cloudKitIdentifier)
+
     /// Nil when sync can run now.
     static func check() async -> Unavailable? {
         guard isEntitled else { return .unsignedBuild }
         do {
-            switch try await CKContainer(identifier: SyncContainer.cloudKitIdentifier).accountStatus() {
+            switch try await container.accountStatus() {
             case .available: return nil
             case .noAccount: return .noAccount
-            case .restricted, .temporarilyUnavailable: return .restricted
+            case .restricted: return .restricted
+            case .temporarilyUnavailable: return .notReady
             default: return .couldNotDetermine
             }
         } catch {
