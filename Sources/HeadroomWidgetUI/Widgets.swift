@@ -284,7 +284,7 @@ extension WidgetContext {
             Spacer(minLength: 4)
             if let w = provider.week {
                 p.meter(w.state, cells: w.cells, height: 10, dim: copy.isStale(feed.heard(provider))).frame(width: 74)
-                p.number(w.left.percent, 19).frame(width: 46, alignment: .trailing)
+                p.number(w.left.percent, 19).lineLimit(1).minimumScaleFactor(0.7).frame(width: 46, alignment: .trailing)
             }
             if let s = provider.session, !s.isIdle { p.ring(s.left, p.tone(s.state), width: 2.6).square(20) }
         }
