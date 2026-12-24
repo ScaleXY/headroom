@@ -614,7 +614,7 @@ extension WidgetContext {
                 countdown(s, width: 9).square(112)
                 Column(6) {
                     p.number(s.isIdle ? "Ready" : "\(s.left.percent) left", 26)
-                    p.meter(s.tone, cells: PacingEngine.cells(remaining: s.left), height: 11)
+                    p.meter(s.pacingState, cells: PacingEngine.cells(remaining: s.left), height: 11)
                     Text(copy.session(s)).set(11.5, s.isHot ? tone.text : p.muted).lineLimit(2)
                 }
             }

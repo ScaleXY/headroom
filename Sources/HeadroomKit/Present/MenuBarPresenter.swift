@@ -31,11 +31,11 @@ extension Presenter {
         case .session: session != nil
         case .tighter: running.map { !lead.isOut && ($0.pacingState > state || $0.level >= .amber) } ?? false
         }
-        let sessionLeft = running?.remaining ?? 1
+        let sessionLeft = running?.left ?? 1
         var spoken = "\(p.displayName): \(lead.remaining.wholePercent) percent \(lead.isScoped ? "of \(lead.shortLabel) " : "")left this \(lead.period), "
             + "\(lead.isOut ? "used up" : state.title.lowercased()), \(renewalCaption(lead.resetsAt))."
         if showsSession { spoken += " The meter shows the 5-hour session: \(sessionLeft.wholePercent) percent left." }
-        if let warning, let session { spoken += " 5-hour session \(session.remaining.wholePercent) percent left, resets in \(warning.countdown)." }
+        if let warning, let session { spoken += " 5-hour session \(session.left.wholePercent) percent left, resets in \(warning.countdown)." }
         if let blocked { spoken += " Blocked, back in \(blocked)." }
         if input.fault != nil { spoken += " Showing the last reading." }
         let left = showsSession ? sessionLeft : lead.remaining

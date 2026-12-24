@@ -206,7 +206,7 @@ public struct WidgetWeek: Codable, Sendable, Hashable {
 }
 
 /// The 5-hour session: where it stands, where it's heading, and the last day of sessions.
-public struct WidgetSession: Codable, Sendable, Hashable {
+public struct WidgetSession: Codable, Sendable, Hashable, SessionOutlook {
     public var used: Double
     public var resetsAt: Date?
     public var startedAt: Date?
@@ -218,7 +218,6 @@ public struct WidgetSession: Codable, Sendable, Hashable {
     /// The 24-hour trail (dips and refills), nil without history.
     public var chart: WidgetChart?
 
-    public var left: Double { max(0, 1 - used) }
     public var isIdle: Bool { outlook == .idle }
 }
 

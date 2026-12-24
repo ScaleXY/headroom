@@ -77,7 +77,7 @@ extension Canvas {
         let width = (w - 10 * (n - 1 + divider) - divider) / n
         var left = x
         for (i, week) in m.weeks.enumerated() {
-            let r = CGRect(left, area.minY + 20, width, 64), ranOut = week.used >= 1 || week.ranOutHoursEarly != nil
+            let r = CGRect(left, area.minY + 20, width, 64)
             out?.add(CGRect(left, area.minY, width, 102), tooltip: week.caption, action: .openWeek(m.provider, i))
             left += width + 10
             if let change = m.planChange, change.after == i {
@@ -86,17 +86,13 @@ extension Canvas {
                 text(change.pill, F.sf(8.5, 700), t.ink.fade(0.6), x: left - 1.5, baseline: area.minY + 7, kern: 0.68)
                 left += 1
             }
-            /// Lit cells for a share used: rounded, at least one for any real use, all of them when it ran out.
-            func cells(_ used: Double, ranOut: Bool) -> Int { ranOut ? 8 : max(Int((min(max(used, 0), 1) * 8).rounded()), used >= 0.03 ? 1 : 0) }
-            let lit = cells(week.used, ranOut: ranOut), ahead = week.isCurrent ? cells(week.projected ?? week.used, ranOut: false) : lit
-            let color = ranOut ? t.rose : t.providerTone(m.provider, week.isCurrent ? ProviderTone.pastWeekCurrent : ProviderTone.pastWeek)
+            let lit = week.cells, color = week.ranOut ? t.rose : t.providerTone(m.provider, week.toneStrength)
             for c in 0..<8 {
                 let cell = CGRect(r.minX, r.maxY - CGFloat(c) * 8.25 - 6.25, width, 6.25)
                 ctx?.fill(rounded(cell, 2), c < lit ? color : t.ink.fade(0.06))
-                if c < lit ? week.isCurrent : c < ahead { projected(cell, c < lit ? 0.6 : 0.32) }
+                if c < week.projectedCells { projected(cell, c < lit ? 0.6 : 0.32) }
             }
-            let early = week.ranOutHoursEarly.map { "−\($0)H" }
-            text(week.isCurrent ? "NOW" : early, F.sf(9, week.isCurrent ? 700 : 750), week.isCurrent ? t.muted : t.rose, x: r.midX + 0.27,
+            text(week.mark, F.sf(9, week.isCurrent ? 700 : 750), week.isCurrent ? t.muted : t.rose, x: r.midX + 0.27,
                  baseline: r.minY - 7, .center, kern: 0.54)
             // The week's markers, centered as one.
             let count = Text(week.sessionHits > 1 ? "\(week.sessionHits)" : "", F.sf(9, 650), t.muted), hit = week.sessionHits > 0, reset = week.earlyResets > 0

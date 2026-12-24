@@ -20,7 +20,7 @@ struct PacingUrgencyTests {
         let s = try! #require(SessionForecast(window: w, now: now))
         #expect(s.level == .amber)
         #expect(s.level >= .amber)
-        #expect(abs(s.remaining - 0.16) < 1e-9)
+        #expect(abs(s.left - 0.16) < 1e-9)
         #expect(abs(s.timeLeft - 48 * 60) < 0.001)
         #expect(s.title == "5-hour session getting tight")
         #expect(SessionForecast(window: PT.weekly(used: 0.1, resetsAt: now), now: now) == nil)

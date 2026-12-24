@@ -94,7 +94,7 @@ struct Stage: Painter {
         var y = rect.minY + 46
         // A notification, as macOS would show it.
         if settings.notifies(.sessionWarning), status.level >= .amber, let resets = status.resetsAt {
-            let body = "\(status.remaining.percent) left · resets \(presenter.clock(resets))."
+            let body = "\(status.left.percent) left · resets \(presenter.clock(resets))."
                 + (status.runsOutAt.map { " At this rate it runs out around \(presenter.shortClock($0))." } ?? "")
             y += notification("Claude: 5-hour session \(status.used.percent) used", body, y: y) + 14
         } else {

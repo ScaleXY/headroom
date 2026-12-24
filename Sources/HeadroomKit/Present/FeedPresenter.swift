@@ -57,7 +57,7 @@ extension Presenter {
                 used: s.isActive ? s.used : 0, resetsAt: s.isActive ? s.resetsAt : nil, startedAt: s.startedAt, level: s.level,
                 outlook: s.outlook, runsOutAt: s.runsOutAt, leftAtReset: s.leftAtReset,
                 burn: WidgetBurn(perHour: s.isActive ? s.burnPerHour : 0, averagePerHour: hoursIn > 0.05 ? s.used / hoursIn : nil,
-                                 lastingPerHour: !s.isActive ? 1 : hoursLeft > 0 ? s.remaining / hoursLeft : 0),
+                                 lastingPerHour: !s.isActive ? 1 : hoursLeft > 0 ? s.left / hoursLeft : 0),
                 chart: card.sessionModule?.glide.map { WidgetChart($0, limit: 220) })
         }
         return out
@@ -78,7 +78,7 @@ extension Presenter {
         out.readingAt = r.fetchedAt
         out.source = r.source.rawValue
         out.session = input.session(now: now, policy: policy).map { s in
-            SessionSnapshot(used: s.used, left: s.remaining, resetsAt: s.resetsAt, level: SessionSnapshot.levelCodes[s.level.rawValue],
+            SessionSnapshot(used: s.used, left: s.left, resetsAt: s.resetsAt, level: SessionSnapshot.levelCodes[s.level.rawValue],
                             outlook: s.outlook == .runsOut ? "runs_out" : s.outlook.rawValue, runsOutAt: s.runsOutAt,
                             leftAtReset: s.leftAtReset.map { ($0 * 1000).rounded() / 1000 })
         }
@@ -141,4 +141,11 @@ extension WidgetChart {
         self.init(start: g.windowStart, hours: g.hours, nowT: g.nowT, points: BurnGauge.thin(points, limit: limit),
                   endT: g.projectionEnd.t, endRemaining: g.projectionEnd.remaining, runsOut: g.runsOut, evenFrom: g.evenPaceFrom)
     }
+
+    public var readings: [GlideModel.Point] { points.map(\.reading) }
+}
+
+extension WidgetPoint {
+    /// The point as a glide has it, at the feed's precision.
+    public var reading: GlideModel.Point { .init(t: t, used: u, refill: refill == true) }
 }

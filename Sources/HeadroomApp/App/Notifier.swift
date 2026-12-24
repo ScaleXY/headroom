@@ -66,7 +66,7 @@ final class Notifier {
                 } else if s.level >= .amber {
                     let out = s.runsOutAt.map { " At this rate it runs out around \(presenter.shortClock($0))." }
                     post(.sessionWarning, id: "warn.\(event)", title: "\(name): 5-hour session \(s.used.percent) used",
-                         body: "\(s.remaining.percent) left · resets \(clock)." + (out ?? ""))
+                         body: "\(s.left.percent) left · resets \(clock)." + (out ?? ""))
                 }
             }
             // A session that warned or blocked has reset.

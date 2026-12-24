@@ -140,7 +140,7 @@ private struct GlideChart: Painter {
         // The lane underneath, and now running on through it.
         if let lane {
             level(laneBottom, 0, width, t.chartGrid, 1.2)
-            if lane.kind == .sessions { sessions(lane, now: now.x) } else { days(lane.days) }
+            if lane.kind == .sessions { sessions(lane, now: now.x) } else { days(lane) }
             upright(now.x, bottom, laneBottom, t.chartDash, 0.8, dash: [1.5, 2.5])
         }
         ctx.fill(circle(now, 8), color.fade(0.22))
@@ -155,25 +155,11 @@ private struct GlideChart: Painter {
 
     /// The grid and its labels: local midnights, or Mondays apart on a long (monthly) window, or the hours of a session.
     private func axis() {
-        let calendar = Display.calendar, hourly = hours <= 30, weekly = hours > 240, step: Double = hours <= 12 ? 1 : 4
-        func hour(_ d: Date) -> Double { d.timeIntervalSince(g.windowStart) / 3600 }
-        var next = calendar.nextDate(after: g.windowStart, matching: DateComponents(hour: 0, minute: 0), matchingPolicy: .nextTime)
-        if hourly {
-            // From the first full hour after the start; every 4 hours, land on local hours that divide evenly: 12, 4, 8…
-            let first = calendar.dateInterval(of: .hour, for: g.windowStart)?.end ?? g.windowStart
-            let past = Double(calendar.component(.hour, from: first)).truncatingRemainder(dividingBy: step)
-            next = first + (past == 0 ? 0 : step - past) * 3600
-        }
-        var bounds: [Double] = [0]
-        while let date = next, hour(date) < hours - (hourly ? 0.01 : 0) {
-            if hour(date) > 0.01 { bounds.append(hour(date)) }
-            next = hourly ? date + step * 3600 : calendar.date(byAdding: .day, value: weekly ? 7 : 1, to: date)
-        }
-        bounds.append(hours)
-
+        let calendar = Display.calendar, hourly = hours <= GlideGrid.hourly, weekly = hours > GlideGrid.weekly
+        let lines = GlideGrid.lines(from: g.windowStart, hours: hours, calendar: calendar, margin: 0.01), bounds = [0] + lines + [hours]
         level(Y(1), 0, width, t.chartGrid)
         level(Y(0), 0, width, t.chartGrid, 1.2)
-        for x in bounds.dropFirst().dropLast().map(X) {
+        for x in lines.map(X) {
             upright(x, top, bottom, t.chartGrid)
             // Day lines run on through the lane.
             if lane != nil { upright(x, laneTop - 2, laneBottom, t.chartGrid) }
@@ -209,31 +195,10 @@ private struct GlideChart: Painter {
 
     // MARK: The lines
 
-    private func shown(_ points: [GlideModel.Point]) -> [GlideModel.Point] {
-        points.filter { $0.t >= 0 && $0.t <= g.nowT + 0.01 }.sorted { $0.t < $1.t }
-    }
-
-    /// Where `points` go, at most one per 56th of the window (plus the last), so the curve stays smooth.
-    private func curve(_ points: [GlideModel.Point]) -> [CGPoint] {
-        var kept: [GlideModel.Point] = []
-        for (i, p) in points.enumerated() where i == points.count - 1 || kept.last.map({ p.t - $0.t >= hours / 56 }) ?? true { kept.append(p) }
-        return kept.map { at($0.t, 1 - $0.used) }
-    }
-
-    /// The lead's history up to now as runs, split at resets (`refill` starts one) and at gaps over 2 hours, and the area
-    /// under them.
+    /// The lead's history up to now as runs (`refill` when a reset starts one), and the area under them.
     private func history() -> (runs: [(points: [CGPoint], refill: Bool)], now: CGPoint) {
-        let points = shown(g.points), now = at(g.nowT, points.last.map { 1 - $0.used } ?? end.remaining)
-        var parts: [(points: [GlideModel.Point], refill: Bool)] = []
-        for p in points {
-            // A gap (Mac asleep or off) is only dotted when usage moved across it; flat, nothing happened.
-            if let last = parts.last?.points.last, !p.refill, p.t - last.t <= min(2.0, hours / 6) || abs(p.used - last.used) < 0.005 {
-                parts[parts.count - 1].points.append(p)
-            } else {
-                parts.append(([p], p.refill))
-            }
-        }
-        var runs = parts.map { (points: curve($0.points), refill: $0.refill) }
+        let points = g.points.past(g.nowT), now = at(g.nowT, points.last.map { 1 - $0.used } ?? end.remaining)
+        var runs = points.runs(hours: hours).map { run in (points: run.map { at($0.t, 1 - $0.used) }, refill: run[0].refill) }
         if runs.isEmpty { runs = [([CGPoint(x: 0, y: Y(1)), now], false)] }
         if let last = runs[runs.count - 1].points.last, abs(last.x - now.x) > 0.5 { runs[runs.count - 1].points.append(now) }
 
@@ -251,7 +216,7 @@ private struct GlideChart: Painter {
 
     /// The other limits, thin and quiet, up to now.
     private func ghostLines() -> [[CGPoint]] {
-        g.ghosts.map { curve(shown($0.points)) }.filter { !$0.isEmpty }.map { line in
+        g.ghosts.map { $0.points.past(g.nowT).thinned(hours: hours).map { at($0.t, 1 - $0.used) } }.filter { !$0.isEmpty }.map { line in
             ctx.stroke(smoothPath(line), t.ink.fade(0.45), width: 1.35, cap: .round, join: .round)
             ctx.fill(circle(line[line.count - 1], 2.2), t.ink.fade(0.62))
             return line
@@ -381,9 +346,9 @@ private struct GlideChart: Painter {
         mark(x1, x2, hit: c.hitLimit, c.tooltip)
     }
 
-    private func days(_ days: [LaneDay]) {
-        let most = max(days.compactMap(\.used).max() ?? 0, (days.map(\.even).max() ?? 0) * 1.5, 0.01)
-        for d in days {
+    private func days(_ lane: LimitsLaneModel) {
+        let most = lane.dayScale
+        for d in lane.days {
             let x1 = X(d.start) + 3, x2 = X(d.end) - 3
             guard x2 - x1 >= 3 else { continue }
             level(laneY(d.even / most), x1 - 1, x2 + 1, t.chartDash, 0.9, dash: [2, 2])

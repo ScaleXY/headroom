@@ -42,18 +42,31 @@ public enum ProviderTone {
     public static func edgeWash(dark: Bool) -> Double { dark ? 0.11 : 0.09 }
 }
 
+/// What a pacing state is drawn in, for one appearance, in sRGB: a fill from `top` to `bottom`, the color of its text,
+/// dots and chart line, and the light it throws on the Mac, the widgets and the phone alike.
+public struct StateTone: Sendable {
+    public var top: UInt32, bottom: UInt32, text: UInt32
+    /// The light's color, and its strength around a fill and from the top-right corner of the Limits card.
+    public var glow: UInt32, glowAlpha: Double, cardGlowAlpha: Double
+
+    /// The light is the bottom color's, unless it's `of` another.
+    fileprivate init(_ top: UInt32, _ bottom: UInt32, text: UInt32, glow alpha: Double, card: Double, of glow: UInt32? = nil) {
+        (self.top, self.bottom, self.text) = (top, bottom, text)
+        (self.glow, glowAlpha, cardGlowAlpha) = (glow ?? bottom, alpha, card)
+    }
+}
+
 extension PacingState {
-    /// The Limits card's top-right state glow (sRGB hex and alpha) for one appearance.
-    public func cardGlow(dark: Bool) -> (hex: UInt32, alpha: Double) {
+    public func tone(dark: Bool) -> StateTone {
         switch (self, dark) {
-        case (.plenty, true): (0x4A8EFF, 0.16)
-        case (.plenty, false): (0x2270F0, 0.08)
-        case (.onPace, true): (0xFFFFFF, 0.07)
-        case (.onPace, false): (0x000000, 0.025)
-        case (.tight, true): (0xF4A51F, 0.17)
-        case (.tight, false): (0xE99200, 0.08)
-        case (.veryTight, true): (0xEE3459, 0.20)
-        case (.veryTight, false): (0xDD2448, 0.08)
+        case (.plenty, true): StateTone(0x8CC2FF, 0x4A8EFF, text: 0x6AA8FF, glow: 0.55, card: 0.16)
+        case (.plenty, false): StateTone(0x64A8FF, 0x2270F0, text: 0x1F6FEB, glow: 0.30, card: 0.08)
+        case (.onPace, true): StateTone(0xFFFFFF, 0xD3D6DD, text: 0xECEDF1, glow: 0.28, card: 0.07, of: 0xFFFFFF)
+        case (.onPace, false): StateTone(0x50535B, 0x25272C, text: 0x2A2C31, glow: 0.16, card: 0.025, of: 0x000000)
+        case (.tight, true): StateTone(0xFFDA7A, 0xF4A51F, text: 0xFFC248, glow: 0.50, card: 0.17)
+        case (.tight, false): StateTone(0xFFCB55, 0xE99200, text: 0xB87200, glow: 0.30, card: 0.08)
+        case (.veryTight, true): StateTone(0xFF8FA2, 0xEE3459, text: 0xFF6982, glow: 0.55, card: 0.20)
+        case (.veryTight, false): StateTone(0xFF6F86, 0xDD2448, text: 0xD21F45, glow: 0.30, card: 0.08)
         }
     }
 }

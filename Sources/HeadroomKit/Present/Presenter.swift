@@ -95,7 +95,7 @@ public struct Presenter: LocalTime {
             limits(stack, input, into: &model)
         } else if let s = session, s.level < .amber {
             // The 5-hour session is one of the tiles, unless there's no long limit to put it by.
-            model.rows.append(DetailRowModel(icon: .ring(used: s.used, level: s.level), label: "5-hour session", value: "\(s.remaining.percent) left",
+            model.rows.append(DetailRowModel(icon: .ring(used: s.used, level: s.level), label: "5-hour session", value: "\(s.left.percent) left",
                                              suffix: s.resetsAt.map(clock)))
         }
         if let row = creditsRow(reading) { model.rows.append(row) }
@@ -146,7 +146,7 @@ public struct Presenter: LocalTime {
 
     public func sessionModule(_ session: SessionForecast, weekLeft: Double?, samples: [UsageSample] = [], past: [SessionRecord] = []) -> SessionModuleModel {
         let s = session.isActive ? session : SessionForecast(now: now)
-        var m = SessionModuleModel(session: s, subtitle: "\(s.remaining.percent) left", countdown: Self.hoursMinutes(s.timeLeft), caption: "to reset",
+        var m = SessionModuleModel(session: s, subtitle: "\(s.left.percent) left", countdown: Self.hoursMinutes(s.timeLeft), caption: "to reset",
                                    forecast: "", startLabel: s.startedAt.map(clock), endLabel: s.resetsAt.map(clock))
         if let reset = m.endLabel { m.subtitle = s.outlook == .blocked ? "back at \(reset)" : m.subtitle + " · resets \(reset)" }
         switch s.outlook {
@@ -167,14 +167,12 @@ public struct Presenter: LocalTime {
                 m.forecast = "At this rate it runs out around \(shortClock(out)), \(Self.hoursMinutes(reset.timeIntervalSince(out))) before the reset."
             }
         }
-        // Past the warning the session wears the warning's color; before it, its own pace.
-        let state: PacingState = s.level == .normal ? s.pacingState : s.level == .amber ? .tight : .veryTight
         // A fresh session reads as a full meter; the graph still shows the day's earlier sessions.
         if options.parts.contains(.sessionMeter) {
-            m.meter = MeterModel(state: state, cells: PacingEngine.cells(remaining: s.remaining),
+            m.meter = MeterModel(state: s.state, cells: PacingEngine.cells(remaining: s.left),
                                  caret: s.isActive && s.outlook != .blocked ? 1 - s.elapsed : nil)
         }
-        if options.parts.contains(.sessionGraph) { m.glide = s.isActive ? sessionGlide(s, samples, state) : trailGlide(past) }
+        if options.parts.contains(.sessionGraph) { m.glide = s.isActive ? sessionGlide(s, samples) : trailGlide(past) }
         return m
     }
 
@@ -183,13 +181,13 @@ public struct Presenter: LocalTime {
 
     /// The 5-hour session graph while a session runs. It spans that session, start to reset, so now sits where it
     /// is in the window and the forecast runs on to the reset.
-    private func sessionGlide(_ s: SessionForecast, _ samples: [UsageSample], _ state: PacingState) -> GlideModel? {
+    private func sessionGlide(_ s: SessionForecast, _ samples: [UsageSample]) -> GlideModel? {
         guard let start = s.startedAt, let reset = s.resetsAt else { return nil }
         let hours = reset.hours(since: start), nowT = now.hours(since: start)
         let climb = samples.filter { $0.time > start && $0.time <= now }.map { GlideModel.Point(t: $0.time.hours(since: start), used: $0.used) }
         // No even-pace diagonal: the meter above marks even pace.
         var g = GlideModel(hours: hours, windowStart: start, nowT: nowT, points: clipped([.init(t: 0, used: 0)] + climb + [.init(t: nowT, used: s.used)]),
-                           projectionEnd: .init(t: nowT, remaining: s.remaining), state: state, evenPaceFrom: nil)
+                           projectionEnd: .init(t: nowT, remaining: s.left), state: s.state, evenPaceFrom: nil)
         if s.outlook == .runsOut, let out = s.runsOutAt {
             g.projectionEnd = .init(t: out.hours(since: start), remaining: 0)
             g.runsOut = true
@@ -399,10 +397,10 @@ public struct Presenter: LocalTime {
         var out: [SiblingModel] = []
         let lead = stack.lead, waits = stack.broadIsOut
         if let s = stack.session {
-            var m = SiblingModel(id: LimitWindow.sessionID(), kind: .session, name: "5-hour", shortName: "5h", percentLeft: s.remaining.wholePercent, moot: waits)
+            var m = SiblingModel(id: LimitWindow.sessionID(), kind: .session, name: "5-hour", shortName: "5h", percentLeft: s.left.wholePercent, moot: waits)
             let left = Self.hoursMinutes(s.timeLeft), reset = s.resetsAt.map(clock)
+            m.warning = s.level.warning
             if s.level >= .amber {
-                m.warning = s.level == .amber ? .tight : .veryTight
                 m.lines = [s.level == .blocked ? reset.map { "back \($0)" } ?? "paused" : reset == nil ? "" : "resets in \(left)"]
             } else if s.isActive, let reset {
                 (m.lines, m.note) = (["resets \(reset)"], "\(left) to reset")

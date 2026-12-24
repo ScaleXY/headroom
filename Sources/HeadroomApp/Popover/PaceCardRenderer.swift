@@ -98,12 +98,9 @@ extension Canvas {
     /// A box for a group of rows or a panel inside a card.
     private func group(_ rect: CGRect) { ctx?.box(rect, 14, t.groupFill, stroke: t.groupBorder) }
 
-    /// The amber or rose a warning session is washed and edged in.
-    private func warning(_ level: SessionLevel) -> PacingColors { Theme.dark.pacing(level == .amber ? .tight : .veryTight) }
-
-    /// A warning session's box: its color fading to `low` towards `end`, inside an edge of it.
-    private func warningBox(_ rect: CGRect, _ radius: CGFloat, _ level: SessionLevel, low: CGFloat, to end: CGPoint) {
-        let c = warning(level)
+    /// A warning session's box: its amber or rose fading to `low` towards `end`, inside an edge of it.
+    private func warningBox(_ rect: CGRect, _ radius: CGFloat, _ state: PacingState, low: CGFloat, to end: CGPoint) {
+        let c = Theme.dark.pacing(state)
         ctx?.fillLinear(rounded(rect, radius), [c.bottom.fade(t.isDark ? 0.17 : 0.14), c.bottom.fade(low)], from: rect.origin, to: end)
         ctx?.innerStroke(rounded(rect, radius), c.text.fade(t.isDark ? 0.30 : 0.45))
     }
@@ -126,7 +123,7 @@ extension Canvas {
     fileprivate func sessionBanner(_ s: SessionModuleModel) {
         y += 12
         let rect = CGRect(x, y, w, 48), c = t.session(s.level)
-        warningBox(rect, 13, s.level, low: t.isDark ? 0.07 : 0.05, to: CGPoint(x: rect.maxX, y: rect.minY))
+        warningBox(rect, 13, s.state, low: t.isDark ? 0.07 : 0.05, to: CGPoint(x: rect.maxX, y: rect.minY))
         sessionHead(s.level, used: s.used, titles: [s.title], subtitles: [s.subtitle], count: Text(s.countdown, F.tab(17, 700), c),
                     caption: Text(s.caption.uppercased(), F.sf(8.5, 650), c.fade(0.75), kern: 0.765), left: x + 9, right: right - 11,
                     ring: c, track: c.fade(0.18), ink: c)
@@ -141,7 +138,7 @@ extension Canvas {
         if level == nil {
             group(rect)
         } else {
-            warningBox(rect, 14, s.level, low: t.isDark ? 0.06 : 0.04, to: CGPoint(x: rect.maxX, y: rect.maxY))
+            warningBox(rect, 14, s.state, low: t.isDark ? 0.06 : 0.04, to: CGPoint(x: rect.maxX, y: rect.maxY))
         }
         sessionHead(s.level, used: s.used, titles: [s.title, s.title.replacingOccurrences(of: "5-hour session ", with: "Session ")],
                     subtitles: [s.subtitle, s.subtitle.components(separatedBy: " · ")[0]],
@@ -174,7 +171,7 @@ extension Canvas {
     /// The 5 hours as a track: used so far, where the recent burn takes it by the reset, and now.
     private func sessionTimeline(_ s: SessionModuleModel, _ rect: CGRect) {
         guard let ctx else { return }
-        let colors = s.level == .normal ? t.pacing(s.pacingState) : warning(s.level), used = rect.width * min(max(s.used, 0), 1)
+        let colors = (s.level == .normal ? t : .dark).pacing(s.state), used = rect.width * min(max(s.used, 0), 1)
         ctx.fill(rounded(rect, 3), black(t.isDark ? 0.32 : 0.07))
         if t.isDark { ctx.innerStroke(rounded(rect, 3), white(0.05), width: 0.5) }
         if let p = s.projectedUsed, p > s.used + 0.005 {

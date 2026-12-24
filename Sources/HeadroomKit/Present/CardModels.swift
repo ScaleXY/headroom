@@ -270,7 +270,11 @@ extension ActivityCardModel {
     public var rangeMicros: Int64 { bars.reduce(Int64(0)) { $0 + $1.micros } }
 
     /// The tokens the card's header counts: everything, or only new tokens with cached reads off.
-    public func shownTokens(_ mode: ActivityMode) -> Int64 { mode.includesCachedReads ? totals.total : totals.fresh }
+    func shownTokens(_ mode: ActivityMode) -> Int64 { mode.includesCachedReads ? totals.total : totals.fresh }
+    /// "12.4M tokens", or "310K new tokens".
+    public func tokensText(_ mode: ActivityMode) -> String {
+        NumberFormat.tokens(shownTokens(mode)) + (mode.includesCachedReads ? " tokens" : " new tokens")
+    }
 
     /// The composition bar and its three-column key, for the selection.
     public func composition(_ mode: ActivityMode) -> [TokenPart] { TokenPart.parts(totals, mode: mode) }
@@ -314,6 +318,16 @@ public struct TokenPart: Sendable {
             : [(.newInput, t.newInput), (.cacheWrite, t.cacheWrite), (.output, t.output)]
         let sum = raw.reduce(Int64(0)) { $0 + $1.1 }
         return raw.map { TokenPart(kind: $0.0, tokens: $0.1, share: sum > 0 ? Double($0.1) / Double(sum) : 0) }
+    }
+}
+
+extension [TokenPart] {
+    /// Widths for a composition bar with `room` for its parts: each gets at least 4, taken from the widest.
+    public func widths(room: Double) -> [Double] {
+        var widths = map { Swift.max(4, $0.share * room) }
+        let excess = widths.reduce(0, +) - room
+        if excess > 0, let widest = widths.indices.max(by: { widths[$0] < widths[$1] }) { widths[widest] = Swift.max(0, widths[widest] - excess) }
+        return widths
     }
 }
 
@@ -364,6 +378,18 @@ public struct WeekColumn {
     public var earlyResets: Int = 0
     public var isCurrent: Bool = false
     public var caption: String
+
+    public var ranOut: Bool { used >= 1 || ranOutHoursEarly != nil }
+    /// "NOW" over this week, "−3H" over one that ran out early.
+    public var mark: String? { isCurrent ? "NOW" : ranOutHoursEarly.map { "−\($0)H" } }
+    /// Lit cells of the week's 8, and how far this week's projection reaches.
+    public var cells: Int { ranOut ? 8 : Self.cells(used) }
+    public var projectedCells: Int { isCurrent ? max(cells, Self.cells(projected ?? used)) : 0 }
+    /// The provider's tone behind the lit cells.
+    public var toneStrength: Double { isCurrent ? ProviderTone.pastWeekCurrent : ProviderTone.pastWeek }
+
+    /// Rounded, and at least one for any real use.
+    private static func cells(_ used: Double) -> Int { max(Int((min(max(used, 0), 1) * 8).rounded()), used >= 0.03 ? 1 : 0) }
 }
 
 public struct PastWeeksModel {
@@ -418,6 +444,8 @@ public struct LimitsLaneModel: Sendable {
     public var days: [LaneDay] = []
     /// Used share where a session warns: the dashed amber line, and amber bars from here.
     public var warnAt: Double = 0.75
+    /// The share of the window a full-height day used: the busiest one's, with room over an even day.
+    public var dayScale: Double { max(days.compactMap(\.used).max() ?? 0, (days.map(\.even).max() ?? 0) * 1.5, 0.01) }
 
     /// Sessions this window that hit the limit, the running one included.
     public var limitHits: Int { sessions.filter(\.hitLimit).count + (current?.hitLimit == true ? 1 : 0) }
