@@ -39,7 +39,7 @@ extension WidgetProvider {
 extension Palette {
     /// A limit's name (the short one alone when `compact`), what's left of it and a thin bar: "5-hour · resets 12:12 PM  58%".
     public func limit(_ line: LimitLine, compact: Bool = false, dim: Bool = false) -> some View {
-        let tone = line.warning.map { tone($0).text } ?? ink(0.78)
+        let tone = line.warning.map { self.tone($0).text } ?? ink(0.78)
         return VStack(spacing: 3) {
             HStack(spacing: 4) {
                 if compact {
