@@ -52,6 +52,14 @@ struct CodexLogTests {
         #expect(state.provider == "openai")
     }
 
+    @Test func aSecondMetaLineWithoutTheFolderOrProviderKeepsThem() {
+        var state = CodexFileState()
+        let bare = #"{"timestamp":"2026-10-10T09:00:00.500Z","ordinal":0,"type":"session_meta","payload":{"id":"s"}}"#
+        let out = parseCodex([CodexLines.meta(), bare, CodexLines.turn(model: "m"), CodexLines.record("r1", input: 10, cached: 0, output: 5)],
+                             state: &state)
+        #expect(events(out).map(\.project) == ["beta"] && state.provider == "openai")
+    }
+
     @Test func recordsSuppressTokenCountUsageButKeepLimits() throws {
         var state = CodexFileState()
         let out = parseCodex([

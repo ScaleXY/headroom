@@ -100,8 +100,8 @@ enum CodexLogParser {
 
         switch fields["type"] {
         case "session_meta":
-            state.project = payload["cwd"].string.flatMap(Bytes.lastPathComponent)
-            state.provider = payload["model_provider"].string
+            state.project = payload["cwd"].string.flatMap(Bytes.lastPathComponent) ?? state.project
+            state.provider = payload["model_provider"].string ?? state.provider
             return []
         case "turn_context":
             state.model = payload["model"].string ?? state.model
