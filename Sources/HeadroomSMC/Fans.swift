@@ -3,6 +3,9 @@ import Foundation
 /// The fan curve: lowest speed at `minTemp`, full speed at `maxTemp`, a straight line between.
 /// Below `minTemp` the fans are macOS's again.
 public struct FanCurve: Equatable, Sendable {
+    /// Full speed must come by this temperature (°C); the app offers up to 95.
+    public static let highestMaxTemp: Double = 100
+
     public var minTemp: Double
     public var maxTemp: Double
 
@@ -36,8 +39,10 @@ public struct FanGovernor: Sendable {
 
     public init(curve: FanCurve) { self.curve = curve }
 
-    /// The level to run at for this reading; nil = leave the fans to macOS.
-    public mutating func tick(temperature: Double?) -> Double? {
+    /// The level to run at for this reading; nil = leave the fans to macOS. `hottestAverage` is the
+    /// CPU's or the GPU's, whichever is hotter: a curve on a cool GPU mustn't hold the fans down
+    /// while the CPU cooks.
+    public mutating func tick(temperature: Double?, hottestAverage: Double? = nil) -> Double? {
         // No reading: don't guess, run flat out until one comes back.
         guard let temperature else { level = 1; return level }
         if level == nil, temperature < curve.minTemp { return nil }
@@ -45,7 +50,7 @@ public struct FanGovernor: Sendable {
             self.level = nil
             return nil
         }
-        let want = curve.level(at: temperature)
+        let want = (hottestAverage ?? 0) >= FanCurve.highestMaxTemp ? 1 : curve.level(at: temperature)
         level = max(want, (level ?? want) - Self.maxFallPerTick)
         return level
     }
@@ -100,14 +105,22 @@ public final class Thermals {
     /// Current speed in rpm.
     public func speed(fan: Int) -> Double? { number("F\(fan)Ac") }
 
-    public func temperature(_ sensor: FanSensor) -> Double? {
+    public func temperature(_ sensor: FanSensor) -> Double? { sensor.temperature(readings(sensor)) }
+
+    /// The sensor's temperature, and the CPU's or GPU's average, whichever is hotter.
+    public func temperatures(_ sensor: FanSensor) -> (followed: Double?, hottestAverage: Double?) {
+        let all = readings(.hottest)
+        return (sensor.temperature(all), [FanSensor.cpuAverage, .gpuAverage].compactMap { $0.temperature(all) }.max())
+    }
+
+    private func readings(_ sensor: FanSensor) -> [SMC.Key: Double] {
         // Kept only once the keys could be listed: a failed first try isn't "no sensors" for good.
         if sensors == nil, let keys = try? smc.allKeys() {
             sensors = keys.filter { FanSensor.hottest.includes($0) && (try? smc.info($0))?.type == "flt " }
         }
         var readings: [SMC.Key: Double] = [:]
         for key in sensors ?? [] where sensor.includes(key) { readings[key] = number(key) }
-        return sensor.temperature(readings)
+        return readings
     }
 
     private func number(_ key: SMC.Key) -> Double? { try? smc.number(key) }
@@ -155,9 +168,16 @@ extension Thermals {
         }
     }
 
-    /// Hands every fan back to macOS.
-    public func release() {
-        for fan in 0..<fanCount { try? smc.setNumber("F\(fan)Md", 0) }
-        if smc.has("Ftst") { try? smc.setNumber("Ftst", 0) }
+    /// Hands every fan back to macOS. False when one may still be held, so ask again.
+    public func release() -> Bool {
+        let fans = fanCount
+        var released = fans > 0  // 0: the SMC couldn't say, and nothing was handed back
+        for key in (0..<fans).map({ SMC.Key("F\($0)Md") }) + ["Ftst"] {
+            do { try smc.setNumber(key, 0) } catch {
+                // No such key, or macOS has it back already.
+                if error != .result(0x84), number(key) ?? 1 == 1 { released = false }
+            }
+        }
+        return released
     }
 }
