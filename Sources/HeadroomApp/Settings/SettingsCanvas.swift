@@ -99,7 +99,8 @@ class SettingsCanvas: CanvasControlView {
     func menuBarControls(modes: [MenuBarMode]) {
         if settings.enabledProviders.count > 1 {
             label("SHOW")
-            segmented(modes, \.title, \.menuBarMode)
+            // Set up again, the choice may be one that isn't offered here: the first is what it falls back to.
+            segmented(modes, \.title, selected: modes.contains(settings.menuBarMode) ? settings.menuBarMode : modes.first) { [settings] in settings.menuBarMode = $0 }
         }
         label("THE METER TRACKS")
         segmented(MeterFocus.allCases, \.title, \.meterFocus)

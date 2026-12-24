@@ -57,6 +57,12 @@ public struct MirrorHealth: Sendable {
     /// Asleep, nothing could be sent: the wait starts over.
     public mutating func woke(at now: Date) { wokeAt = now }
 
+    /// Sync starts, or the network is back: how long the last tries took no longer counts.
+    public mutating func startOver(at now: Date) {
+        wokeAt = now
+        reopenings = 0
+    }
+
     public mutating func reopened(at now: Date) {
         reopenedAt = now
         reopenings += 1
@@ -74,4 +80,10 @@ public struct MirrorHealth: Sendable {
         let patience = min(Self.patience * pow(2, Double(min(reopenings, 10))), Self.longestPatience)
         return patience - now.timeIntervalSince(max(unsent.first, wokeAt, reopenedAt))
     }
+}
+
+extension Date {
+    /// How long ago this was. Forever when it's still to come: the clock was set back, and what
+    /// waits for it to pass would wait that long too.
+    public func age(at now: Date) -> TimeInterval { self > now ? .infinity : now.timeIntervalSince(self) }
 }

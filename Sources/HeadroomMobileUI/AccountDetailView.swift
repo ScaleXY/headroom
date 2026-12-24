@@ -85,7 +85,7 @@ extension Palette {
     /// sessions moved to the Limits card's lane; their count is a chip here.)
     @ViewBuilder
     func pastWeeks(_ accounts: [MergedAccount], now: Date, spacing: CGFloat = 14, title: @escaping (MergedAccount) -> String) -> some View {
-        let weeks = accounts.map { ($0, weeks($0, now: now)) }.filter { !$0.1.collecting }
+        let weeks = accounts.map { ($0, self.weeks($0, now: now)) }.filter { !$0.1.collecting }
         if !weeks.isEmpty {
             Column(spacing) {
                 Line {

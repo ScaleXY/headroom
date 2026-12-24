@@ -61,7 +61,7 @@ public struct RunPublishGate: Sendable {
         let old = published ?? [], new = fresh ?? []
         let namesRemoved = old.contains(where: \.includesNames) && !new.contains(where: \.includesNames)
         let interval = Self.stateChanged(from: old, to: new) ? Self.stateInterval : Self.progressInterval
-        let elapsed = now.timeIntervalSince(lastWrite)
+        let elapsed = lastWrite.age(at: now)
         if force || namesRemoved || elapsed >= interval {
             published = fresh
             lastWrite = now

@@ -50,6 +50,16 @@ import Testing
     #expect(g.tick(temperature: nil) == 1)
 }
 
+// A curve on the GPU's average with the CPU at its limit.
+@Test func governorRunsFlatOutWhileTheOtherHalfIsAtTheLimit() {
+    var g = FanGovernor(curve: FanCurve(minTemp: 50, maxTemp: 80))
+    #expect(g.tick(temperature: 50, hottestAverage: 99) == 0)
+    #expect(g.tick(temperature: 50, hottestAverage: 100) == 1)
+    // Below the min macOS has the fans, and looks after the CPU itself.
+    var h = FanGovernor(curve: FanCurve(minTemp: 50, maxTemp: 80))
+    #expect(h.tick(temperature: 45, hottestAverage: 104) == nil)
+}
+
 @Test func keysRoundTrip() {
     #expect(SMC.Key("F0Ac").description == "F0Ac")
     #expect(SMC.Key("#KEY").code == 0x234B_4559)

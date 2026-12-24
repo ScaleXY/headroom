@@ -87,11 +87,9 @@ struct StoreTests {
         let saver = Coalescer()
         for _ in 0..<3 { saver.schedule(after: .milliseconds(150)) { count.mutate { $0 += 1 } } }
         #expect(saver.isPending)
-        // Wait for the debounced save rather than a fixed sleep: busy CI runners can fire it late.
-        let deadline = ContinuousClock.now + .seconds(10)
-        while count.value == 0, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        // Counted in turns on the main actor, which the saver needs too, not in seconds: on CI the suites
+        // that draw can hold it for twenty of them.
+        for _ in 0..<500 where count.value == 0 { try await Task.sleep(for: .milliseconds(20)) }
         #expect(count.value == 1)
         // Once it ran it can be asked again; once cancelled it doesn't run.
         #expect(!saver.isPending)

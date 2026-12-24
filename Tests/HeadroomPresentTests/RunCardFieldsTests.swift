@@ -298,7 +298,7 @@ private func run(_ id: String = "r", state: TaskRunState = .running, wait: TaskW
         #expect(hero.number == "50" && hero.unit == "%" && hero.label == "1 of 3 tasks · 1 running")
         #expect(hero.side == "~25m" && hero.hourglass)
         // A clock time, as Pace's renewal is.
-        #expect(hero.sideCaption == "done 1:00–1:10 AM" || hero.sideCaption?.hasPrefix("done ") == true)
+        #expect(hero.sideCaption == "done 8:20–8:30 AM")
         #expect(hero.fraction == 0.5)
     }
 
@@ -306,7 +306,32 @@ private func run(_ id: String = "r", state: TaskRunState = .running, wait: TaskW
         let hero = try #require(p.card(run {
             $0.limitOutlook = TaskLimitOutlook(provider: .claude, pauseAt: at(30), resumeAt: at(80), finishAt: at(105))
         }).hero)
-        #expect(hero.side == "~2h" && hero.sideCaption?.hasPrefix("done ~") == true)
+        #expect(hero.side == "~2h" && hero.sideCaption == "done ~9:45 AM")
+    }
+
+    /// The range in seconds as the fold has it, and the clock times it reads as (it's 8:00 AM).
+    @Test(arguments: [(21.0, 28.0, "~25m", "done 8:20–8:30 AM"),     // out to the fives around it
+                      (3, 7, "~5m", "done 8:03–8:07 AM"),            // under ten minutes, as it is
+                      (12, 14, "~13m", "done 8:10–8:15 AM"),
+                      (225, 250, "~4h", "done 11:45 AM–12:10 PM"),   // both meridiems when they differ
+                      (5, 5, "~5m", "done ~8:05 AM")] as [(Double, Double, String, String)])
+    func theFinishIsARangeOfClockTimes(_ low: Double, _ high: Double, _ side: String, _ caption: String) throws {
+        let hero = try #require(p.card(run { $0.etaLowSeconds = low * 60; $0.etaHighSeconds = high * 60 }).hero)
+        #expect(hero.side == side && hero.sideCaption == caption)
+    }
+
+    @Test func aSyncedRunsFinishIsTheMacsClockTimes() {
+        func hero(_ finish: Double, _ low: Double, _ high: Double) -> RunHeroModel? {
+            var d = RunDigest(id: "mac:r", mac: "MacBook Pro", harness: nil, state: .running, waitReason: nil, stale: false,
+                              progress: TaskProgress(done: 0.4, inFlight: 0.2, estimate: 0.5), mustHaves: run().mustHaves, etaSeconds: 1500, tokens: 0,
+                              warning: nil, hasDeclaredTasks: true, startedAt: at(-60), updatedAt: at(-1),
+                              counts: RunCounts.of(run()), title: nil, rows: nil, moreRows: 0, finishedRows: 0, finishedEarlier: 0, lastSeen: nil)
+            (d.finishAt, d.finishLow, d.finishHigh) = (at(finish), at(low), at(high))
+            return p.card(d).hero
+        }
+        #expect(hero(26, 21, 33)?.side == "~26m" && hero(26, 21, 33)?.sideCaption == "done 8:21–8:33 AM")
+        // Past it, there's nothing to say.
+        #expect(hero(-1, -5, 4)?.hourglass == false && hero(-1, -5, 4)?.sideCaption?.hasPrefix("done") != true)
     }
 
     @Test func agentsCountedWithoutAPlanGetNoForecast() throws {

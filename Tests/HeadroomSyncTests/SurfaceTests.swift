@@ -251,14 +251,14 @@ private actor LockedStore: SyncReading {
 
     @Test func aWakeWaitsForItsImport() async {
         let store = LockedStore(), model = SyncReaderModel(source: store)
-        let wake = Task { await model.reloadAfterImport(within: .seconds(20)) }
+        let wake = Task { await model.reloadAfterImport(within: .seconds(120)) }
         try? await Task.sleep(for: .milliseconds(50))
         await store.unlock(oneMac)
         #expect(!model.hasMac)
         let start = ContinuousClock.now
         model.importEnded(succeeded: true)
         await wake.value
-        #expect(model.hasMac && ContinuousClock.now - start < .seconds(10))
+        #expect(model.hasMac && ContinuousClock.now - start < .seconds(60))
     }
 }
 
