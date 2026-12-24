@@ -2,6 +2,7 @@ import BackgroundTasks
 import HeadroomKit
 import HeadroomMobileUI
 import HeadroomSync
+import HeadroomWidgetUI
 import SwiftUI
 import UIKit
 
@@ -70,7 +71,7 @@ final class AppServices {
         model.tracking = liveActivities.tracked
         // A run's activity can only be started from the foreground; a sync's wake keeps it current.
         runActivities.sync(runs, enabled: prefs[.trackRuns] && !demo, canStart: foreground)
-        relay.send(feed)
+        relay.send(feed, sample: demo)
         // Ask for notifications once there's something real to be notified about, not at first launch.
         let ask = !askedForNotifications && foreground && !demo && !reader.accounts.isEmpty
         if ask { askedForNotifications = true }

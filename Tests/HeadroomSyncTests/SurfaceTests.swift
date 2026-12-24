@@ -59,6 +59,136 @@ private func busyFeed(heard: Date = now, sessionUsed: Double = 0.72, account: St
     }
 }
 
+@MainActor @Suite struct FeedWriterTests {
+    /// A writer over a scratch App Group, and what it asked WidgetKit to reload.
+    @MainActor private final class Scratch {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("feed-\(UUID().uuidString)/feed.json")
+        let defaults = MemoryDefaults()
+        var reloads: [String] = []
+        func writer() -> FeedWriter { FeedWriter(url: url, defaults: defaults) { [unowned self] in reloads.append($0) } }
+        deinit { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+    }
+
+    @Test func aFreshLaunchWithNothingNewReloadsNothing() {
+        let s = Scratch()
+        s.writer().write(busyFeed(), foreground: false, now: now)
+        #expect(Set(s.reloads).count == 9 && s.reloads.count == 9)
+        s.reloads = []
+        // iOS started the app again for the next push; the widgets show this already.
+        s.writer().write(busyFeed(heard: now + 60), foreground: false, now: now + 60)
+        #expect(s.reloads.isEmpty)
+        #expect(FeedFile.read(from: s.url)?.generatedAt == now + 60)
+    }
+
+    @Test func widgetsAreToldBeforeTheyCallAnAwakeMacQuiet() {
+        let s = Scratch(), writer = s.writer()
+        writer.write(busyFeed(), foreground: false, now: now)
+        s.reloads = []
+        // Sixteen minutes on, the same numbers from a Mac heard from just now.
+        writer.write(busyFeed(heard: now + 950), foreground: false, now: now + 960)
+        #expect(s.reloads.count == 9)
+        s.reloads = []
+        // A Mac that really is quiet: nothing better to show.
+        writer.write(busyFeed(heard: now + 950, account: "claude:a"), foreground: false, now: now + 3600)
+        #expect(s.reloads.isEmpty)
+    }
+
+    @Test func aSmallChangeWaitsItsTurnAndIsntForgottenByAnotherLaunch() {
+        let s = Scratch()
+        s.writer().write(busyFeed(), foreground: false, now: now)
+        s.reloads = []
+        s.writer().write(busyFeed(sessionUsed: 0.74), foreground: false, now: now + 60)
+        #expect(s.reloads.isEmpty)
+        // That launch ended before the wait did. The next one, with the same numbers, catches up.
+        s.writer().write(busyFeed(heard: now + 1, sessionUsed: 0.74), foreground: false, now: now + 400)
+        #expect(s.reloads.count == 8) // all but Activity, whose tokens didn't move
+        s.reloads = []
+        s.writer().write(busyFeed(sessionUsed: 0.8), foreground: true, now: now + 410)
+        #expect(s.reloads.count == 8)
+    }
+}
+
+@MainActor @Suite struct WatchRelayTests {
+    private func model(_ records: SyncRecords) async -> WatchModel {
+        let m = WatchModel(live: FixtureSyncStore(records), writer: FeedWriter(url: nil, defaults: nil) { _ in })
+        m.reader.clock = { now }
+        await m.reader.reload()
+        return m
+    }
+
+    private func data(_ feed: WidgetFeed) throws -> Data { try SnapshotFile.encoder().encode(feed) }
+
+    private var synced: SyncRecords {
+        var r = SyncRecords()
+        r.devices = [DemoRecords.device("mac", name: "Mac", model: "Mac15,7", now: now - 300, current: ["claude": "a"])]
+        r.live = [Envelope(deviceID: "mac", provider: .claude, accountKey: "a", updatedAt: now - 300, payload: PayloadBuilder.live(
+            reading: LimitReading(provider: .claude, fetchedAt: now - 300, source: .api,
+                                  windows: [LimitWindow(id: "weekly", kind: .weekly, used: 0.4, resetsAt: now + 86400)], accountKey: "a"),
+            history: nil, fault: nil, faultAt: nil, isCurrent: true, email: nil))]
+        return r
+    }
+
+    @Test func aPhoneWithNothingYetDoesntBlankTheWatch() async throws {
+        let m = await model(synced)
+        try m.receive(data(WidgetFeed(generatedAt: now, providers: [])))
+        #expect(m.accounts.count == 1)
+        // And what the phone says once it has imported is taken, though stamped earlier than that.
+        try m.receive(data(busyFeed(heard: now - 60)))
+        #expect(m.feed.providers.first?.week?.left == 0.05)
+    }
+
+    @Test func dataRemovedFromICloudGoesFromTheWatchToo() async throws {
+        let m = await model(SyncRecords())
+        try m.receive(data(busyFeed()))
+        #expect(m.accounts.count == 1)
+        try m.receive(data(WidgetFeed(generatedAt: now + 60, providers: [])))
+        #expect(m.accounts.isEmpty)
+    }
+
+    @Test func realReadingsReplaceThePhonesSampleData() async throws {
+        let m = await model(SyncRecords())
+        try m.receive(data(busyFeed(heard: now, account: "claude:sample")), sample: true)
+        #expect(m.accounts.map(\.key) == ["claude:sample"])
+        // The Mac has been asleep for an hour: its feed is older than the sample's.
+        try m.receive(data(busyFeed(heard: now - 3600)))
+        #expect(m.accounts.map(\.key) == ["claude:a"])
+        // Sample data never stands in for the Watch's own.
+        let own = await model(synced)
+        try own.receive(data(busyFeed(heard: now, account: "claude:sample")), sample: true)
+        #expect(own.accounts.map(\.key) == ["claude:a"])
+    }
+
+    @Test func aRelayedFeedMovesWithTheClock() async throws {
+        let m = await model(SyncRecords())
+        try m.receive(data(busyFeed()))
+        #expect(m.feed.providers[0].session?.isIdle == false)
+        m.reader.clock = { now + 2 * hour }
+        m.reader.tick()
+        #expect(m.feed.providers[0].session?.isIdle == true)
+    }
+
+    @Test func thePhoneSendsWhatTheWatchWouldTake() {
+        var l = RelayLedger()
+        func context(_ at: Date, sample: Bool = false, empty: Bool = false) -> RelayLedger.Context { .init(generatedAt: at, sample: sample, empty: empty) }
+        #expect(l.isNews(context(now)))
+        l.context = context(now)
+        #expect(!l.isNews(context(now)) && l.isNews(context(now + 1)))
+        #expect(l.isNews(context(now - 60, empty: true)))
+        l.context = context(now, empty: true)
+        #expect(!l.isNews(context(now + 60, empty: true)) && l.isNews(context(now - 60)))
+        l.context = context(now, sample: true)
+        #expect(l.isNews(context(now - 3600)))
+    }
+
+    @Test func complicationTransfersKeepSomeForColorChanges() {
+        var l = RelayLedger()
+        (l.colors, l.transferredAt) = ([1], now)
+        #expect(!l.wantsTransfer([1], remaining: 50, now: now + 600) && l.wantsTransfer([1], remaining: 50, now: now + 1900))
+        #expect(!l.wantsTransfer([1], remaining: 8, now: now + 1900) && l.wantsTransfer([2], remaining: 8, now: now + 60))
+        #expect(!l.wantsTransfer([2], remaining: 0, now: now + 60))
+    }
+}
+
 /// A store that fails to open until it's told otherwise.
 private actor LockedStore: SyncReading {
     struct Locked: Error {}

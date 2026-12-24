@@ -16,6 +16,8 @@ struct HeadroomWatchApp: App {
             WatchRootView(model: WatchServices.shared.model)
         }
         .onChange(of: phase) { _, now in if now == .active { Task { await WatchServices.shared.model.reader.reload() } } }
+        // The iPhone sent a feed for the complications: stay awake until it's in.
+        .backgroundTask(.watchConnectivity) { await WatchServices.shared.receiver.receivePending() }
     }
 }
 
@@ -26,8 +28,7 @@ final class WatchDelegate: NSObject, WKApplicationDelegate {
     }
 
     func didReceiveRemoteNotification(_ userInfo: [AnyHashable: Any]) async -> WKBackgroundFetchResult {
-        try? await Task.sleep(for: .seconds(6))
-        await WatchServices.shared.model.reader.reload()
+        await WatchServices.shared.model.reader.reloadAfterImport(within: .seconds(20))
         return .newData
     }
 }
@@ -36,7 +37,7 @@ final class WatchDelegate: NSObject, WKApplicationDelegate {
 final class WatchServices {
     static let shared = WatchServices()
     let model = WatchModel(live: AppGroupMirror.ifSupported())
-    private let receiver: PhoneRelayReceiver
+    let receiver: PhoneRelayReceiver
 
     private init() {
         model.start()
