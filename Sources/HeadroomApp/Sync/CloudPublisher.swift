@@ -449,7 +449,7 @@ final class CloudPublisher {
         }
 
         for (hkey, account) in model.history.accounts where !account.weeks.isEmpty || !account.sessions.isEmpty {
-            guard let (provider, accountKey) = syncAccount(hkey) else { continue }
+            guard let (provider, accountKey) = syncAccount(hkey), !Self.isStale(account, now: now) else { continue }
             let payload = PayloadBuilder.archive(account)
             add(key("archive", provider, accountKey), payload) {
                 try await $0.upsertArchive(deviceID: id, provider: provider, accountKey: accountKey, payload: payload, now: now)
@@ -585,6 +585,7 @@ final class CloudPublisher {
         return model.history.accounts.compactMap { hkey, acct in
             guard let (p, key) = syncAccount(hkey) else { return nil }
             let isCurrent = current[p] == key
+            guard isCurrent || !Self.isStale(acct, now: now) else { return nil }
             let machine = model.faults[p]
             let reading = isCurrent ? machine?.lastGood : nil
             let fault = isCurrent ? machine?.fault : nil
@@ -601,7 +602,7 @@ final class CloudPublisher {
     /// The last 35 days of this Mac's activity by quarter-hour and model, each slot attributed to
     /// the account signed in at the time. Projects never leave the Mac.
     private func activityPayloads(_ model: AppModel, now: Date) -> [ActivityDayKey: ActivityDayPayload] {
-        let since = Int32(ActivitySlot.slot(for: now.addingTimeInterval(-Double(Self.activityDays) * 86400)))
+        let since = Self.firstActivitySlot(now: now)
         let current = currentAccounts(model)
         var merged: [String: (provider: Provider, accountKey: String, slot: ActivitySlot)] = [:]
         // The bucket store also splits by project; projects are summed away here.
@@ -623,6 +624,16 @@ final class CloudPublisher {
 
     /// The first UTC day whose activity is kept, as `floor(epochSeconds / 86400)`.
     static func firstActivityDay(now: Date) -> Int { Int((now.timeIntervalSince1970 / 86400).rounded(.down)) - activityDays }
+
+    /// That day's first slot. The oldest day goes whole or not at all: cut at the hour, it would shrink
+    /// and be sent again every quarter of an hour.
+    static func firstActivitySlot(now: Date) -> Int32 { Int32(firstActivityDay(now: now) * 86400 / ActivitySlot.seconds) }
+
+    /// Nothing heard of the account for `staleAfter`. `collectGarbage` has removed its records, and they stay removed.
+    static func isStale(_ account: AccountHistory, now: Date) -> Bool {
+        let heard = account.windows.values.compactMap(\.samples.last?.time) + [account.weeks.last?.end, account.sessions.last?.resetsAt].compactMap(\.self)
+        return heard.max().map { now.timeIntervalSince($0) > staleAfter } ?? true
+    }
 
     /// `HistoryStore` keys are `provider:accountKey` (or `provider:default`).
     nonisolated static func split(_ key: String) -> (Provider, String?)? {

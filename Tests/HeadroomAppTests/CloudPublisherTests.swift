@@ -133,6 +133,27 @@ import Testing
         try await mac.stop(publisher)
     }
 
+    @Test func anAccountNotHeardOfForMonthsStaysRemoved() async throws {
+        let mac = try Mac(), publisher = mac.publisher()
+        mac.read(.claude, account: "old", used: 0.4, at: Date() - 100 * 86400)
+        mac.read(.claude, account: "recent", used: 0.4, at: Date() - 20 * 86400)
+        mac.read(.claude, used: 0.1)
+        mac.model.settings.syncEnabled = true
+        publisher.follow(mac.model)
+        #expect(try await eventually { try await mac.records().live.count >= 3 })
+        #expect(try await Set(mac.records().live.map(\.accountKey)) == ["me", "recent"])
+        try await mac.stop(publisher)
+    }
+
+    @Test func theOldestDayOfActivityIsTheSameAllDay() {
+        let midnight = Date(timeIntervalSince1970: 20_811 * 86400)
+        for hours in [0, 0.5, 12, 23.9] {
+            let now = midnight + hours * 3600
+            #expect(CloudPublisher.firstActivitySlot(now: now) == (20_811 - 35) * 96)
+            #expect(CloudPublisher.firstActivityDay(now: now) == 20_811 - 35)
+        }
+    }
+
     // MARK: Whether it got there
 
     @Test func syncedMeansICloudHasIt() async throws {
