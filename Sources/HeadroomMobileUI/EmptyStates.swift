@@ -6,6 +6,9 @@ import SwiftUI
 enum EmptyState {
     case loading
     case noICloud
+    case iCloudPaused
+    /// The synced data on this device couldn't be read.
+    case unreadable
     case waitingForMac
     case noAccounts
 
@@ -14,7 +17,10 @@ enum EmptyState {
         if r.isDemo { return r.accounts.isEmpty ? .loading : nil }
         if !r.loaded { return .loading }
         if model.iCloud == .noAccount || model.iCloud == .restricted { return .noICloud }
-        if !r.hasMac { return .waitingForMac }
+        // What's already here stays good while iCloud is away for a moment.
+        if r.accounts.isEmpty, model.iCloud == .paused { return .iCloudPaused }
+        if r.accounts.isEmpty, r.lastError != nil { return .unreadable }
+        if !r.hasMac { return r.awaitingImport ? .loading : .waitingForMac }
         return r.accounts.isEmpty ? .noAccounts : nil
     }
 }
@@ -39,6 +45,12 @@ extension Palette {
                 .buttonStyle(.borderedProminent)
                 #endif
                 explore(model)
+            case .iCloudPaused:
+                title("iCloud isn't ready")
+                detail("You're signed in, but iCloud can't be reached with your Apple Account right now. If this stays, look for a message at the top of Settings.")
+            case .unreadable:
+                title("Couldn't read your synced data")
+                detail("Headroom tries again every minute. If this stays, restart this device.")
             case .waitingForMac:
                 title("Waiting for your Mac")
                 Column(12) {

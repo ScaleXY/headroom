@@ -89,6 +89,7 @@ struct MobileSettingsView: View {
         case .available: model.reader.isDemo ? "Signed in (showing samples)" : "Signed in"
         case .noAccount: "Not signed in"
         case .restricted: "Restricted"
+        case .paused: "Not ready"
         case .unsupported: "Not in this build"
         case .unknown: "Unavailable"
         }

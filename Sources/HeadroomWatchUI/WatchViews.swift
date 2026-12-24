@@ -22,7 +22,7 @@ public struct WatchRootView: View {
             if model.accounts.isEmpty && runs.isEmpty {
                 VStack(spacing: 8) {
                     HeadroomMark(36)
-                    Text(model.reader.loaded ? "Waiting for your Mac" : "Reading from iCloud…").font(.headline)
+                    Text(model.reader.loaded && !model.reader.awaitingImport ? "Waiting for your Mac" : "Reading from iCloud…").font(.headline)
                     Text("Turn on sync in Headroom on your Mac, under Settings → iPhone & Watch.").set(.caption2, .secondary)
                 }
                 .multilineTextAlignment(.center)

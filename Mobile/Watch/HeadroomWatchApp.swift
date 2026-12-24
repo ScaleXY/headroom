@@ -35,7 +35,7 @@ final class WatchDelegate: NSObject, WKApplicationDelegate {
 @MainActor
 final class WatchServices {
     static let shared = WatchServices()
-    let model = WatchModel(live: SyncStore.appGroup())
+    let model = WatchModel(live: AppGroupMirror.ifSupported())
     private let receiver: PhoneRelayReceiver
 
     private init() {

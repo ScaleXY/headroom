@@ -44,7 +44,7 @@ final class AppServices {
     static let refreshTask = "com.scalexy.headroom.refresh"
     static let shared = AppServices()
 
-    let model = MobileModel(live: SyncStore.appGroup())
+    let model = MobileModel(live: AppGroupMirror.ifSupported())
     private let feedWriter = FeedWriter()
     private let liveActivities = LiveActivityController()
     private let runActivities = RunActivityController()
