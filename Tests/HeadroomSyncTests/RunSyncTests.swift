@@ -341,6 +341,37 @@ private struct DevicePayloadBeforeRuns: Decodable {
         #expect(ledger.observe(asking("Tag it too?"), now: now, needsInput: true, finished: true).due.isEmpty)
     }
 
+    /// Two tasks ask at once; a Mac tells of one at a time, the first in the plan.
+    @Test func aQuestionBehindAnotherAlertsOnceNotAgainWhenTheOtherIsAnswered() {
+        func asking(_ text: String, _ asker: String?, active: Date? = nil) -> [RunDigest] {
+            var d = digest("a", .waiting, wait: .input)
+            (d.question, d.macActiveAt) = (.init(text: text, asker: asker), active)
+            return [d]
+        }
+        func due(_ l: inout RunAlertLedger, _ runs: [RunDigest], _ after: TimeInterval = 0) -> Int {
+            l.observe(runs, now: now + after, needsInput: true, finished: true).due.count
+        }
+        var ledger = RunAlertLedger()
+        _ = ledger.observe([], now: now, needsInput: true, finished: true)
+        #expect(due(&ledger, asking("Drop the table?", "Migrate")) == 1)
+        #expect(due(&ledger, asking("Keep the index?", "Inventory")) == 1)
+        // The later one is answered: the first is still there, and has been told.
+        #expect(due(&ledger, asking("Drop the table?", "Migrate")) == 0)
+        // The orchestrator asks one thing at a time: the same words again are a new question.
+        #expect(due(&ledger, asking("Use Bash?", nil)) == 1)
+        #expect(due(&ledger, asking("Use Edit?", nil)) == 1)
+        #expect(due(&ledger, asking("Use Bash?", nil)) == 1)
+        // A held alert replaced before it went out never told anyone.
+        var held = RunAlertLedger()
+        _ = held.observe([], now: now, needsInput: true, finished: true)
+        #expect(due(&held, asking("Drop the table?", "Migrate", active: now)) == 1)
+        #expect(due(&held, asking("Keep the index?", "Inventory", active: now), 10) == 1)
+        #expect(due(&held, asking("Drop the table?", "Migrate", active: now), 20) == 1)
+        // That one went out two minutes on.
+        #expect(due(&held, asking("Keep the index?", "Inventory", active: now), 300) == 1)
+        #expect(due(&held, asking("Drop the table?", "Migrate", active: now), 310) == 0)
+    }
+
     @Test func anAnsweredQuestionsAlertIsCleared() {
         var ledger = RunAlertLedger()
         _ = ledger.observe([], now: now, needsInput: true, finished: true)

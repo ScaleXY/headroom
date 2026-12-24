@@ -28,7 +28,7 @@ public enum DemoRecords {
         let claude = Demo.claudeMockup(now: now), codex = Demo.codexMockup(now: now), earlier = now.addingTimeInterval(-6 * 60)
         let aggregates = Demo.activityAggregates(now: now, pricing: .standard())
         func used(_ provider: Provider, _ key: String, on device: String, scale: Double = 1) {
-            out.activity += activity(aggregates.filter { $0.provider == provider }, key: key, device: device, now: now, scale: scale)
+            out.activity += activity(aggregates.filter { $0.provider == provider }, key: key, device: device, now: device == desktopID ? earlier : now, scale: scale)
         }
         let personal = "claude-demo-personal", work = "claude-demo-work", codexKey = "codex-demo", codexWork = "codex-demo-work"
         var desktop = [Provider.claude.rawValue: scenario == .twoMacs ? personal : work]

@@ -32,10 +32,13 @@ private let linger: TimeInterval = 15 * 60
 public final class LiveActivityController {
     private typealias Session = Activity<SessionActivityAttributes>
     private var alerted: [String: SessionLevel] = [:]
-    /// Account → the reset of the session a person stopped tracking: not started again by itself.
-    private var stopped: [String: Date] = [:]
+    /// Account → the reset of the session a person stopped tracking: not started again by itself. Kept between
+    /// launches: iOS ends the app in the background long before the session is over.
+    private var stopped: [String: Date] { didSet { defaults?.set(stopped, forKey: Self.key) } }
+    private let defaults = UserDefaults(suiteName: FeedFile.appGroup)
+    private static let key = "liveActivity.stopped"
 
-    public init() {}
+    public init() { stopped = defaults?.dictionary(forKey: Self.key) as? [String: Date] ?? [:] }
 
     public var tracked: Set<String> { Set(Session.current.map(\.attributes.accountID)) }
 
