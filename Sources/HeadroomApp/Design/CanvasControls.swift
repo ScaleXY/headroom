@@ -3,294 +3,207 @@ import HeadroomKit
 
 /// A CPU-drawn window surface with clickable regions: the welcome window and Settings share it,
 /// so their segmented controls, switches and buttons look and behave the same.
+///
+/// Controls are laid out as they're drawn: each goes at `y` in the column `x`…`x + w` and moves `y` past itself.
 @MainActor
-class CanvasControlView: NSView {
-    /// Clickable areas from the last draw; the last match wins.
-    var regions: [(rect: CGRect, action: AnyHashable)] = []
-    var hovered: AnyHashable?
-    private var fade: (image: CGImage, start: Date)?
-    private(set) var fadeTimer: Timer?
-
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        wantsLayer = true
-        layerContentsRedrawPolicy = .onSetNeedsDisplay
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
+class CanvasControlView: DrawnView, Painter {
+    struct Region {
+        var rect: CGRect
+        /// The same from one draw to the next, so the control under the pointer stays lit.
+        var id: AnyHashable
+        var act: () -> Void
     }
 
-    required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
-    override var wantsUpdateLayer: Bool { true }
+    /// Clickable areas from the last draw; the last match wins. (They live in the view, so an `act`
+    /// that needs the view must not hold it.)
+    private var regions: [Region] = []
+    var hovered: AnyHashable?
+
+    /// The draw in progress.
+    private var drawing: CGContext?
+    var ctx: CGContext { drawing! }
+    private(set) var t = Theme.dark
+    var x: CGFloat = 0, y: CGFloat = 0, w: CGFloat = 0
+    /// The space below segments, and from the top of one switch row to the next.
+    var segmentGap: CGFloat = 20, rowStep: CGFloat = 48
+
+    override var trackingScope: NSTrackingArea.Options { .activeInKeyWindow }
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
 
-    var theme: Theme { Theme.current(for: effectiveAppearance) }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        needsDisplay = true
-    }
-
     // MARK: Subclass hooks
 
-    func drawContent(_ ctx: CGContext) {}
-    func handle(_ action: AnyHashable) {}
+    func drawContent() {}
+    func perform(_ region: Region) { region.act() }
 
-    // MARK: Drawing
-
-    /// Snapshots the current content and fades it out over the next draw (page changes).
-    func crossfade() {
-        guard window != nil, let image = CPUCanvas.image(for: self, { self.drawContent($0) }) else { return }
-        fade = (image, Date())
-        fadeTimer?.invalidate()
-        let t = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] timer in
-            let fading = MainActor.assumeIsolated {
-                guard let self, let f = self.fade else { return false }
-                if Date().timeIntervalSince(f.start) >= 0.22 { self.fade = nil; self.fadeTimer?.invalidate(); self.fadeTimer = nil }
-                self.needsDisplay = true
-                return true
-            }
-            // The view went away mid-fade (the welcome window closed): nothing else would stop this.
-            if !fading { timer.invalidate() }
-        }
-        RunLoop.main.add(t, forMode: .common)
-        fadeTimer = t
-    }
-
-    override func updateLayer() {
-        let alpha = fade.map { 1 - min(1, Date().timeIntervalSince($0.start) / 0.22) }
-        CPUCanvas.update(self) { ctx in
-            self.regions.removeAll()
-            self.drawContent(ctx)
-            if let f = self.fade, let a = alpha {
-                ctx.saveGState()
-                ctx.setAlpha(CGFloat(a * a))
-                ctx.translateBy(x: 0, y: self.bounds.height)
-                ctx.scaleBy(x: 1, y: -1)
-                ctx.draw(f.image, in: CGRect(origin: .zero, size: self.bounds.size))
-                ctx.restoreGState()
-            }
-        }
+    override func render(_ ctx: CGContext) {
+        regions.removeAll()
+        drawing = ctx
+        t = theme
+        drawContent()
+        // Not kept: it holds the whole bitmap.
+        drawing = nil
     }
 
     /// Drops the drawn image (about 10 MB for Settings at 2x) while the window is closed.
     /// `updateLayer()` draws it again.
     func releaseBacking() {
-        fade = nil
-        fadeTimer?.invalidate()
-        fadeTimer = nil
+        stopFade()
         layer?.contents = nil
     }
 
     // MARK: Input
 
-    func hit(_ rect: CGRect, _ action: some Hashable) { regions.append((rect, AnyHashable(action))) }
-    func isHovered(_ action: some Hashable) -> Bool { hovered == AnyHashable(action) }
+    func hit(_ rect: CGRect, _ id: some Hashable, _ act: @escaping () -> Void) { regions.append(Region(rect: rect, id: id, act: act)) }
+
+    private func region(at p: CGPoint) -> Region? { regions.last { $0.rect.contains(p) } }
+
+    private func hover(_ id: AnyHashable?) {
+        if id != hovered { hovered = id; needsDisplay = true }
+    }
 
     override func mouseMoved(with event: NSEvent) {
-        let p = convert(event.locationInWindow, from: nil)
-        let h = regions.last { $0.rect.contains(p) }?.action
-        if h != hovered { hovered = h; needsDisplay = true }
+        let p = point(event), id = region(at: p)?.id
+        hover(id)
         // Text fields keep their own I-beam.
-        if h != nil { NSCursor.pointingHand.set() } else if !subviews.contains(where: { !$0.isHidden && $0.frame.contains(p) }) { NSCursor.arrow.set() }
+        if id != nil { NSCursor.pointingHand.set() } else if !subviews.contains(where: { !$0.isHidden && $0.frame.contains(p) }) { NSCursor.arrow.set() }
     }
 
     override func mouseExited(with event: NSEvent) {
-        if hovered != nil { hovered = nil; needsDisplay = true }
+        hover(nil)
         NSCursor.arrow.set()
     }
 
     override func mouseDown(with event: NSEvent) {
-        let p = convert(event.locationInWindow, from: nil)
-        guard let action = regions.last(where: { $0.rect.contains(p) })?.action else {
+        guard let region = region(at: point(event)) else {
             window?.makeFirstResponder(self)
             window?.performDrag(with: event)
             return
         }
-        handle(action)
+        perform(region)
         needsDisplay = true
     }
 
     // MARK: Controls
 
     /// A small uppercase section label.
-    func sectionLabel(_ s: String, x: CGFloat, y: CGFloat, ctx: CGContext) {
-        Text(s, F.sf(9.5, 700), theme.muted2, kern: 0.9).draw(x: x + 1, capCenter: y + 4, in: ctx)
+    func label(_ s: String) {
+        text(s, F.sf(9.5, 700), t.muted2, x: x + 1, mid: y + 4, kern: 0.9)
+        y += 14
     }
 
     /// Pill segments whose widths follow their labels, then share the spare room evenly.
-    func segmented(_ items: [String], selected: Int, x: CGFloat, y: CGFloat, w: CGFloat, actions: [AnyHashable], enabled: Bool = true, ctx: CGContext) {
-        let t = theme
-        let r = CGRect(x: x, y: y, width: w, height: 30)
-        ctx.withState {
-            if !enabled { ctx.setAlpha(0.4); ctx.beginTransparencyLayer(auxiliaryInfo: nil) }
-            let track = rounded(r, 10)
-            ctx.fill(track, t.segmentTrack)
-            if t.isDark { ctx.innerStroke(track, t.segmentTrackBorder, width: 0.5) }
-            let font = F.sf(12, 600)
-            let natural = items.map { Text($0, font, .black).width + 16 }
-            let spare = max(0, (w - 4) - natural.reduce(0, +)) / CGFloat(items.count)
+    func segmented<V: Hashable>(_ options: [V], _ title: (V) -> String, selected: V?, enabled: Bool = true, gap: CGFloat? = nil,
+                                pick: @escaping (V) -> Void) {
+        let r = CGRect(x, y, w, 30), font = F.sf(12, 600)
+        dimmed(enabled ? nil : 0.4) {
+            segmentTrack(r)
+            let natural = options.map { Text(title($0), font, .black).width + 16 }
+            let spare = max(0, (w - 4) - natural.reduce(0, +)) / CGFloat(options.count)
             var sx = r.minX + 2
-            for (i, item) in items.enumerated() {
-                let sw = natural[i] + spare
-                let seg = CGRect(x: sx, y: r.minY + 2, width: sw, height: r.height - 4)
-                if i == selected {
-                    let s = rounded(seg, 8)
-                    ctx.withState {
-                        ctx.setShadow(offset: CGSize(width: 0, height: -1), blur: 3, color: (t.isDark ? black(0.35) : black(0.12)).cgColor)
-                        ctx.fill(s, t.isDark ? rgb(0x2E2F34) : .white)
-                    }
-                    ctx.fillVertical(s, t.segmentOnTop, t.segmentOnBottom)
-                } else if enabled && hovered == actions[i] {
-                    ctx.fill(rounded(seg, 8), t.isDark ? white(0.04) : white(0.5))
-                }
-                Text(item, font, t.ink.fade(i == selected ? 1 : 0.55)).draw(x: seg.midX, capCenter: seg.midY, align: .center, in: ctx)
-                if enabled { regions.append((seg, actions[i])) }
-                sx += sw
+            for (option, width) in zip(options, natural) {
+                let seg = CGRect(sx, r.minY + 2, width + spare, r.height - 4), on = option == selected
+                if on { raisedSegment(seg) } else if enabled, hovered == AnyHashable(option) { ctx.fill(rounded(seg, 8), white(t.isDark ? 0.04 : 0.5)) }
+                text(title(option), font, t.ink.fade(on ? 1 : 0.55), x: seg.midX, mid: seg.midY, .center)
+                if enabled { hit(seg, option) { pick(option) } }
+                sx += seg.width
             }
-            if !enabled { ctx.endTransparencyLayer() }
         }
+        y += r.height + (gap ?? segmentGap)
     }
 
     /// A title, a line of detail and a switch on the right; the whole row toggles.
-    func toggleRow(_ title: String, _ detail: String, on: Bool, action: some Hashable, x: CGFloat, y: CGFloat, w: CGFloat,
-                   enabled: Bool = true, ctx: CGContext) {
-        let t = theme
-        let r = CGRect(x: x, y: y, width: w, height: 40)
-        ctx.withState {
-            if !enabled { ctx.setAlpha(0.4); ctx.beginTransparencyLayer(auxiliaryInfo: nil) }
-            if enabled && isHovered(action) { ctx.fill(rounded(r.insetBy(dx: -8, dy: -2), 10), t.isDark ? white(0.035) : black(0.025)) }
-            Text(title, F.sf(13, 600), t.ink).draw(x: x, capCenter: r.minY + 12, in: ctx)
-            Text(detail, F.sf(12), t.muted).draw(x: x, capCenter: r.minY + 30, in: ctx)
-            drawSwitch(on: on, rect: CGRect(x: r.maxX - 36, y: r.midY - 11, width: 36, height: 22), ctx: ctx)
-            if !enabled { ctx.endTransparencyLayer() }
+    func toggle(_ title: String, _ detail: String, on: Bool, enabled: Bool = true, flip: @escaping () -> Void) {
+        let r = CGRect(x, y, w, 40), zone = r.insetBy(dx: -8, dy: -2)
+        dimmed(enabled ? nil : 0.4) {
+            if enabled, hovered == AnyHashable(title) { ctx.fill(rounded(zone, 10), t.tint(0.035, 0.025)) }
+            text(title, F.sf(13, 600), x: x, mid: r.minY + 12)
+            text(detail, F.sf(12), t.muted, x: x, mid: r.minY + 30)
+            drawSwitch(on: on, right: r.maxX, mid: r.midY)
         }
-        if enabled { hit(r.insetBy(dx: -8, dy: -2), action) }
+        if enabled { hit(zone, title, flip) }
+        y += rowStep
     }
 
-    func drawSwitch(on: Bool, rect: CGRect, ctx: CGContext) {
-        let t = theme
-        let track = rounded(rect, rect.height / 2)
+    func drawSwitch(on: Bool, right: CGFloat, mid: CGFloat) {
+        let rect = CGRect(right - 36, mid - 11, 36, 22), track = rounded(rect, 11)
         if on {
             let c = t.pacing(.plenty)
             ctx.glow(track, color: c.glow.fade(0.7), blur: 8, base: c.bottom)
             ctx.fillVertical(track, c.top, c.bottom)
         } else {
-            ctx.fill(track, t.isDark ? white(0.13) : black(0.11))
-            ctx.innerStroke(track, t.isDark ? white(0.06) : black(0.04), width: 0.5)
+            ctx.box(rect, 11, t.tint(0.13, 0.11), stroke: t.tint(0.06, 0.04))
         }
-        let d = rect.height - 4
-        let knob = CGRect(x: on ? rect.maxX - 2 - d : rect.minX + 2, y: rect.minY + 2, width: d, height: d)
-        let k = CGMutablePath(); k.addEllipse(in: knob)
-        ctx.withState {
-            ctx.setShadow(offset: CGSize(width: 0, height: -1), blur: 3, color: black(0.3).cgColor)
-            ctx.fill(k, .white)
-        }
-    }
-
-    func drawCheck(on: Bool, center c: CGPoint, tint: NSColor, ctx: CGContext) {
-        let t = theme
-        let r = CGRect(x: c.x - 11, y: c.y - 11, width: 22, height: 22)
-        let circle = CGMutablePath(); circle.addEllipse(in: r)
-        if on {
-            // No glow: the tint is a provider tone, and tones never glow (redesign §2 rule 6).
-            ctx.fill(circle, tint)
-            let tick = CGMutablePath()
-            tick.move(to: CGPoint(x: c.x - 5, y: c.y + 0.5))
-            tick.addLine(to: CGPoint(x: c.x - 1.5, y: c.y + 4))
-            tick.addLine(to: CGPoint(x: c.x + 5.5, y: c.y - 4))
-            ctx.stroke(tick, .white, width: 2.2, cap: .round, join: .round)
-        } else {
-            ctx.stroke(CGPath(ellipseIn: r.insetBy(dx: 0.75, dy: 0.75), transform: nil), t.isDark ? white(0.25) : black(0.2), width: 1.5)
-        }
+        ctx.fill(oval(CGRect(on ? rect.maxX - 20 : rect.minX + 2, rect.minY + 2, 18, 18)), .white, shadow: black(0.3), blur: 3, dy: 1)
     }
 
     enum ButtonStyle { case primary, plain, tinted }
 
     /// A button right-aligned at `right`: primary (ink pill), plain (text) or tinted (soft pill). Returns its rect.
+    /// `id` is for a button whose title changes, or isn't the only one with it.
     @discardableResult
-    func button(_ title: String, right: CGFloat, mid: CGFloat, style: ButtonStyle, enabled: Bool = true, height: CGFloat = 34,
-                action: some Hashable, ctx: CGContext) -> CGRect {
-        let t = theme
-        let font = F.sf(height < 30 ? 12 : 13, 650)
-        let label = Text(title, font, .black)
-        let padX: CGFloat = height < 30 ? 24 : 36
-        let r = CGRect(x: right - label.width - padX, y: mid - height / 2, width: label.width + padX, height: height)
-        let shape = rounded(r, height < 30 ? 8.5 : 11)
-        let hover = isHovered(action) && enabled
+    func button(_ title: String, id: AnyHashable? = nil, right: CGFloat, mid: CGFloat, style: ButtonStyle = .tinted, enabled: Bool = true,
+                height: CGFloat = 28, act: @escaping () -> Void) -> CGRect {
+        let small = height < 30, id = id ?? AnyHashable(title)
+        let font = F.sf(small ? 12 : 13, 650), width = Text(title, font, .black).width, pad: CGFloat = small ? 24 : 36
+        let r = CGRect(right - width - pad, mid - height / 2, width + pad, height), radius: CGFloat = small ? 8.5 : 11
+        let shape = rounded(r, radius), hover = enabled && hovered == id
+        func name(_ ink: NSColor) { text(title, font, ink, x: r.midX, mid: r.midY, .center) }
         switch style {
         case .primary:
-            let (top, bottom, ink): (NSColor, NSColor, NSColor) = t.isDark
-                ? (white(hover ? 1 : 0.97), rgb(hover ? 0xE2E4EA : 0xD3D6DD), rgb(0x16171B))
-                : (rgb(hover ? 0x3A3C42 : 0x2C2E33), rgb(0x16171B), white(1))
-            ctx.withState {
-                ctx.setAlpha(enabled ? 1 : 0.35)
-                ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-                ctx.withState {
-                    ctx.setShadow(offset: CGSize(width: 0, height: -3), blur: 10, color: black(t.isDark ? 0.4 : 0.18).cgColor)
-                    ctx.fill(shape, bottom)
-                }
+            let (top, bottom) = t.isDark ? (white(hover ? 1 : 0.97), rgb(hover ? 0xE2E4EA : 0xD3D6DD))
+                : (rgb(hover ? 0x3A3C42 : 0x2C2E33), rgb(0x16171B))
+            ctx.layer(alpha: enabled ? 1 : 0.35) {
+                ctx.fill(shape, bottom, shadow: black(t.isDark ? 0.4 : 0.18), blur: 10, dy: 3)
                 ctx.fillVertical(shape, top, bottom)
-                Text(title, font, ink).draw(x: r.midX, capCenter: r.midY, align: .center, in: ctx)
-                ctx.endTransparencyLayer()
+                name(t.hex(0x16171B, 0xFFFFFF))
             }
         case .tinted:
-            ctx.withState {
-                ctx.setAlpha(enabled ? 1 : 0.4)
-                ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-                ctx.withState {
-                    if !t.isDark { ctx.setShadow(offset: CGSize(width: 0, height: -1), blur: 2, color: black(0.08).cgColor) }
-                    ctx.fill(shape, t.isDark ? white(hover ? 0.13 : 0.09) : (hover ? rgb(0xFAFAFC) : .white))
-                }
-                ctx.innerStroke(shape, t.isDark ? white(0.08) : black(0.07), width: 0.5)
-                Text(title, font, t.ink).draw(x: r.midX, capCenter: r.midY, align: .center, in: ctx)
-                ctx.endTransparencyLayer()
+            ctx.layer(alpha: enabled ? 1 : 0.4) {
+                ctx.box(r, radius, t.isDark ? white(hover ? 0.13 : 0.09) : rgb(hover ? 0xFAFAFC : 0xFFFFFF), stroke: t.tint(0.08, 0.07),
+                        shadow: t.isDark ? nil : black(0.08), blur: 2, dy: 1)
+                name(t.ink)
             }
         case .plain:
-            if hover { ctx.fill(shape, t.isDark ? white(0.07) : black(0.05)) }
-            Text(title, font, t.muted).draw(x: r.midX, capCenter: r.midY, align: .center, in: ctx)
+            if hover { ctx.fill(shape, t.tint(0.07, 0.05)) }
+            name(t.muted)
         }
-        if enabled { hit(r, action) }
+        if enabled { hit(r, id, act) }
         return r
     }
 
-    /// A provider choice: brand tile, name, a status line and a check. The whole card toggles.
-    func providerCard(_ p: Provider, on: Bool, status: (text: String, good: Bool?), rect r: CGRect, action: some Hashable, ctx: CGContext) {
-        let t = theme
-        let hover = isHovered(action)
-        let shape = rounded(r, 16)
-        let tone = t.providerTone(p)
-        ctx.fill(shape, t.isDark ? white(hover ? 0.07 : 0.045) : (hover ? rgb(0xFAFAFC) : .white))
-        if on {
-            // A tone signature, never a glow (redesign §2 rules 6 and 7).
-            ctx.innerStroke(shape, tone.fade(t.isDark ? 0.75 : 0.6), width: 1.5)
-        } else {
-            ctx.innerStroke(shape, t.isDark ? white(0.08) : black(0.08), width: 1)
-        }
-        let side = min(40, r.height - 24)
-        BrandMark.drawTile(p, in: CGRect(x: r.minX + 16, y: r.midY - side / 2, width: side, height: side), theme: t, ctx: ctx)
-        let tx = r.minX + 16 + side + 14
-        Text(p.toolName, F.sf(14.5, 650), t.ink, kern: -0.1).draw(x: tx, capCenter: r.midY - 9, in: ctx)
-        let sc: NSColor = status.good == true ? t.ok : (status.good == false ? t.amber : t.muted2)
-        drawStatusDot(center: CGPoint(x: tx + 3, y: r.midY + 11), color: sc, ctx: ctx)
-        Text(status.text, F.sf(12, 500), t.muted).draw(x: tx + 13, capCenter: r.midY + 11, in: ctx)
-        drawCheck(on: on, center: CGPoint(x: r.maxX - 26, y: r.midY), tint: tone, ctx: ctx)
-        hit(r, action)
+    /// A card's surface, outlined in `edge` when it stands out, and lit from its corner in `wash`.
+    func cardSurface(_ r: CGRect, _ fill: NSColor, wash: NSColor? = nil, edge: NSColor?) {
+        ctx.fill(rounded(r, 16), fill)
+        if let wash { ctx.fillRadial(in: rounded(r, 16), center: r.origin, radii: CGSize(width: 260, height: 140), color: wash, fadeAt: 0.8) }
+        ctx.innerStroke(rounded(r, 16), edge ?? t.tint(0.08, 0.08), width: edge == nil ? 1 : 1.5)
     }
 
-    /// An SF Symbol, tinted, drawn into the canvas.
-    static func drawSymbol(_ name: String, in rect: CGRect, color: NSColor, weight: NSFont.Weight = .semibold, ctx: CGContext) {
-        let config = NSImage.SymbolConfiguration(pointSize: rect.height, weight: weight).applying(.init(paletteColors: [color]))
-        guard let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(config) else { return }
-        // Fit the symbol's own aspect inside the box.
-        let s = image.size
-        let k = min(rect.width / max(s.width, 1), rect.height / max(s.height, 1))
-        let box = CGRect(x: rect.midX - s.width * k / 2, y: rect.midY - s.height * k / 2, width: s.width * k, height: s.height * k)
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
-        image.draw(in: box, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-        NSGraphicsContext.restoreGraphicsState()
+    /// A card's name over its status, beside a tile of `side` at its left.
+    func cardText(_ title: String, _ status: String, _ color: NSColor, in r: CGRect, side: CGFloat = 40, lift: CGFloat = 10) {
+        let left = r.minX + 16 + side + 14
+        text(title, F.sf(14.5, 650), x: left, mid: r.midY - lift, kern: -0.1)
+        dot(color, x: left + 3, mid: r.midY + 11)
+        text(status, F.sf(12, 500), t.muted, x: left + 13, mid: r.midY + 11)
+    }
+
+    /// A provider choice: brand tile, name, a status line and a check. The whole card toggles.
+    func providerCard(_ p: Provider, on: Bool, status: (text: String, good: Bool?), height: CGFloat, flip: @escaping () -> Void) {
+        let r = CGRect(x, y, w, height), tone = t.providerTone(p), hover = hovered == AnyHashable(p), side = min(40, height - 24)
+        // A tone signature, never a glow (redesign §2 rules 6 and 7).
+        cardSurface(r, t.isDark ? white(hover ? 0.07 : 0.045) : rgb(hover ? 0xFAFAFC : 0xFFFFFF), edge: on ? tone.fade(t.isDark ? 0.75 : 0.6) : nil)
+        tile(p, in: r.icon(16, side))
+        cardText(p.toolName, status.text, status.good.map { $0 ? t.ok : t.amber } ?? t.muted2, in: r, side: side, lift: 9)
+        let c = CGPoint(x: r.maxX - 26, y: r.midY)
+        if on {
+            ctx.fill(circle(c, 11), tone)
+            ctx.stroke(polyline([(c.x - 5, c.y + 0.5), (c.x - 1.5, c.y + 4), (c.x + 5.5, c.y - 4)]), .white, width: 2.2, cap: .round, join: .round)
+        } else {
+            ctx.stroke(circle(c, 10.25), t.tint(0.25, 0.2), width: 1.5)
+        }
+        hit(r, p, flip)
+        y += height
     }
 }
 
@@ -301,18 +214,14 @@ enum ProviderStatusLine {
 
     static func text(_ p: Provider, state: State?, enabled: Bool) -> (text: String, good: Bool?) {
         switch state {
-        case .signedIn(let plan)?:
-            // Antigravity doesn't say which Google AI plan it's on: the plan comes from Settings.
-            if p == .gemini, plan == nil { return ("Signed in · choose your plan in Advanced", true) }
-            return ("Signed in" + (plan.map { " · \($0)" } ?? ""), true)
-        case .fault(let f)?:
-            switch f {
-            case .cliMissing: return ("Not found on this Mac", false)
-            case .signedOut: return ("Found · signed out", false)
-            case .apiKeyLogin where p == .gemini: return ("Gemini API key · no plan limits", nil)
-            case .enterprise, .apiKeyLogin: return ("No plan limits · cost only", nil)
-            default: return ("Found · will retry", nil)
-            }
+        // Antigravity doesn't say which Google AI plan it's on: the plan comes from Settings.
+        case .signedIn(nil) where p == .gemini: return ("Signed in · choose your plan in Advanced", true)
+        case .signedIn(let plan): return ("Signed in" + (plan.map { " · \($0)" } ?? ""), true)
+        case .fault(.cliMissing): return ("Not found on this Mac", false)
+        case .fault(.signedOut): return ("Found · signed out", false)
+        case .fault(.apiKeyLogin) where p == .gemini: return ("Gemini API key · no plan limits", nil)
+        case .fault(.enterprise), .fault(.apiKeyLogin): return ("No plan limits · cost only", nil)
+        case .fault: return ("Found · will retry", nil)
         case nil: break
         }
         let dir = switch p {
@@ -321,15 +230,12 @@ enum ProviderStatusLine {
         case .gemini: ".gemini/antigravity-cli"
         }
         let home = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(dir)
-        if FileManager.default.fileExists(atPath: home.path) {
-            return (enabled ? "Found · reading limits…" : "Found on this Mac", nil)
-        }
-        return ("Not set up yet · add it any time", nil)
+        guard FileManager.default.fileExists(atPath: home.path) else { return ("Not set up yet · add it any time", nil) }
+        return (enabled ? "Found · reading limits…" : "Found on this Mac", nil)
     }
 
     static func state(_ p: Provider, model: AppModel?) -> State? {
-        guard let model else { return nil }
-        if let r = model.faults[p]?.lastGood { return .signedIn(plan: r.plan?.pill) }
-        return model.faults[p]?.fault.map { .fault($0) }
+        let known = model?.faults[p]
+        return known?.lastGood.map { .signedIn(plan: $0.plan?.pill) } ?? known?.fault.map(State.fault)
     }
 }

@@ -3,7 +3,6 @@ import Foundation
 import Testing
 @testable import HeadroomApp
 import HeadroomKit
-import HeadroomPresent
 
 /// The Limits card's chart with its lane: measured and drawn heights agree, and lane bars hover.
 @MainActor @Suite struct LimitsCardTests {
@@ -11,12 +10,12 @@ import HeadroomPresent
     let width: CGFloat = 348
 
     func drawn(_ m: PaceCardModel, theme: Theme = .dark) -> (measured: CGFloat, drawn: CGFloat, out: RenderOutput) {
-        let measured = PaceCardRenderer.draw(m, origin: .zero, width: width, theme: theme, ctx: nil)
+        let measured = Canvas(nil, theme, w: width).paceCard(m)
         let out = RenderOutput()
         let space = CGColorSpace(name: CGColorSpace.sRGB)!
         let ctx = CGContext(data: nil, width: Int(width), height: Int(measured) + 1, bitsPerComponent: 8, bytesPerRow: 0, space: space,
                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-        let drawn = PaceCardRenderer.draw(m, origin: .zero, width: width, theme: theme, ctx: ctx, out: out)
+        let drawn = Canvas(ctx, theme, out, w: width).paceCard(m)
         return (measured, drawn, out)
     }
 
@@ -42,7 +41,7 @@ import HeadroomPresent
 
     /// A caption steps down to a shorter form rather than being cut with an ellipsis.
     @Test func captionsAreNeverCutShort() throws {
-        let inner = (PopoverChrome.width - PopoverChrome.pad * 2) - PaceCardRenderer.padX * 2
+        let inner = (PopoverChrome.width - PopoverChrome.pad * 2) - 28
         let rect = CGRect(x: 0, y: 0, width: inner, height: CGFloat(Reservoir.height))
         for s in Demo.everyLimitScenarios(now: Demo.now) {
             for input in s.inputs {
@@ -72,7 +71,7 @@ import HeadroomPresent
     /// With the real fonts at the popover's width: at every level the number and its line stay on
     /// one side of the fill's edge, and clear of the renewal tag.
     @Test func reservoirTextNeverCrossesTheEdge() throws {
-        let inner = (PopoverChrome.width - PopoverChrome.pad * 2) - PaceCardRenderer.padX * 2
+        let inner = (PopoverChrome.width - PopoverChrome.pad * 2) - 28
         let rect = CGRect(x: 0, y: 0, width: inner, height: CGFloat(Reservoir.height))
         var hero = try #require(presenter.paceCard(Demo.state(.claude, used: 0.18, elapsedH: 148, now: Demo.now)).hero)
         for (renewIn, renewAt) in [("3 days", "Fri 2 PM"), ("20 hours", "tomorrow 6 AM"), ("45 min", "today 10:45 AM"), ("23 hours", "tomorrow 11:30 PM")] {
@@ -100,7 +99,7 @@ import HeadroomPresent
         let tall = drawn(with).measured
         with.lane = nil
         let short = drawn(with).measured
-        let inner = width - PaceCardRenderer.padX * 2
+        let inner = width - 28
         #expect(abs((tall - short) - (GlideChartRenderer.height(width: inner, lane: true) - GlideChartRenderer.height(width: inner))) < 0.001)
     }
 

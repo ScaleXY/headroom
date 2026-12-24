@@ -63,6 +63,10 @@ public struct PacingAnalysis: Codable, Sendable, Hashable {
 
     public var isMonthly: Bool { duration >= PacingPolicy.standard.monthlyWindow }
 
+    /// When it runs out at the rate the chart projects, if that's before it renews: a heavy stretch
+    /// right now ends where it ends, not where the 24-hour average does.
+    public var runsOutAt: Date? { recentRunOut ?? projectedRunOut.flatMap { $0 < resetsAt ? $0 : nil } }
+
     /// Burn the user must hold to land exactly at zero on renewal, per hour.
     public var requiredBurnPerHour: Double {
         timeLeft > 0 ? remaining / (timeLeft / 3600) : .infinity
@@ -91,50 +95,24 @@ public enum PacingEngine {
         let r = 1 - used
         let timeLeft = max(0, resetsAt.timeIntervalSince(now))
 
-        let s: Double
-        if timeLeft < policy.lastHour {
-            s = r > 0 ? .infinity : 0
-        } else {
-            s = r / tau
-        }
+        let s = timeLeft < policy.lastHour ? (r > 0 ? .infinity : 0) : r / tau
 
         let burn = burnRate(samples: samples, currentUsed: used, windowStart: windowStart, now: now, policy: policy)
-        var projectedRunOut: Date?
-        var unused: Double?
-        if let burn {
-            if r <= 0 {
-                projectedRunOut = now
-            } else if burn > 0 {
-                projectedRunOut = now.addingTimeInterval(r / burn * 3600)
-            }
-            unused = max(0, r - burn * timeLeft / 3600)
-        }
+        let projectedRunOut = burn.flatMap { r <= 0 ? now : $0 > 0 ? now.addingTimeInterval(r / $0 * 3600) : nil }
         let recentBurn = burnRate(samples: samples, currentUsed: used, windowStart: windowStart, now: now, policy: policy,
                                   lookback: policy.recentLookback, minHistory: policy.recentMinHistory)
-        var recentRunOut: Date?
-        if let recentBurn, recentBurn > 0, r > 0, recentBurn > (burn ?? 0) * policy.recentFactor {
-            let out = now.addingTimeInterval(r / recentBurn * 3600)
-            if out < resetsAt { recentRunOut = out }
+        let recentRunOut = recentBurn.flatMap { recent -> Date? in
+            guard recent > 0, r > 0, recent > (burn ?? 0) * policy.recentFactor else { return nil }
+            let out = now.addingTimeInterval(r / recent * 3600)
+            return out < resetsAt ? out : nil
         }
 
-        let raw: PacingState
-        let rule: PacingRule
-        var state: PacingState
-        if used >= 1 {
-            raw = .veryTight
-            state = .veryTight
-            rule = .exhausted
-        } else {
-            raw = policy.classify(multiple: s, remaining: r)
-            state = raw
-            var fired = false
-            if let runOut = projectedRunOut, runOut < resetsAt.addingTimeInterval(-policy.projectionMargin(timeLeft: timeLeft)) {
-                fired = true
-                state = max(raw, .tight)
-            }
-            // The projection's sentence wins whenever it fired and S alone did not already say "very tight".
-            rule = fired && raw <= .tight ? .projection : .sustainable
-        }
+        let exhausted = used >= 1
+        let raw = exhausted ? .veryTight : policy.classify(multiple: s, remaining: r)
+        let fired = !exhausted && projectedRunOut.map { $0 < resetsAt.addingTimeInterval(-policy.projectionMargin(timeLeft: timeLeft)) } ?? false
+        let state = fired ? max(raw, .tight) : raw
+        // The projection's sentence wins whenever it fired and S alone did not already say "very tight".
+        let rule: PacingRule = exhausted ? .exhausted : fired && raw <= .tight ? .projection : .sustainable
 
         return PacingAnalysis(
             windowStart: windowStart,
@@ -153,7 +131,7 @@ public enum PacingEngine {
             projectedRunOut: projectedRunOut,
             recentBurnPerHour: recentBurn,
             recentRunOut: recentRunOut,
-            projectedUnusedAtReset: unused,
+            projectedUnusedAtReset: burn.map { max(0, r - $0 * timeLeft / 3600) },
             evenRunOut: now.addingTimeInterval(max(0, r) * duration),
             cells: cells(remaining: r),
             hourglass: state == .plenty && timeLeft < policy.hourglassHorizon,

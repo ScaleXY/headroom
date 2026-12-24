@@ -2,8 +2,14 @@ import AppKit
 import Foundation
 import Testing
 @testable import HeadroomApp
-import HeadroomKit
-import HeadroomPresent
+@testable import HeadroomKit
+
+/// How far down `draw` gets in a 360 pt column from the top of `ctx`, or while measuring.
+@MainActor func height(on ctx: CGContext?, _ theme: Theme, _ out: RenderOutput?, _ draw: (Canvas) -> Void) -> CGFloat {
+    let c = Canvas(ctx, theme, out, w: 360)
+    draw(c)
+    return c.y
+}
 
 /// The Runs tab: one list (a lead card, then two-line rows) whose every line opens the run's own page.
 @MainActor @Suite struct RunsTabTests {
@@ -20,10 +26,10 @@ import HeadroomPresent
     /// Draws the list offscreen: its measured and drawn heights and the regions it recorded.
     func list(_ page: RunsPageModel, showFinished: Bool = false) -> (measured: CGFloat, drawn: CGFloat, regions: [HitRegion]) {
         let out = RenderOutput()
-        let measured = RunListRenderer.drawPage(page, showFinished: showFinished, origin: .zero, width: 360, theme: .dark, ctx: nil)
+        let measured = height(on: nil, .dark, nil) { $0.runList(page, showFinished: showFinished) }
         var drawn: CGFloat = 0
         _ = renderImage(size: CGSize(width: 400, height: 2400), scale: 1) { ctx in
-            drawn = RunListRenderer.drawPage(page, showFinished: showFinished, origin: .zero, width: 360, theme: .dark, ctx: ctx, out: out)
+            drawn = height(on: ctx, .dark, out) { $0.runList(page, showFinished: showFinished) }
         }
         return (measured, drawn, out.regions)
     }
@@ -31,10 +37,10 @@ import HeadroomPresent
     /// Draws a run's page offscreen.
     func runPage(_ card: RunCardModel, _ style: RunPageStyle, theme: Theme = .dark) -> (measured: CGFloat, drawn: CGFloat, regions: [HitRegion]) {
         let out = RenderOutput()
-        let measured = RunPageRenderer.draw(card, style: style, origin: .zero, width: 360, theme: theme, ctx: nil)
+        let measured = height(on: nil, theme, nil) { $0.runPage(card, style: style) }
         var drawn: CGFloat = 0
         _ = renderImage(size: CGSize(width: 400, height: 1600), scale: 1) { ctx in
-            drawn = RunPageRenderer.draw(card, style: style, origin: .zero, width: 360, theme: theme, ctx: ctx, out: out)
+            drawn = height(on: ctx, theme, out) { $0.runPage(card, style: style) }
         }
         return (measured, drawn, out.regions)
     }

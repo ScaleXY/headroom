@@ -10,11 +10,6 @@ extension LenientStringEnum {
     public init(from decoder: Decoder) throws {
         self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .fallback
     }
-
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.singleValueContainer()
-        try c.encode(rawValue)
-    }
 }
 
 /// Who wrote an event.
@@ -49,11 +44,6 @@ public enum TaskEffort {
         guard let v = Double(t), v.isFinite, v > 0 else { return nil }
         return v
     }
-
-    /// `m` for 4, `3` for 3: the size name when there is one.
-    public static func label(_ weight: Double) -> String {
-        sizes.first { $0.weight == weight }?.name ?? (weight == weight.rounded() && abs(weight) < 1e15 ? String(Int64(weight)) : String(weight))
-    }
 }
 
 /// Why a task or run is blocked. Ordered by urgency: input first.
@@ -70,8 +60,7 @@ public enum TaskWaitReason: String, LenientStringEnum, CaseIterable, Comparable 
     case you
     public static let fallback = TaskWaitReason.dependency
 
-    public static func < (a: Self, b: Self) -> Bool { a.urgency < b.urgency }
-    var urgency: Int { switch self { case .input: 0; case .limit: 1; case .dependency: 2; case .you: 3 } }
+    public static func < (a: Self, b: Self) -> Bool { allCases.firstIndex(of: a)! < allCases.firstIndex(of: b)! }
 }
 
 /// What a node is doing. Leaves use planned through cancelled, and `parked` when their work was
@@ -123,15 +112,8 @@ public enum TaskAttention: Int, Comparable, Sendable, CaseIterable {
     }
 
     public init(run: TaskRunState, waitReason: TaskWaitReason?, stale: Bool) {
-        switch run {
-        case .waiting where waitReason == .input: self = .needsInput
-        case .failed, .partial: self = .failed
-        case .running where stale: self = .stale
-        case .waiting where waitReason == .limit: self = .limit
-        case .running, .waiting: self = .running
-        case .stopped: self = .planned
-        case .done: self = .done
-        }
+        // A stopped run reads as a parked task, every other state as a task's of the same name.
+        self.init(state: TaskState(rawValue: run.rawValue) ?? .parked, waitReason: waitReason, stale: stale)
     }
 }
 
@@ -166,10 +148,7 @@ public struct TaskQuestion: Codable, Sendable, Hashable {
         self.text = text; self.options = options; self.task = task; self.askedAt = askedAt
     }
 
-    enum CodingKeys: String, CodingKey {
-        case text, options, task
-        case askedAt = "asked_at"
-    }
+    enum CodingKeys: String, CodingKey { case text, options, task, askedAt = "asked_at" }
 }
 
 /// Where a run's wall-clock time went, in seconds, from its first event to its last (or now while live).
@@ -187,14 +166,10 @@ public struct TaskTimeSplit: Codable, Sendable, Hashable {
         self.working = working; self.waitingInput = waitingInput; self.waitingLimit = waitingLimit; self.idle = idle
     }
 
-    public static let zero = TaskTimeSplit()
+    public static let zero = TaskTimeSplit(working: 0)
     public var total: Double { working + waitingInput + waitingLimit + idle }
 
-    enum CodingKeys: String, CodingKey {
-        case working, idle
-        case waitingInput = "waiting_input"
-        case waitingLimit = "waiting_limit"
-    }
+    enum CodingKeys: String, CodingKey { case working, idle, waitingInput = "waiting_input", waitingLimit = "waiting_limit" }
 }
 
 /// How a live run sits against the usage limit it spends. Filled by `TaskLimits.adjust`.
@@ -220,12 +195,8 @@ public struct TaskLimitOutlook: Codable, Sendable, Hashable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case provider, share
-        case pauseAt = "pause_at"
-        case resumeAt = "resume_at"
-        case finishAt = "finish_at"
-        case tokensNeeded = "tokens_needed"
-        case roomTokens = "room_tokens"
+        case provider, share, pauseAt = "pause_at", resumeAt = "resume_at", finishAt = "finish_at"
+        case tokensNeeded = "tokens_needed", roomTokens = "room_tokens"
     }
 }
 
@@ -260,13 +231,7 @@ public struct TaskProgress: Codable, Sendable, Hashable {
     public static let zero = TaskProgress(done: 0, inFlight: 0, estimate: 0)
     public static let complete = TaskProgress(done: 1, inFlight: 0, estimate: 1)
 
-    /// Not started: whatever is neither done nor in flight.
-    public var notStarted: Double { max(0, 1 - done - inFlight) }
-
-    enum CodingKeys: String, CodingKey {
-        case done, estimate
-        case inFlight = "in_flight"
-    }
+    enum CodingKeys: String, CodingKey { case done, estimate, inFlight = "in_flight" }
 }
 
 /// Critical leaves done out of critical leaves (skipped ones left out).
@@ -280,14 +245,13 @@ public struct TaskMustHaves: Codable, Sendable, Hashable {
 public struct TaskSteps: Codable, Sendable, Hashable {
     public var done: Int
     public var total: Int
-    public init(done: Int, total: Int) { self.done = done; self.total = total }
     public var fraction: Double { total > 0 ? min(1, max(0, Double(done) / Double(total))) : 0 }
 }
 
 /// One executor working on a task. A retry adds an attempt, not a task.
 public struct TaskAttempt: Codable, Sendable, Hashable {
     public var key: String
-    public var kind: TaskAttemptKind
+    public var kind = TaskAttemptKind.agent
     public var agentType: String?
     public var model: String?
     public var provider: String?
@@ -297,24 +261,13 @@ public struct TaskAttempt: Codable, Sendable, Hashable {
     public var startedAt: Date
     public var endedAt: Date?
     public var lastActivityAt: Date
-    public var tokens: Int64
+    public var tokens: Int64 = 0
     public var outcome: TaskAttemptOutcome?
-
-    public init(key: String, kind: TaskAttemptKind = .agent, agentType: String? = nil, model: String? = nil, provider: String? = nil, title: String? = nil,
-                parentKey: String? = nil, startedAt: Date, endedAt: Date? = nil, lastActivityAt: Date? = nil, tokens: Int64 = 0, outcome: TaskAttemptOutcome? = nil) {
-        self.key = key; self.kind = kind; self.agentType = agentType; self.model = model; self.provider = provider; self.title = title
-        self.parentKey = parentKey; self.startedAt = startedAt; self.endedAt = endedAt; self.lastActivityAt = lastActivityAt ?? startedAt
-        self.tokens = tokens; self.outcome = outcome
-    }
 
     public var isActive: Bool { endedAt == nil }
 
     enum CodingKeys: String, CodingKey {
-        case key, kind, model, provider, title, tokens, outcome
-        case agentType = "agent_type"
-        case parentKey = "parent_key"
-        case startedAt = "started_at"
-        case endedAt = "ended_at"
-        case lastActivityAt = "last_activity_at"
+        case key, kind, model, provider, title, tokens, outcome, agentType = "agent_type", parentKey = "parent_key"
+        case startedAt = "started_at", endedAt = "ended_at", lastActivityAt = "last_activity_at"
     }
 }

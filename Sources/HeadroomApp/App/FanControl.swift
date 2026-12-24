@@ -38,7 +38,6 @@ final class FanControl {
     /// Whether this Mac has fans at all (MacBook Airs don't).
     static let macHasFans = Reader().fanCount > 0
 
-    var hasFans: Bool { Self.macHasFans }
     var isOn: Bool { state != .off }
 
     var curve: FanCurve { FanCurve(minTemp: Double(settings.fanMinTemp), maxTemp: Double(settings.fanMaxTemp)) }
@@ -59,10 +58,7 @@ final class FanControl {
             return
         }
         refreshReadout()
-        readoutTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refreshReadout() }
-        }
-        readoutTimer?.tolerance = 1
+        readoutTimer = .onMain(every: 3, tolerance: 1, in: .default) { [weak self] in self?.refreshReadout() }
     }
 
     /// Reads off the main thread: a pass over every die sensor takes tens of milliseconds.
@@ -78,7 +74,7 @@ final class FanControl {
 
     /// At launch: turns back on if it was on when Headroom last quit. Doesn't open System Settings.
     func restore() {
-        guard settings.fanActive, hasFans else { return }
+        guard settings.fanActive, Self.macHasFans else { return }
         start(interactive: false)
     }
 
@@ -86,24 +82,25 @@ final class FanControl {
     /// allow the helper; `interactive` opens System Settings at the right page for that.
     func start(interactive: Bool = true) {
         settings.fanActive = true
-        switch service.status {
-        case .enabled:
-            send(curve)
-        case .requiresApproval:
-            awaitApproval(interactive: interactive)
-        default:
-            if let problem = Self.installProblem() { return set(.failed(problem)) }
-            var reason = ""
-            do { try service.register() } catch {
-                diag.error("fan helper registration: \(error.localizedDescription, privacy: .public)")
-                reason = " (\(error.localizedDescription))"
-            }
-            switch service.status {
-            case .enabled: send(curve)
-            case .requiresApproval: awaitApproval(interactive: interactive)
-            default: set(.failed("Couldn't install the fan helper\(reason)."))
-            }
+        if engage(interactive: interactive) { return }
+        if let problem = Self.installProblem() { return set(.failed(problem)) }
+        var reason = ""
+        do { try service.register() } catch {
+            diag.error("fan helper registration: \(error.localizedDescription, privacy: .public)")
+            reason = " (\(error.localizedDescription))"
         }
+        if !engage(interactive: interactive) { set(.failed("Couldn't install the fan helper\(reason).")) }
+    }
+
+    /// Hands the registered helper the curve, or waits for the user to allow it. False when macOS
+    /// has no such helper registered.
+    private func engage(interactive: Bool) -> Bool {
+        switch service.status {
+        case .enabled: sendCurve()
+        case .requiresApproval: awaitApproval(interactive: interactive)
+        default: return false
+        }
+        return true
     }
 
     /// SMAppService registers the helper from inside the running app bundle, and the helper only
@@ -133,15 +130,12 @@ final class FanControl {
         set(.needsApproval)
         if interactive { openLoginItems() }
         guard approvalPoll == nil else { return }
-        approvalPoll = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                guard self.state == .needsApproval else { return self.endApprovalPoll() }
-                if self.service.status == .enabled {
-                    self.endApprovalPoll()
-                    self.send(self.curve)
-                }
-            }
+        approvalPoll = .onMain(every: 2, in: .default) { [weak self] in
+            guard let self else { return }
+            let waiting = state == .needsApproval
+            if waiting, service.status != .enabled { return }
+            endApprovalPoll()
+            if waiting { sendCurve() }
         }
     }
 
@@ -152,7 +146,7 @@ final class FanControl {
 
     // MARK: Helper connection
 
-    private func send(_ curve: FanCurve) {
+    private func sendCurve() {
         let message = xpc_dictionary_create_empty()
         xpc_dictionary_set_string(message, "op", "curve")
         xpc_dictionary_set_double(message, "min", curve.minTemp)
@@ -187,7 +181,7 @@ final class FanControl {
                 guard let self, let connection = self.connection, connection === weak.object else { return }
                 if event.object === XPC_ERROR_CONNECTION_INTERRUPTED {
                     // The helper restarted (and gave the fans back): hand it the curve again.
-                    if self.settings.fanActive { self.send(self.curve) }
+                    if self.settings.fanActive { self.sendCurve() }
                 } else if event.object === XPC_ERROR_CONNECTION_INVALID {
                     self.connection = nil
                     if self.settings.fanActive { self.set(.failed("Couldn't reach the fan helper.")) }
@@ -213,7 +207,6 @@ final class FanControl {
         updateReadout()
         onChange?()
     }
-
 }
 
 /// XPC objects are thread-safe; this carries them onto the main actor.
@@ -230,16 +223,6 @@ struct FanReadout: Hashable {
     var temperature: Int?
     var rpm: Int?
 
-    init(temperature: Int?, rpm: Int?) {
-        self.temperature = temperature
-        self.rpm = rpm
-    }
-
-    init(_ reading: FanReading) {
-        temperature = reading.temperature.map { Int($0.rounded()) }
-        rpm = reading.speeds.max().map { Int(($0 / 100).rounded()) * 100 }
-    }
-
     var degrees: String { temperature.map { "\($0)°" } ?? "–°" }
     /// "3.4k", or "980" below a thousand.
     var speed: String {
@@ -249,6 +232,12 @@ struct FanReadout: Hashable {
 
     var spoken: String {
         [temperature.map { "\($0) degrees" }, rpm.map { "fan \($0) rpm" }].compactMap(\.self).joined(separator: ", ")
+    }
+}
+
+extension FanReadout {
+    init(_ reading: FanReading) {
+        self.init(temperature: reading.temperature.map { Int($0.rounded()) }, rpm: reading.speeds.max().map { Int(($0 / 100).rounded()) * 100 })
     }
 }
 

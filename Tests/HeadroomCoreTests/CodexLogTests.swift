@@ -3,11 +3,8 @@ import HeadroomKit
 import Testing
 @testable import HeadroomCore
 
-func parseCodex(_ lines: [String], state: inout CodexFileState, file: String = "/f") -> [CodexLine] {
-    lines.map { line in
-        let bytes = Array(line.utf8)
-        return bytes.withUnsafeBufferPointer { CodexLogParser.parse($0.baseAddress!, $0.count, state: &state, fileKey: file) }
-    }
+func parseCodex(_ lines: [String], state: inout CodexFileState, file: String = "/f") -> [[LogItem]] {
+    lines.map { line in withBytes(line) { CodexLogParser.parse($0, $1, state: &state, fileKey: file) } }
 }
 
 enum CodexLines {
@@ -30,13 +27,9 @@ enum CodexLines {
     }
 }
 
-private func events(_ lines: [CodexLine]) -> [UsageEvent] {
-    lines.flatMap { line -> [UsageEvent] in
-        switch line {
-        case .event(let e), .eventRetracting(let e, _): return [e]
-        case .legacy(let e, _): return e.map { [$0] } ?? []
-        default: return []
-        }
+private func events(_ lines: [[LogItem]]) -> [UsageEvent] {
+    lines.joined().compactMap { item in
+        if case .add(let event) = item { event } else { nil }
     }
 }
 
@@ -67,7 +60,7 @@ struct CodexLogTests {
             CodexLines.tokenCount(last: (10, 0, 5), total: (10, 0, 5)),
         ], state: &state)
         #expect(events(out).count == 1)
-        guard case .limits(let l) = out[3] else { Issue.record("expected limits"); return }
+        guard case .limits(let l) = out[3].first else { Issue.record("expected limits"); return }
         #expect(l.providerIsOpenAI)
         #expect(l.primary?.usedPercent == 12.5 && l.primary?.windowMinutes == 300)
         #expect(l.secondary?.resetsAt == Date(timeIntervalSince1970: 1_792_846_800))
@@ -88,7 +81,7 @@ struct CodexLogTests {
         #expect(e[0].tokens == TokenCounts(newInput: 40, cacheRead: 60, output: 10))
         #expect(e[0].dedupeKey == "L:/f#1")
         // Custom-provider limits are surfaced but marked untrusted.
-        guard case .legacy(_, let l?) = out[2] else { Issue.record("expected limits"); return }
+        guard case .limits(let l) = out[2].last else { Issue.record("expected limits"); return }
         #expect(!l.providerIsOpenAI)
     }
 
@@ -99,7 +92,7 @@ struct CodexLogTests {
             CodexLines.tokenCount(last: (10, 0, 1), total: (10, 0, 1)),
             CodexLines.record("r1", input: 10, cached: 0, output: 1),
         ], state: &state)
-        guard case .eventRetracting(_, let keys) = out[3] else { Issue.record("expected retraction"); return }
+        guard case .retract(let keys) = out[3].first else { Issue.record("expected retraction"); return }
         #expect(keys == ["L:/f#1"])
         #expect(state.sawRecord && state.legacyKeys.isEmpty)
     }
@@ -112,8 +105,8 @@ struct CodexLogTests {
         #expect(e.count == 40)
         #expect(Set(e.map(\.model)) == ["gpt-6-astra"])
         #expect(e.reduce(TokenCounts.zero) { $0 + $1.tokens } == TokenCounts(newInput: 333_216, cacheRead: 3_483_520, output: 28_633))
-        let limits = out.compactMap { line -> PassiveCodexLimits? in
-            if case .limits(let l) = line { return l }
+        let limits = out.joined().compactMap { item -> PassiveCodexLimits? in
+            if case .limits(let l) = item { return l }
             return nil
         }
         #expect(!limits.isEmpty && limits.allSatisfy(\.providerIsOpenAI))

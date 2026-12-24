@@ -23,13 +23,14 @@ public enum GeminiPlan: String, CaseIterable, Codable, Sendable {
 public enum PlanCatalog {
     public static func gemini(_ plan: GeminiPlan?) -> PlanInfo? {
         guard let plan else { return nil }
-        switch plan {
-        case .free: return PlanInfo(raw: plan.rawValue, pill: "FREE", monthlyPriceUSD: 0)
-        case .plus: return PlanInfo(raw: plan.rawValue, pill: "PLUS")
-        case .pro: return PlanInfo(raw: plan.rawValue, pill: "PRO", monthlyPriceUSD: 19.99)
-        case .ultra5x: return PlanInfo(raw: plan.rawValue, pill: "ULTRA 5×", monthlyPriceUSD: 99.99)
-        case .ultra20x: return PlanInfo(raw: plan.rawValue, pill: "ULTRA 20×", monthlyPriceUSD: 199.99)
+        let (pill, price): (String, Double?) = switch plan {
+        case .free: ("FREE", 0)
+        case .plus: ("PLUS", nil)
+        case .pro: ("PRO", 19.99)
+        case .ultra5x: ("ULTRA 5×", 99.99)
+        case .ultra20x: ("ULTRA 20×", 199.99)
         }
+        return PlanInfo(raw: plan.rawValue, pill: pill, monthlyPriceUSD: price)
     }
 
     public static func claude(subscriptionType: String?, rateLimitTier: String?) -> PlanInfo? {
@@ -38,23 +39,17 @@ public enum PlanCatalog {
         // The identifiers still say `max_20x` and `max_5x`; Anthropic sells those as Ultra and Max.
         let ultraTier = tier.contains("max_20x") || tier.contains("ultra")
         let premiumSeat = ultraTier || tier.contains("max_5x")
-        switch raw {
-        case "pro":
-            return PlanInfo(raw: raw, tier: rateLimitTier, pill: "PRO", monthlyPriceUSD: 20)
-        case "max", "max_5x", "max_20x", "ultra":
-            let ultra = raw == "ultra" || raw == "max_20x" || (raw == "max" && ultraTier)
-            return PlanInfo(raw: raw, tier: rateLimitTier, pill: ultra ? "ULTRA" : "MAX", monthlyPriceUSD: ultra ? 200 : 100)
-        case "team":
-            // Standard seats list at $25 a month, Premium seats at $125 (monthly billing).
-            return PlanInfo(raw: raw, tier: rateLimitTier, pill: "TEAM", monthlyPriceUSD: premiumSeat ? 125 : 25)
-        case "free":
-            return PlanInfo(raw: raw, tier: rateLimitTier, pill: "FREE", monthlyPriceUSD: 0)
-        default:
-            if raw.hasPrefix("enterprise") {
-                return PlanInfo(raw: raw, tier: rateLimitTier, pill: "ENTERPRISE", isEnterprise: true)
-            }
-            return PlanInfo(raw: raw, tier: rateLimitTier, pill: raw.uppercased().replacingOccurrences(of: "_", with: " "))
+        let ultra = raw == "ultra" || raw == "max_20x" || (raw == "max" && ultraTier)
+        let (pill, price): (String, Double?) = switch raw {
+        case "pro": ("PRO", 20)
+        case "max", "max_5x", "max_20x", "ultra": ultra ? ("ULTRA", 200) : ("MAX", 100)
+        // Standard seats list at $25 a month, Premium seats at $125 (monthly billing).
+        case "team": ("TEAM", premiumSeat ? 125 : 25)
+        case "free": ("FREE", 0)
+        case _ where raw.hasPrefix("enterprise"): ("ENTERPRISE", nil)
+        default: (raw.uppercased().replacingOccurrences(of: "_", with: " "), nil)
         }
+        return PlanInfo(raw: raw, tier: rateLimitTier, pill: pill, isEnterprise: pill == "ENTERPRISE", monthlyPriceUSD: price)
     }
 
     /// A pill saved under an earlier name, as it reads today: Claude's `MAX 20×` is now `ULTRA` and
@@ -69,22 +64,18 @@ public enum PlanCatalog {
 
     public static func codex(planType: String?) -> PlanInfo? {
         guard let raw = planType?.lowercased(), !raw.isEmpty, raw != "unknown" else { return nil }
-        switch raw {
-        case "free": return PlanInfo(raw: raw, pill: "FREE", monthlyPriceUSD: 0)
-        case "go": return PlanInfo(raw: raw, pill: "GO", monthlyPriceUSD: 8)
-        case "plus": return PlanInfo(raw: raw, pill: "PLUS", monthlyPriceUSD: 20)
-        case "prolite": return PlanInfo(raw: raw, pill: "PRO", monthlyPriceUSD: 100)
-        case "pro": return PlanInfo(raw: raw, pill: "PRO", monthlyPriceUSD: 200)
-        case "promax": return PlanInfo(raw: raw, pill: "PRO MAX")
-        case "team", "business", "self_serve_business_prolite", "self_serve_business_usage_based":
-            return PlanInfo(raw: raw, pill: "BUSINESS", monthlyPriceUSD: 25)
-        case "edu", "edu_plus", "edu_pro":
-            return PlanInfo(raw: raw, pill: "EDU")
-        default:
-            if raw.hasPrefix("enterprise") || raw == "ent26" {
-                return PlanInfo(raw: raw, pill: "ENTERPRISE", isEnterprise: true)
-            }
-            return PlanInfo(raw: raw, pill: raw.uppercased().replacingOccurrences(of: "_", with: " "))
+        let (pill, price): (String, Double?) = switch raw {
+        case "free": ("FREE", 0)
+        case "go": ("GO", 8)
+        case "plus": ("PLUS", 20)
+        case "prolite": ("PRO", 100)
+        case "pro": ("PRO", 200)
+        case "promax": ("PRO MAX", nil)
+        case "team", "business", "self_serve_business_prolite", "self_serve_business_usage_based": ("BUSINESS", 25)
+        case "edu", "edu_plus", "edu_pro": ("EDU", nil)
+        case _ where raw.hasPrefix("enterprise") || raw == "ent26": ("ENTERPRISE", nil)
+        default: (raw.uppercased().replacingOccurrences(of: "_", with: " "), nil)
         }
+        return PlanInfo(raw: raw, pill: pill, isEnterprise: pill == "ENTERPRISE", monthlyPriceUSD: price)
     }
 }

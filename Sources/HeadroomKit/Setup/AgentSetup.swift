@@ -9,11 +9,11 @@ public enum AgentHarness: String, CaseIterable, Sendable, Hashable {
     case claudeCode = "claude-code"
     case codex
 
-    public var displayName: String {
-        switch self {
-        case .claudeCode: "Claude Code"
-        case .codex: "Codex"
-        }
+    public var displayName: String { self == .codex ? "Codex" : "Claude Code" }
+
+    /// Its folder under home, the variable that moves that folder, and its hooks and instructions files there.
+    var files: (folder: String, variable: String, hooks: String, instructions: String) {
+        self == .codex ? (".codex", "CODEX_HOME", "hooks.json", "AGENTS.md") : (".claude", "CLAUDE_CONFIG_DIR", "settings.json", "CLAUDE.md")
     }
 }
 
@@ -22,21 +22,16 @@ public struct HookInstallStatus: Sendable, Hashable {
     /// The settings file the hooks live in.
     public var path: String
     /// Hook events with Headroom's handler, out of the ones it installs.
-    public var installedEvents: Int
-    public var totalEvents: Int
+    public var installedEvents = 0
+    public var totalEvents = 0
     /// The Stop hook sends unfinished tasks back (`--enforce`).
-    public var enforcing: Bool
+    public var enforcing = false
     /// When a Headroom hook last ran for this harness (the heartbeat), if ever.
     public var lastEventAt: Date?
     /// The settings file exists but isn't JSON Headroom can edit safely.
-    public var unreadable: Bool
+    public var unreadable = false
     /// Claude Code only: `permissions.allow` lets `headroom task …` run without a prompt.
-    public var allowsReports: Bool = false
-
-    public init(path: String, installedEvents: Int = 0, totalEvents: Int = 0, enforcing: Bool = false, lastEventAt: Date? = nil, unreadable: Bool = false) {
-        self.path = path; self.installedEvents = installedEvents; self.totalEvents = totalEvents; self.enforcing = enforcing
-        self.lastEventAt = lastEventAt; self.unreadable = unreadable
-    }
+    public var allowsReports = false
 
     public var installed: Bool { totalEvents > 0 && installedEvents == totalEvents }
 }
@@ -55,28 +50,23 @@ public enum HookInstaller {
 
     /// The hook events Headroom installs, with their matchers.
     public static func events(_ harness: AgentHarness) -> [(event: String, matcher: String?)] {
-        switch harness {
-        case .codex:
-            return [("PermissionRequest", nil), ("UserPromptSubmit", nil), ("SubagentStart", nil), ("SubagentStop", nil), ("Stop", nil), ("SessionEnd", nil),
-                    ("SessionStart", nil)]
-        case .claudeCode:
-            return [("Notification", inputNotifications.joined(separator: "|")), ("UserPromptSubmit", nil), ("SubagentStart", nil), ("SubagentStop", nil),
-                    ("Stop", nil), ("SessionEnd", nil), ("SessionStart", "resume|clear|compact")]
-        }
+        let codex = harness == .codex
+        return [codex ? ("PermissionRequest", nil) : ("Notification", inputNotifications.joined(separator: "|"))]
+            + ["UserPromptSubmit", "SubagentStart", "SubagentStop", "Stop", "SessionEnd"].map { ($0, nil) }
+            + [("SessionStart", codex ? nil : "resume|clear|compact")]
     }
 
     /// Where the harness keeps its hooks: honours `CLAUDE_CONFIG_DIR` and `CODEX_HOME`. With
     /// `project`, that folder's `.claude/settings.json` or `.codex/hooks.json`.
     public static func settingsURL(_ harness: AgentHarness, userHome: URL, environment: [String: String], project: URL? = nil) -> URL {
-        if let project { return project.appendingPathComponent(harness == .codex ? ".codex/hooks.json" : ".claude/settings.json") }
-        return configDirectory(harness, userHome: userHome, environment: environment).appendingPathComponent(harness == .codex ? "hooks.json" : "settings.json")
+        (project?.appendingPathComponent(harness.files.folder) ?? configDirectory(harness, userHome: userHome, environment: environment))
+            .appendingPathComponent(harness.files.hooks)
     }
 
     /// `$CLAUDE_CONFIG_DIR` or `~/.claude`; `$CODEX_HOME` or `~/.codex`.
     public static func configDirectory(_ harness: AgentHarness, userHome: URL, environment: [String: String]) -> URL {
-        let variable = harness == .codex ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR"
-        if let dir = environment[variable], !dir.isEmpty { return SetupFiles.expand(dir, userHome: userHome) }
-        return userHome.appendingPathComponent(harness == .codex ? ".codex" : ".claude", isDirectory: true)
+        if let dir = environment[harness.files.variable], !dir.isEmpty { return SetupFiles.expand(dir, userHome: userHome) }
+        return userHome.appendingPathComponent(harness.files.folder, isDirectory: true)
     }
 
     public static func status(_ harness: AgentHarness, userHome: URL, store: URL, environment: [String: String]) -> HookInstallStatus {
@@ -241,23 +231,19 @@ public enum HookInstaller {
     /// The hooks object without Headroom's handlers, dropping groups and events left empty by that.
     static func removingOurs(_ hooks: OrderedJSON) -> OrderedJSON {
         guard let members = hooks.members else { return hooks }
-        var out: [OrderedJSON.Member] = []
-        for m in members {
-            guard let groups = m.value.elements else { out.append(m); continue }
-            var kept: [OrderedJSON] = []
-            for g in groups {
-                guard let handlers = g["hooks"]?.elements else { kept.append(g); continue }
+        return .object(members.compactMap { m in
+            guard let groups = m.value.elements else { return m }
+            let kept = groups.compactMap { g -> OrderedJSON? in
+                guard let handlers = g["hooks"]?.elements else { return g }
                 let left = handlers.filter { !($0["command"]?.string.map(isOurs) ?? false) }
-                if left.count == handlers.count { kept.append(g); continue }
-                if left.isEmpty { continue }
+                if left.count == handlers.count { return g }
+                guard !left.isEmpty else { return nil }
                 var group = g
                 group["hooks"] = .array(left)
-                kept.append(group)
+                return group
             }
-            if kept.isEmpty && !groups.isEmpty { continue }
-            out.append(.init(m.key, .array(kept)))
-        }
-        return .object(out)
+            return kept.isEmpty && !groups.isEmpty ? nil : .init(m.key, .array(kept))
+        })
     }
 
     static func addPermission(_ root: inout OrderedJSON) {
@@ -288,7 +274,6 @@ public enum AgentInstructions {
     public struct Status: Sendable, Hashable {
         public var path: String
         public var present: Bool
-        public init(path: String, present: Bool) { self.path = path; self.present = present }
     }
 
     public static let begin = "<!-- headroom:begin -->"
@@ -304,7 +289,7 @@ public enum AgentInstructions {
     """
 
     public static func fileURL(_ harness: AgentHarness, userHome: URL, environment: [String: String]) -> URL {
-        HookInstaller.configDirectory(harness, userHome: userHome, environment: environment).appendingPathComponent(harness == .codex ? "AGENTS.md" : "CLAUDE.md")
+        HookInstaller.configDirectory(harness, userHome: userHome, environment: environment).appendingPathComponent(harness.files.instructions)
     }
 
     public static func status(_ harness: AgentHarness, userHome: URL, environment: [String: String]) -> Status {
@@ -318,13 +303,11 @@ public enum AgentInstructions {
     public static func add(_ harness: AgentHarness, userHome: URL, environment: [String: String]) throws(HookInstaller.Failure) -> String {
         let url = fileURL(harness, userHome: userHome, environment: environment)
         let text = try read(url)
-        var out: String
+        var out = text
         if let r = block(in: text) {
-            guard String(text[r]) != snippet else { return "Headroom's instructions are already in \(url.path)." }
-            out = text
+            guard text[r] != snippet else { return "Headroom's instructions are already in \(url.path)." }
             out.replaceSubrange(r, with: snippet)
         } else {
-            out = text
             if !out.isEmpty { out += out.hasSuffix("\n\n") ? "" : out.hasSuffix("\n") ? "\n" : "\n\n" }
             out += snippet + "\n"
         }

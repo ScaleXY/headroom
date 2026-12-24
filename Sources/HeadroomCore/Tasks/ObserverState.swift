@@ -30,6 +30,15 @@ struct ObserverState: Codable, Sendable {
         get { calls ?? [:] }
         set { calls = newValue.isEmpty ? nil : newValue }
     }
+
+    /// The session id in a `session:<id>` key.
+    static func session(_ key: String) -> String? { key.hasPrefix("session:") ? String(key.dropFirst(8)) : nil }
+
+    /// The session or attempt a key names.
+    subscript(key: String) -> (any Tracked)? {
+        get { Self.session(key).map { sessions[$0] } ?? attempts[key] }
+        set { if let id = Self.session(key) { sessions[id] = newValue as? SessionRec } else { attempts[key] = newValue as? AttemptRec } }
+    }
 }
 
 struct CodexSessionIndex: Codable, Sendable {
@@ -70,13 +79,6 @@ struct PendingQuestion: Codable, Sendable, Hashable {
     var answeredAt: Double?
 }
 
-/// One entry of a session's mirrored plan list.
-struct PlanEntry: Codable, Sendable, Hashable {
-    var id: String
-    var title: String
-    var status: TaskPlanItem.Status
-}
-
 /// Read position and per-file parse state of one transcript.
 struct TranscriptFile: Codable, Sendable {
     enum Role: String, Codable, Sendable { case session, agent, workflowAgent, codex }
@@ -95,6 +97,9 @@ struct TranscriptFile: Codable, Sendable {
     var sawText = false
     /// Older cursors need one pass over the consumed lines for run metadata only.
     var readRunMetadata: Bool?
+
+    /// Who works in it: the agent, or the session itself.
+    var owner: String? { agent ?? session.map { "session:" + $0 } }
 }
 
 /// What was last written for an attempt, so only changes are written.
@@ -163,7 +168,7 @@ struct SessionRec: Codable, Sendable {
     var limitAt: Double?
     var limitNote: String?
     /// The harness's own plan list for the session, as last seen.
-    var plan: [PlanEntry]?
+    var plan: [TaskPlanItem]?
     var planTool: String?
     var planAt: Double?
 }
@@ -209,7 +214,8 @@ struct AttemptRec: Codable, Sendable {
 
 /// A spawning tool call, held until the attempt it made is known.
 struct SpawnRec: Codable, Sendable {
-    var tool: ClaudeTranscript.Tool
+    enum Tool: String, Codable, Sendable { case agent, delegate, workflow, taskStatus }
+    var tool: Tool
     var spawner: String
     var session: String
     var at: Double
@@ -226,28 +232,51 @@ struct SpawnRec: Codable, Sendable {
     var resultAt: Double?
 }
 
-/// When work happened between two writes. Activity is written at most every 30 s of wall time,
-/// with the latest time only, so a catch-up scan (launch, after sleep) would see hours of work as
-/// one moment and the fold would count no working time. The trail keeps the transcript's own
-/// times instead: the end of each stretch before a gap, the start of the next, and one time every
-/// `step` within a stretch. Written as plain activity before the latest time.
-enum ActivityTrail {
-    static let step: Double = 240
-    static let cap = 2000
+/// What sessions and attempts share: when they worked, what they asked, and the limit they hit.
+protocol Tracked: Sendable {
+    var lastAt: Double { get set }
+    var tokens: Int64 { get set }
+    var question: PendingQuestion? { get set }
+    var out: Emitted { get set }
+    var trail: [Double]? { get set }
+    var trailFrom: Double? { get set }
+    var limitAt: Double? { get set }
+    var limitNote: String? { get set }
+}
 
-    static func note(_ trail: inout [Double]?, _ anchor: inout Double?, from last: Double, to at: Double) {
-        guard last > 0, at > last else { return }
+extension SessionRec: Tracked {}
+extension AttemptRec: Tracked {}
+
+extension Tracked {
+    static var trailStep: Double { 240 }
+    static var trailCap: Int { 2000 }
+
+    /// Work seen at `at`, kept on the trail: when work happened between two writes. Activity is
+    /// written at most every 30 s of wall time, with the latest time only, so a catch-up scan
+    /// (launch, after sleep) would see hours of work as one moment and the fold would count no
+    /// working time. The trail keeps the transcript's own times instead: the end of each stretch
+    /// before a gap, the start of the next, and one time every `trailStep` within a stretch.
+    /// Written as plain activity before the latest time.
+    mutating func worked(at: Double) {
+        defer { lastAt = max(lastAt, at) }
+        guard lastAt > 0, at > lastAt else { return }
         var t = trail ?? []
-        let base = anchor ?? last
-        if at - last > step {
-            // A gap: the stretch before it ended at `last`, a new one starts at `at`.
-            if t.last != last { t.append(last) }
+        let base = trailFrom ?? lastAt
+        if at - lastAt > Self.trailStep {
+            // A gap: the stretch before it ended at `lastAt`, a new one starts at `at`.
+            if t.last != lastAt { t.append(lastAt) }
             t.append(at)
-        } else if at - (t.last ?? base) >= step {
+        } else if at - (t.last ?? base) >= Self.trailStep {
             t.append(at)
         }
-        if anchor == nil { anchor = base }
-        if t.count > cap { t.removeFirst(t.count - cap) }
+        trailFrom = base
+        if t.count > Self.trailCap { t.removeFirst(t.count - Self.trailCap) }
         trail = t
+    }
+
+    /// The harness's limit message at `at`. Retries against the same limit add nothing; a limit
+    /// after more work is a new one.
+    mutating func limited(at: Double, note: String) {
+        if at > 0, limitAt.map({ lastAt > $0 }) ?? true { (limitAt, limitNote) = (at, note) }
     }
 }

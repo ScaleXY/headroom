@@ -1,22 +1,18 @@
 import Foundation
 import HeadroomKit
 
-public struct SchedulerPolicy: Sendable, Hashable {
+struct SchedulerPolicy: Sendable, Hashable {
     /// Limit reads while the logs showed activity in the last `activityWindow`.
-    public var activeInterval: TimeInterval = 5 * 60
-    public var idleInterval: TimeInterval = 15 * 60
-    public var activityWindow: TimeInterval = 10 * 60
+    var activeInterval: TimeInterval = 5 * 60
+    var idleInterval: TimeInterval = 15 * 60
+    var activityWindow: TimeInterval = 10 * 60
     /// Opening the popover reads any provider whose reading is older than this.
-    public var popoverStaleness: TimeInterval = 60
+    var popoverStaleness: TimeInterval = 60
     /// A passive Codex reading from an `openai` session this fresh means no spawn is needed.
-    public var passiveCodexFreshness: TimeInterval = 15 * 60
-    public var statusInterval: TimeInterval = 15 * 60
+    var passiveCodexFreshness: TimeInterval = 15 * 60
+    var statusInterval: TimeInterval = 15 * 60
     /// Timer leeway as a fraction of the delay, so macOS can coalesce wakeups (10–20%).
-    public var leewayFraction: Double = 0.15
-
-    public init() {}
-
-    public static let standard = SchedulerPolicy()
+    var leewayFraction: Double = 0.15
 }
 
 public enum ScheduledAction: Sendable, Hashable {
@@ -27,87 +23,63 @@ public enum ScheduledAction: Sendable, Hashable {
 /// Decides when to read limits and status pages (PLAN §4.2). Pure: every method takes `now`,
 /// so tests drive it with a fake clock. The app owns one and arms a single timer at `nextDeadline`.
 public struct AdaptiveScheduler: Sendable, Hashable {
-    public var policy: SchedulerPolicy
+    var policy = SchedulerPolicy()
     public var enabled: Set<Provider>
     public var statusChecksEnabled: Bool
 
-    public private(set) var isAsleep = false
-    public private(set) var isLocked = false
-    public private(set) var lastRead: [Provider: Date] = [:]
-    public private(set) var retryAt: [Provider: Date] = [:]
-    public private(set) var lastLogActivity: Date?
-    public private(set) var lastPassiveCodex: Date?
-    public private(set) var lastStatus: [Provider: Date] = [:]
+    private var isAsleep = false
+    private var isLocked = false
+    private var lastRead: [Provider: Date] = [:]
+    private var retryAt: [Provider: Date] = [:]
+    private var lastLogActivity = Date.distantPast
+    private var lastPassiveCodex = Date.distantPast
+    private var lastStatus: [Provider: Date] = [:]
     private var forcedReads: Set<Provider> = []
     private var forcedStatus: Set<Provider> = []
 
-    public init(policy: SchedulerPolicy = .standard, enabled: Set<Provider> = Set(Provider.allCases), statusChecksEnabled: Bool = true) {
-        self.policy = policy
+    private var isPaused: Bool { isAsleep || isLocked }
+
+    public init(enabled: Set<Provider> = Set(Provider.allCases), statusChecksEnabled: Bool = true) {
         self.enabled = enabled
         self.statusChecksEnabled = statusChecksEnabled
     }
 
-    public var isPaused: Bool { isAsleep || isLocked }
-
-    public func limitInterval(at now: Date) -> TimeInterval {
-        if let last = lastLogActivity, now.timeIntervalSince(last) < policy.activityWindow { return policy.activeInterval }
-        return policy.idleInterval
+    func limitInterval(at now: Date) -> TimeInterval {
+        now.timeIntervalSince(lastLogActivity) < policy.activityWindow ? policy.activeInterval : policy.idleInterval
     }
 
     /// True while a fresh passive reading makes spawning `codex app-server` unnecessary.
     public func codexPassiveIsFresh(at now: Date) -> Bool {
-        guard let p = lastPassiveCodex else { return false }
-        return now.timeIntervalSince(p) < policy.passiveCodexFreshness
+        now.timeIntervalSince(lastPassiveCodex) < policy.passiveCodexFreshness
     }
 
-    public func nextLimitRead(for provider: Provider, at now: Date) -> Date? {
+    func nextLimitRead(for provider: Provider, at now: Date) -> Date? {
         guard enabled.contains(provider), !isPaused else { return nil }
-        var due: Date
-        if forcedReads.contains(provider) {
-            due = now
-        } else if let retry = retryAt[provider] {
-            due = retry
-        } else if let last = lastRead[provider] {
-            due = last.addingTimeInterval(limitInterval(at: now))
-        } else {
-            due = now
-        }
-        if provider == .codex, let passive = lastPassiveCodex, codexPassiveIsFresh(at: now) {
-            due = max(due, passive.addingTimeInterval(policy.passiveCodexFreshness))
-        }
-        return due
+        let timed = retryAt[provider] ?? lastRead[provider]?.addingTimeInterval(limitInterval(at: now))
+        let due = forcedReads.contains(provider) ? now : timed ?? now
+        guard provider == .codex, codexPassiveIsFresh(at: now) else { return due }
+        return max(due, lastPassiveCodex.addingTimeInterval(policy.passiveCodexFreshness))
     }
 
-    public func nextStatusCheck(for provider: Provider, at now: Date) -> Date? {
+    func nextStatusCheck(for provider: Provider, at now: Date) -> Date? {
         guard statusChecksEnabled, enabled.contains(provider), !isPaused, StatusPage.url(for: provider) != nil else { return nil }
-        if forcedStatus.contains(provider) { return now }
-        guard let last = lastStatus[provider] else { return now }
-        return last.addingTimeInterval(policy.statusInterval)
+        return forcedStatus.contains(provider) ? now : lastStatus[provider]?.addingTimeInterval(policy.statusInterval) ?? now
     }
 
-    public func nextDeadline(at now: Date) -> Date? {
-        var dates: [Date] = []
-        for p in Provider.allCases {
-            if let d = nextLimitRead(for: p, at: now) { dates.append(d) }
-            if let d = nextStatusCheck(for: p, at: now) { dates.append(d) }
-        }
-        return dates.min()
+    private func upcoming(at now: Date) -> [(action: ScheduledAction, date: Date)] {
+        Provider.allCases.flatMap { p in
+            [nextLimitRead(for: p, at: now).map { (.readLimits(p), $0) }, nextStatusCheck(for: p, at: now).map { (.checkStatus(p), $0) }]
+        }.compactMap(\.self)
     }
+
+    public func nextDeadline(at now: Date) -> Date? { upcoming(at: now).map(\.date).min() }
 
     /// Everything due at `now`.
-    public func due(at now: Date) -> [ScheduledAction] {
-        var actions: [ScheduledAction] = []
-        for p in Provider.allCases {
-            if let d = nextLimitRead(for: p, at: now), d <= now { actions.append(.readLimits(p)) }
-            if let d = nextStatusCheck(for: p, at: now), d <= now { actions.append(.checkStatus(p)) }
-        }
-        return actions
-    }
+    public func due(at now: Date) -> [ScheduledAction] { upcoming(at: now).filter { $0.date <= now }.map(\.action) }
 
     /// Timer leeway for a deadline `delay` seconds away.
     public func leeway(forDelay delay: TimeInterval) -> TimeInterval {
-        let fraction = min(max(policy.leewayFraction, 0.10), 0.20)
-        return max(delay, 1) * fraction
+        max(delay, 1) * min(max(policy.leewayFraction, 0.10), 0.20)
     }
 
     // MARK: Events
@@ -131,7 +103,7 @@ public struct AdaptiveScheduler: Sendable, Hashable {
 
     /// A Codex log line from an `openai` session carried `rate_limits`.
     public mutating func passiveCodexReading(at time: Date) {
-        if time > (lastPassiveCodex ?? .distantPast) { lastPassiveCodex = time }
+        lastPassiveCodex = max(lastPassiveCodex, time)
     }
 
     public mutating func sleep() { isAsleep = true }
@@ -146,16 +118,19 @@ public struct AdaptiveScheduler: Sendable, Hashable {
 
     public mutating func screenUnlocked(at now: Date) {
         isLocked = false
-        for p in enabled where now.timeIntervalSince(lastRead[p] ?? .distantPast) >= limitInterval(at: now) {
-            forcedReads.insert(p)
-        }
+        let interval = limitInterval(at: now)
+        forceReads(at: now) { $0 >= interval }
     }
 
     /// Opening the popover reads any provider whose reading is older than a minute.
     public mutating func popoverOpened(at now: Date) {
-        for p in enabled where now.timeIntervalSince(lastRead[p] ?? .distantPast) > policy.popoverStaleness {
-            forcedReads.insert(p)
-        }
+        let staleness = policy.popoverStaleness
+        forceReads(at: now) { $0 > staleness }
+    }
+
+    /// Forces a read of each enabled provider whose reading's age is `due`.
+    private mutating func forceReads(at now: Date, where due: (TimeInterval) -> Bool) {
+        forcedReads.formUnion(enabled.filter { due(now.timeIntervalSince(lastRead[$0] ?? .distantPast)) })
     }
 
     /// The network came back: retry providers whose fault waits on the path.
@@ -167,37 +142,4 @@ public struct AdaptiveScheduler: Sendable, Hashable {
     public mutating func refreshNow(_ providers: Set<Provider>? = nil) {
         forcedReads.formUnion((providers ?? enabled).intersection(enabled))
     }
-}
-
-/// One coalescable timer (`DispatchSourceTimer` with leeway) that the app re-arms at the
-/// scheduler's next deadline.
-public final class SchedulerTimer: @unchecked Sendable {
-    private let queue: DispatchQueue
-    private let lock = NSLock()
-    private var source: DispatchSourceTimer?
-
-    public init(queue: DispatchQueue = DispatchQueue(label: "headroom.scheduler", qos: .utility)) {
-        self.queue = queue
-    }
-
-    public func arm(at deadline: Date, leeway: TimeInterval, now: Date = Date(), handler: @escaping @Sendable () -> Void) {
-        let delay = max(deadline.timeIntervalSince(now), 0)
-        let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now() + delay, repeating: .never, leeway: .milliseconds(Int(leeway * 1000)))
-        timer.setEventHandler(handler: handler)
-        lock.lock()
-        source?.cancel()
-        source = timer
-        lock.unlock()
-        timer.resume()
-    }
-
-    public func cancel() {
-        lock.lock()
-        source?.cancel()
-        source = nil
-        lock.unlock()
-    }
-
-    deinit { source?.cancel() }
 }

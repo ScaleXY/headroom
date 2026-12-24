@@ -2,8 +2,6 @@ import AppKit
 import HeadroomArt
 import HeadroomKit
 
-/// The real Claude, OpenAI and Gemini marks, read from `assets/brand/*.svg` (copied into the app's
-/// Resources by `make app`). 24×24 viewBox.
 extension GeminiPlan {
     /// The plan as the Settings segment names it.
     var shortTitle: String {
@@ -28,47 +26,29 @@ extension Provider {
     }
 }
 
+/// The real Claude, OpenAI and Gemini marks, read from `assets/brand/*.svg` (copied into the app's
+/// Resources by `make app`). 24×24 viewBox.
 @MainActor
 enum BrandMark {
-    static func path(_ provider: Provider) -> CGPath {
-        BrandPaths.path(named: provider.markName)
-    }
-
     /// Draws the mark filling `rect` (square) in `color`.
     static func draw(_ provider: Provider, in rect: CGRect, color: NSColor, ctx: CGContext) {
-        let s = rect.width / 24
-        var t = CGAffineTransform(translationX: rect.minX, y: rect.minY).scaledBy(x: s, y: s)
-        guard let scaled = path(provider).copy(using: &t) else { return }
-        ctx.fill(scaled, color)
+        var t = CGAffineTransform(translationX: rect.minX, y: rect.minY).scaledBy(x: rect.width / 24, y: rect.width / 24)
+        if let scaled = BrandPaths.path(named: provider.markName).copy(using: &t) { ctx.fill(scaled, color) }
     }
 
     /// The provider tile (spec §2 rule 1): the real mark in the provider's tone on a neutral
     /// Headroom tile. Dark: `#34363C`→`#232428` with a 0.5 pt white 12% inner stroke, a 1 pt white 10%
     /// top highlight and a small drop shadow. Light: `#FFFFFF`→`#F1F1F4` with a 0.5 pt black 8% stroke.
-    static func drawTile(_ provider: Provider, in rect: CGRect, theme: Theme, ctx: CGContext, shadow: Bool = true) {
-        let k = rect.width / 26
-        let r = rect.width * 0.3
+    static func drawTile(_ provider: Provider, in rect: CGRect, theme t: Theme, ctx: CGContext, shadow: Bool = true) {
+        let k = rect.width / 26, r = rect.width * 0.3
         let shape = rounded(rect, r)
-        if shadow {
-            // 0 1px 3px rgba(0,0,0,.35 / .10), scaled from the 26 pt mockup tile.
-            ctx.withState {
-                ctx.setShadow(offset: CGSize(width: 0, height: -1 * k), blur: 3 * k, color: theme.markTileShadow.cgColor)
-                ctx.fill(shape, theme.markTileBottom)
-            }
-        }
-        ctx.fillVertical(shape, theme.markTileTop, theme.markTileBottom)
-        // inset 0 1px 0 highlight along the top edge.
-        ctx.withState {
-            ctx.addPath(shape); ctx.clip()
-            let ring = CGMutablePath(); ring.addPath(shape); ring.addPath(rounded(rect.offsetBy(dx: 0, dy: 1), r))
-            ctx.addPath(ring)
-            ctx.setFillColor(theme.markTileHighlight.cgColor)
-            ctx.fillPath(using: .evenOdd)
-        }
-        ctx.innerStroke(shape, theme.markTileStroke, width: 0.5)
-        let markSide = rect.width * 0.58
-        let m = CGRect(x: rect.midX - markSide / 2, y: rect.midY - markSide / 2, width: markSide, height: markSide)
-        draw(provider, in: m, color: theme.providerTone(provider), ctx: ctx)
+        let (top, bottom) = t.isDark ? (rgb(0x34363C), rgb(0x232428)) : (rgb(0xFFFFFF), rgb(0xF1F1F4))
+        // 0 1px 3px rgba(0,0,0,.35 / .10), scaled from the 26 pt mockup tile.
+        if shadow { ctx.fill(shape, bottom, shadow: black(t.isDark ? 0.35 : 0.10), blur: 3 * k, dy: k) }
+        ctx.fillVertical(shape, top, bottom)
+        ctx.fillEdge(shape, white(t.isDark ? 0.10 : 1))
+        ctx.innerStroke(shape, t.tint(0.12, 0.08), width: 0.5)
+        draw(provider, in: CGRect(center: CGPoint(x: rect.midX, y: rect.midY), side: rect.width * 0.58), color: t.providerTone(provider), ctx: ctx)
     }
 }
 
@@ -79,41 +59,23 @@ enum HeadroomMark {
     /// Draws the full app-icon tile into `rect` (square). 64-unit geometry from the SVG.
     static func draw(in rect: CGRect, ctx: CGContext, dropShadow: Bool = true) {
         let s = rect.width / 64
-        func R(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> CGRect {
-            CGRect(x: rect.minX + x * s, y: rect.minY + y * s, width: w * s, height: h * s)
+        func cell(_ level: Int, x: CGFloat, _ w: CGFloat = 10) -> (level: Int, path: CGPath, color: NSColor) {
+            let r = rect.part(x * s, (45.6 - 8.7 * CGFloat(level)) * s, width: w * s, height: 6.2 * s)
+            return (level, rounded(r, 2.6 * s), rgb(cellColors[level]))
         }
-        let bg = rounded(R(0, 0, 64, 64), 15 * s)
-        if dropShadow {
-            ctx.withState {
-                ctx.setShadow(offset: CGSize(width: 0, height: -2 * s * 64 / 26), blur: 5 * s * 64 / 26, color: black(0.25).cgColor)
-                ctx.fill(bg, rgb(0x1A1C22))
-            }
-        }
-        ctx.fillLinear(bg, [rgb(0x2E313B), rgb(0x0E0F13)], from: CGPoint(x: rect.minX, y: rect.minY), to: CGPoint(x: rect.maxX, y: rect.maxY))
-        ctx.stroke(rounded(R(0.5, 0.5, 63, 63), 14.5 * s), white(0.12), width: max(s, 0.5))
+        let bg = rounded(rect, 15 * s)
+        if dropShadow { ctx.fill(bg, rgb(0x1A1C22), shadow: black(0.25), blur: 5 * s * 64 / 26, dy: 2 * s * 64 / 26) }
+        ctx.fillLinear(bg, [rgb(0x2E313B), rgb(0x0E0F13)], from: rect.origin, to: CGPoint(x: rect.maxX, y: rect.maxY))
+        ctx.stroke(rounded(rect.insetBy(dx: 0.5 * s, dy: 0.5 * s), 14.5 * s), white(0.12), width: max(s, 0.5))
 
-        var lit: [(CGRect, NSColor)] = []
-        var ghost: [(CGRect, NSColor)] = []
-        for x in [16.0, 38.0] {
-            for i in 0..<5 {
-                let y = 51.8 - 6.2 - 8.7 * Double(i)
-                let cell = (R(x, y, 10, 6.2), rgb(cellColors[i]))
-                if i < 3 { lit.append(cell) } else { ghost.append(cell) }
-            }
-        }
-        // The crossbar: one more pearl cell in the "now" row, joining the legs.
-        lit.append((R(27.5, 28.2, 9, 6.2), rgb(cellColors[2])))
+        // Two legs of five cells, the bottom three lit; one more pearl cell in the "now" row joins them.
+        let legs = [16, 38].flatMap { x in (0..<5).map { cell($0, x: x) } }
+        let lit = legs.filter { $0.level < 3 } + [cell(2, x: 27.5, 9)]
         // Glow: blurred copy of the lit cells at 55% (feGaussianBlur stdDeviation 1.8).
-        ctx.withState {
-            ctx.setAlpha(0.55)
-            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-            for (r, c) in lit {
-                ctx.setShadow(offset: .zero, blur: 1.8 * 2 * s, color: c.cgColor)
-                ctx.fill(rounded(r, 2.6 * s), c)
-            }
-            ctx.endTransparencyLayer()
+        ctx.layer(alpha: 0.55) {
+            for c in lit { ctx.fill(c.path, c.color, shadow: c.color, blur: 1.8 * 2 * s) }
         }
-        for (r, c) in lit { ctx.fill(rounded(r, 2.6 * s), c) }
-        for (r, c) in ghost { ctx.fill(rounded(r, 2.6 * s), c.alpha(0.27)) }
+        for c in lit { ctx.fill(c.path, c.color) }
+        for c in legs where c.level >= 3 { ctx.fill(c.path, c.color.alpha(0.27)) }
     }
 }

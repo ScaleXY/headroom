@@ -2,58 +2,74 @@ import HeadroomKit
 import SwiftUI
 
 /// sRGB color from a hex literal, as in the app's `rgb(_:_:)`.
-func hex(_ value: UInt32, _ alpha: Double = 1) -> Color {
+public func hex(_ value: UInt32, _ alpha: Double = 1) -> Color {
     Color(.sRGB, red: Double((value >> 16) & 0xFF) / 255, green: Double((value >> 8) & 0xFF) / 255,
           blue: Double(value & 0xFF) / 255, opacity: alpha)
 }
 
+public func rgb(_ red: Double, _ green: Double, _ blue: Double) -> Color { Color(red: red, green: green, blue: blue) }
+
 func white(_ a: Double) -> Color { Color(.sRGB, white: 1, opacity: a) }
 func black(_ a: Double) -> Color { Color(.sRGB, white: 0, opacity: a) }
 
+extension EnvironmentValues {
+    /// The design tokens for the appearance in force.
+    public var palette: Palette { Palette(colorScheme) }
+}
+
 /// The app's design tokens (`Theme`), resolved for one appearance.
-public struct Palette {
+public struct Palette: Sendable {
     public let dark: Bool
 
     public init(_ scheme: ColorScheme) { dark = scheme == .dark }
 
-    public var ink: Color { dark ? hex(0xF4F4F6) : hex(0x1C1C1E) }
-    public var muted: Color { dark ? hex(0xF4F4F6, 0.58) : hex(0x1C1C1E, 0.55) }
-    public var muted2: Color { dark ? hex(0xF4F4F6, 0.40) : hex(0x1C1C1E, 0.40) }
-    public var faint: Color { dark ? hex(0xF4F4F6, 0.26) : hex(0x1C1C1E, 0.26) }
+    func pick(_ onDark: UInt32, _ onLight: UInt32) -> Color { hex(dark ? onDark : onLight) }
+    /// Ink at an opacity, one for each appearance where they differ.
+    public func ink(_ onDark: Double, _ onLight: Double? = nil) -> Color {
+        dark ? hex(0xF4F4F6, onDark) : hex(0x1C1C1E, onLight ?? onDark)
+    }
 
-    public var cardSolid: Color { dark ? hex(0x1C1D22) : hex(0xFFFFFF) }
-    public var groupFill: Color { dark ? black(0.22) : black(0.035) }
-    public var groupBorder: Color { dark ? white(0.07) : black(0.05) }
-    public var separator: Color { dark ? white(0.07) : black(0.07) }
+    /// White laid over dark, black over light.
+    public func wash(_ onDark: Double, _ onLight: Double) -> Color { dark ? white(onDark) : black(onLight) }
 
-    public var meterTrack: Color { dark ? black(0.32) : black(0.06) }
+    public var ink: Color { ink(1) }
+    public var muted: Color { ink(0.58, 0.55) }
+    public var muted2: Color { ink(0.40) }
+
+    public var cardSolid: Color { pick(0x1C1D22, 0xFFFFFF) }
+    public var groupFill: Color { black(dark ? 0.22 : 0.035) }
+    public var groupBorder: Color { wash(0.07, 0.05) }
+    public var separator: Color { wash(0.07, 0.07) }
+
+    public var meterTrack: Color { black(dark ? 0.32 : 0.06) }
     public var meterTrackBorder: Color { dark ? white(0.06) : .clear }
-    public var meterEmpty: Color { dark ? white(0.07) : black(0.085) }
+    public var meterEmpty: Color { wash(0.07, 0.085) }
 
-    public var chartGrid: Color { dark ? white(0.05) : black(0.055) }
-    public var chartLabel: Color { dark ? hex(0xF4F4F6, 0.42) : hex(0x1C1C1E, 0.45) }
-    public var chartPill: Color { dark ? white(0.10) : black(0.06) }
-    public var chartDash: Color { dark ? hex(0xF4F4F6, 0.30) : hex(0x1C1C1E, 0.28) }
-    public var chipFill: Color { dark ? white(0.07) : black(0.045) }
-    public var chipBorder: Color { dark ? white(0.07) : black(0.04) }
+    public var chartGrid: Color { wash(0.05, 0.055) }
+    public var chartLabel: Color { ink(0.42, 0.45) }
+    public var chartPill: Color { wash(0.10, 0.06) }
+    public var chartDash: Color { ink(0.30, 0.28) }
+    public var chipFill: Color { wash(0.07, 0.045) }
+    public var chipBorder: Color { wash(0.07, 0.04) }
 
     public var ok: Color { hex(0x30D158) }
     public var stale: Color { hex(0xFFB020) }
-    public var amber: Color { dark ? hex(0xFFC248) : hex(0xB87200) }
-    public var rose: Color { dark ? hex(0xFF6982) : hex(0xD21F45) }
-    public var azure: Color { dark ? hex(0x6AA8FF) : hex(0x1F6FEB) }
+    public var amber: Color { tone(.tight).text }
+    public var rose: Color { tone(.veryTight).text }
+    public var azure: Color { tone(.plenty).text }
 
     public func tone(_ state: PacingState) -> Tone {
-        switch (state, dark) {
-        case (.plenty, true): Tone(top: hex(0x8CC2FF), bottom: hex(0x4A8EFF), glow: hex(0x4A8EFF, 0.55), text: hex(0x6AA8FF))
-        case (.plenty, false): Tone(top: hex(0x64A8FF), bottom: hex(0x2270F0), glow: hex(0x2270F0, 0.30), text: hex(0x1F6FEB))
-        case (.onPace, true): Tone(top: hex(0xFFFFFF), bottom: hex(0xD3D6DD), glow: white(0.28), text: hex(0xECEDF1))
-        case (.onPace, false): Tone(top: hex(0x50535B), bottom: hex(0x25272C), glow: black(0.16), text: hex(0x2A2C31))
-        case (.tight, true): Tone(top: hex(0xFFDA7A), bottom: hex(0xF4A51F), glow: hex(0xF4A51F, 0.50), text: hex(0xFFC248))
-        case (.tight, false): Tone(top: hex(0xFFCB55), bottom: hex(0xE99200), glow: hex(0xE99200, 0.30), text: hex(0xB87200))
-        case (.veryTight, true): Tone(top: hex(0xFF8FA2), bottom: hex(0xEE3459), glow: hex(0xEE3459, 0.55), text: hex(0xFF6982))
-        case (.veryTight, false): Tone(top: hex(0xFF6F86), bottom: hex(0xDD2448), glow: hex(0xDD2448, 0.30), text: hex(0xD21F45))
+        let (top, bottom, text, glow): (UInt32, UInt32, UInt32, Color) = switch (state, dark) {
+        case (.plenty, true): (0x8CC2FF, 0x4A8EFF, 0x6AA8FF, hex(0x4A8EFF, 0.55))
+        case (.plenty, false): (0x64A8FF, 0x2270F0, 0x1F6FEB, hex(0x2270F0, 0.30))
+        case (.onPace, true): (0xFFFFFF, 0xD3D6DD, 0xECEDF1, white(0.28))
+        case (.onPace, false): (0x50535B, 0x25272C, 0x2A2C31, black(0.16))
+        case (.tight, true): (0xFFDA7A, 0xF4A51F, 0xFFC248, hex(0xF4A51F, 0.50))
+        case (.tight, false): (0xFFCB55, 0xE99200, 0xB87200, hex(0xE99200, 0.30))
+        case (.veryTight, true): (0xFF8FA2, 0xEE3459, 0xFF6982, hex(0xEE3459, 0.55))
+        case (.veryTight, false): (0xFF6F86, 0xDD2448, 0xD21F45, hex(0xDD2448, 0.30))
         }
+        return Tone(top: hex(top), bottom: hex(bottom), glow: glow, text: hex(text))
     }
 
     /// The provider's tone (Claude clay, Codex jade) at `strength` opacity: marks, plan pills, the
@@ -64,36 +80,19 @@ public struct Palette {
         hex(ProviderTone.hex(provider, dark: dark), strength)
     }
 
-    /// The Limits card's top-right glow in the state color (signals glow; tones never do).
-    public func stateGlow(_ state: PacingState) -> Color {
-        let g = state.cardGlow(dark: dark)
-        return hex(g.hex, g.alpha)
-    }
-
-    /// The Limits lane's neutral bars: ink at 34% (26% on light, where ink is darker).
-    public var laneBar: Color { ink.opacity(dark ? 0.34 : 0.26) }
     /// The running session's outline below the warning level, and the lane's key.
-    public var laneBarStrong: Color { ink.opacity(dark ? 0.62 : 0.55) }
+    public var laneBarStrong: Color { ink(0.62, 0.55) }
+    /// The Limits lane's neutral bars: ink at 34% (26% on light, where ink is darker).
+    public var laneBar: Color { ink(0.34, 0.26) }
 
     /// A 5-hour session's bar: neutral, amber from the warning level, rose once it hit the limit.
     public func laneSession(peak: Double, hit: Bool, warnAt: Double = 0.75) -> Color {
         hit || peak >= 0.999 ? rose : peak >= warnAt - 1e-9 ? amber : laneBar
     }
 
-    /// The neutral mark tile `BrandTile` draws (the mark sits on it in the provider's tone).
-    public var markTileTop: Color { dark ? hex(0x34363C) : hex(0xFFFFFF) }
-    public var markTileBottom: Color { dark ? hex(0x232428) : hex(0xF1F1F4) }
-    public var markTileStroke: Color { dark ? white(0.12) : black(0.08) }
-    public var markTileHighlight: Color { dark ? white(0.10) : white(1) }
-    public var markTileShadow: Color { dark ? black(0.35) : black(0.10) }
-
-    /// The 5-hour level's color: the forecast's pacing tone until it warns, then amber and rose.
-    public func session(_ s: WidgetSession) -> Tone {
-        switch s.level {
-        case .normal: tone(s.tone)
-        case .amber: tone(.tight)
-        case .rose, .blocked: tone(.veryTight)
-        }
+    /// Recent 5-hour sessions as `HistoryBars`.
+    public func sessionBars(_ recent: [WidgetSessionSummary]) -> [(share: Double, color: Color)] {
+        recent.map { ($0.peak, laneSession(peak: $0.peak, hit: $0.hitLimit)) }
     }
 }
 
@@ -104,46 +103,31 @@ public struct Tone {
     /// Text, dot and chart line color.
     public let text: Color
 
-    public var fill: LinearGradient { LinearGradient(colors: [top, bottom], startPoint: .top, endPoint: .bottom) }
-
-    public init(top: Color, bottom: Color, glow: Color, text: Color) {
-        self.top = top
-        self.bottom = bottom
-        self.glow = glow
-        self.text = text
-    }
+    public var fill: LinearGradient { LinearGradient([top, bottom]) }
 }
 
-/// Brand identity colors (`Brand` in the app): identity only, never a pacing state. In the UI a
-/// provider is drawn in its tone (`BrandColors.tone`, `Palette.providerTone`); these stay for pure identity.
-public struct BrandColors {
-    public let base: Color, light: Color, tileTop: Color, tileBottom: Color, markInk: Color, orbDark: Color, orbLight: Color
-
-    public static func of(_ p: Provider) -> BrandColors {
-        switch p {
-        case .claude: BrandColors(base: hex(0xD97757), light: hex(0xF0A084), tileTop: hex(0xE8956F), tileBottom: hex(0xC65F3C),
-                                  markInk: hex(0xFFF6EF), orbDark: hex(0xD97757, 0.24), orbLight: hex(0xD97757, 0.13))
-        case .codex: BrandColors(base: hex(0x10A37F), light: hex(0x3FD0A3), tileTop: hex(0x22C496), tileBottom: hex(0x0A7D61),
-                                 markInk: hex(0xFFFFFF), orbDark: hex(0x10A37F, 0.20), orbLight: hex(0x10A37F, 0.11))
-        case .gemini: BrandColors(base: hex(0x927DDD), light: hex(0xBBAFF6), tileTop: hex(0x9D98F2), tileBottom: hex(0x7758BB),
-                                  markInk: hex(0xFFFFFF), orbDark: hex(0x927DDD, 0.22), orbLight: hex(0x927DDD, 0.12))
+extension SessionLevel {
+    /// The color a 5-hour session takes once it warns.
+    public var warning: PacingState? {
+        switch self {
+        case .normal: nil
+        case .amber: .tight
+        case .rose, .blocked: .veryTight
         }
     }
-
-    public func pill(_ p: Palette) -> Color { p.dark ? light : base }
-
-    /// The provider's tone for `palette` at `strength` opacity (same as `Palette.providerTone`).
-    public static func tone(_ provider: Provider, _ palette: Palette, _ strength: Double = 1) -> Color {
-        palette.providerTone(provider, strength)
-    }
-
-    public init(base: Color, light: Color, tileTop: Color, tileBottom: Color, markInk: Color, orbDark: Color, orbLight: Color) {
-        self.base = base; self.light = light; self.tileTop = tileTop; self.tileBottom = tileBottom
-        self.markInk = markInk; self.orbDark = orbDark; self.orbLight = orbLight
-    }
 }
 
-extension WidgetSession {
+/// A 5-hour session with a forecast: the feed's, or the one its Live Activity carries.
+public protocol SessionOutlook {
+    var level: SessionLevel { get }
+    var outlook: SessionForecast.Outlook { get }
+    var left: Double { get }
+    var leftAtReset: Double? { get }
+}
+
+extension WidgetSession: SessionOutlook {}
+
+extension SessionOutlook {
     /// The forecast as a pacing color (`SessionForecast.pacingState`).
     public var tone: PacingState {
         switch outlook {
@@ -154,12 +138,27 @@ extension WidgetSession {
         case .comfortable: (leftAtReset ?? left) >= 0.4 ? .plenty : .onPace
         }
     }
+
+    /// What the session is drawn in: the forecast's color until it warns, then amber and rose.
+    public var state: PacingState { level.warning ?? tone }
+
+    /// The forecast says you'll stop before the reset.
+    var isHot: Bool { outlook == .runsOut || outlook == .blocked }
 }
 
-/// Type in the app's voice: SF with the mockup's weights and tracking.
-public enum Fonts {
-    /// Small capitals label: "ON TRACK", "5-HOUR".
-    public static func caps(_ size: CGFloat = 8.5, _ weight: Font.Weight = .bold) -> Font { .system(size: size, weight: weight) }
-    public static func number(_ size: CGFloat, _ weight: Font.Weight = .semibold) -> Font { .system(size: size, weight: weight).monospacedDigit() }
-    public static func text(_ size: CGFloat, _ weight: Font.Weight = .medium) -> Font { .system(size: size, weight: weight) }
+extension WidgetProvider {
+    /// Some Mac has read a limit of it.
+    public var hasReading: Bool { week != nil || session != nil }
+    /// How fast the session burns against the rate that lasts, while one runs, and the busier of it and the week.
+    var sessionRatio: Double? { session.flatMap { $0.isIdle ? nil : $0.burn.ratio } }
+    var burnRatio: Double? { [sessionRatio, week?.burn.ratio].compactMap { $0 }.max() }
+    /// "Claude", or "Claude · athul" when there are two.
+    public var name: String { shortLabel ?? id.displayName }
+
+    /// How much an account needs watching, for lists that lead with the one that does.
+    public func pressure(sessionWeight: Double = 1.5) -> Double {
+        if blockedUntil != nil { return 100 }
+        let running = session.map { $0.isIdle ? 0 : Double($0.level.rawValue) * sessionWeight } ?? 0
+        return Double(week?.state.rawValue ?? 0) * 2 + running + (1 - (week?.left ?? 1))
+    }
 }

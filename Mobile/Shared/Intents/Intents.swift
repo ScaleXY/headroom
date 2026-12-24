@@ -84,17 +84,13 @@ struct CheckHeadroomIntent: AppIntent {
     var account: AccountEntity?
 
     func perform() async throws -> some IntentResult & ProvidesDialog & ReturnsValue<String> {
-        guard let feed = FeedFile.read(), let p = account.flatMap({ feed.account($0.id) }) ?? feed.focus else {
-            let text = "Headroom hasn't heard from your Mac yet."
-            return .result(value: text, dialog: "\(text)")
-        }
-        let text = Self.sentence(p, now: Date())
+        let feed = FeedFile.read(), text = (account.flatMap { feed?.account($0.id) } ?? feed?.focus).map(sentence) ?? "Headroom hasn't heard from your Mac yet."
         return .result(value: text, dialog: "\(text)")
     }
 
-    static func sentence(_ p: WidgetProvider, now: Date) -> String {
+    private func sentence(_ p: WidgetProvider) -> String {
         var parts: [String] = []
-        let name = p.shortLabel ?? p.id.displayName
+        let name = p.shortLabel ?? p.id.displayName, now = Date()
         if let w = p.week {
             parts.append("\(name) has \(Int((w.left * 100).rounded())) percent \(w.scope.map { "of \($0) " } ?? "")left this \(w.monthly == true ? "month" : "week"), \(w.state.word)")
         }

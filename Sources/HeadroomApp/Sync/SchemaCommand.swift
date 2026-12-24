@@ -23,9 +23,9 @@ enum SchemaCommand {
         description.cloudKitContainerOptions = NSPersistentCloudKitContainerOptions(containerIdentifier: SyncContainer.cloudKitIdentifier)
         description.shouldAddStoreAsynchronously = false
         container.persistentStoreDescriptions = [description]
-        let failure = LoadFailure()
-        container.loadPersistentStores { _, error in failure.error = error }
-        if let error = failure.error {
+        nonisolated(unsafe) var failure: (any Error)?
+        container.loadPersistentStores { failure = $1 }
+        if let error = failure {
             print("Couldn't open the store: \(error)")
             return 1
         }
@@ -41,6 +41,4 @@ enum SchemaCommand {
         print("Next: CloudKit Console → \(SyncContainer.cloudKitIdentifier) → Deploy Schema Changes.")
         return 0
     }
-
-    private final class LoadFailure: @unchecked Sendable { var error: Error? }
 }

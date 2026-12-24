@@ -1,7 +1,6 @@
 import CoreData
 import Foundation
 import HeadroomKit
-import HeadroomPresent
 import Observation
 
 /// What the iPhone, iPad and Watch apps show: the merged accounts and the widget feed built from
@@ -99,16 +98,12 @@ public final class SyncReaderModel {
 
     public var accounts: [MergedAccount] { snapshot.accounts }
     public var activeAccounts: [MergedAccount] { snapshot.accounts.filter(\.isActive) }
-    public var inactiveAccounts: [MergedAccount] { snapshot.accounts.filter { !$0.isActive } }
     public var hasMac: Bool { !snapshot.devices.isEmpty }
     /// Agent runs from every Mac, most pressing first. Empty unless a Mac syncs runs.
     public var runs: [RunDigest] { snapshot.runs }
 
     /// Every Mac has gone quiet for half an hour (asleep, off, or sync turned off).
     public var macsQuiet: Bool {
-        guard let last = snapshot.lastHeard else { return false }
-        return now.timeIntervalSince(last) > 30 * 60
+        snapshot.lastHeard.map { now.timeIntervalSince($0) > AccountReader.recentWindow } ?? false
     }
-
-    public func widgetProvider(_ account: MergedAccount) -> WidgetProvider? { feed.account(account.id) }
 }

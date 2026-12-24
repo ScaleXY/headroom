@@ -1,6 +1,5 @@
 import AppKit
 import HeadroomKit
-import HeadroomPresent
 
 /// The weekly glide path (PLAN §3.4): remaining allowance over the window, drawn in the
 /// mockup's 300×124 coordinate space and scaled to the card width. On the Limits card a lane
@@ -8,469 +7,392 @@ import HeadroomPresent
 /// space 300×172; the day labels move under the lane.
 @MainActor
 enum GlideChartRenderer {
-    static let vbW: CGFloat = 300, vbH: CGFloat = 124
-    /// The week plot's baseline, and the lane's top and bottom, in view-box units.
-    static let plotBottom: CGFloat = vbH - 22, laneTop: CGFloat = plotBottom + 18, laneBottom: CGFloat = laneTop + 30
+    /// The week plot's top and baseline, and the lane's, in view-box units.
+    static let plot: (top: CGFloat, bottom: CGFloat) = (12, 102), lane: (top: CGFloat, bottom: CGFloat) = (120, 150)
 
-    static func viewBoxHeight(lane: Bool) -> CGFloat { lane ? laneBottom + 22 : vbH }
+    static func viewBoxHeight(lane: Bool) -> CGFloat { (lane ? self.lane : plot).bottom + 22 }
 
-    static func height(width: CGFloat, lane: Bool = false) -> CGFloat { viewBoxHeight(lane: lane) * width / vbW }
-
-    static func draw(_ g: GlideModel, lane: LimitsLaneModel? = nil, rect: CGRect, theme: Theme, ctx: CGContext, out: RenderOutput? = nil,
-                     calendar: Calendar = Display.calendar, locale: Locale = Display.locale) {
-        let k = rect.width / vbW
-        ctx.saveGState()
-        ctx.translateBy(x: rect.minX, y: rect.minY)
-        ctx.scaleBy(x: k, y: k)
-        render(g, lane: lane, theme: theme, ctx: ctx, calendar: calendar, locale: locale) { r, tip in
-            out?.add(CGRect(x: rect.minX + r.minX * k, y: rect.minY + r.minY * k, width: r.width * k, height: r.height * k), tooltip: tip)
-        }
-        ctx.restoreGState()
-    }
-
-    private static func render(_ g: GlideModel, lane: LimitsLaneModel?, theme: Theme, ctx: CGContext, calendar: Calendar, locale: Locale,
-                               region: (CGRect, String) -> Void) {
-        let W = vbW, H = viewBoxHeight(lane: lane != nil), top: CGFloat = 12, bot = plotBottom
-        let hours = max(g.hours, 1)
-        func X(_ h: Double) -> CGFloat { CGFloat(h / hours) * W }
-        func Y(_ r: Double) -> CGFloat { top + CGFloat(1 - r) * (bot - top) }
-        // On the Limits card the reservoir carries the state's color; the line is plain ink.
-        let col: NSColor = g.neutral ? theme.ink
-            : g.brandLine.map { theme.isDark ? Brand.of($0).light : Brand.of($0).base } ?? theme.pacing(g.state).text
-        let warnCol = theme.rose
-
-        // The 5-hour session: hour lines, labelled at the line (every 4 hours across a day).
-        let hourly = hours <= 30
-        let hourStep: Double = hours <= 12 ? 1 : 4
-        // Day boundaries at local midnight; weekly boundaries for long (monthly) windows.
-        let weekly = hours > 240
-        var bounds: [Double] = [0]
-        if hourly {
-            // From the first full hour after the start.
-            var h = (calendar.dateInterval(of: .hour, for: g.windowStart)?.end ?? g.windowStart).timeIntervalSince(g.windowStart) / 3600
-            if hourStep > 1 {
-                // Land on local hours that divide evenly: 12, 4, 8…
-                let hour = Double(calendar.component(.hour, from: g.windowStart.addingTimeInterval(h * 3600)))
-                h += (hourStep - hour.truncatingRemainder(dividingBy: hourStep)).truncatingRemainder(dividingBy: hourStep)
-            }
-            while h < hours - 0.01 {
-                if h > 0.01 { bounds.append(h) }
-                h += hourStep
-            }
-        } else if let firstMidnight = calendar.nextDate(after: g.windowStart, matching: DateComponents(hour: 0, minute: 0), matchingPolicy: .nextTime) {
-            var d = firstMidnight
-            while true {
-                let h = d.timeIntervalSince(g.windowStart) / 3600
-                if h >= hours { break }
-                if h > 0.01 { bounds.append(h) }
-                guard let next = calendar.date(byAdding: .day, value: weekly ? 7 : 1, to: d) else { break }
-                d = next
-            }
-        }
-        bounds.append(hours)
-
-        // Grid.
-        ctx.stroke(line(0, Y(1), W, Y(1)), theme.chartGrid, width: 1)
-        ctx.stroke(line(0, Y(0), W, Y(0)), theme.chartGrid, width: 1.2)
-        for b in bounds.dropFirst().dropLast() {
-            ctx.stroke(line(X(b), top, X(b), bot), theme.chartGrid, width: 1)
-            // Day lines run on through the lane.
-            if lane != nil { ctx.stroke(line(X(b), laneTop - 2, X(b), laneBottom), theme.chartGrid, width: 1) }
-        }
-
-        // Projection end and the run-out day.
-        let endT = min(max(g.projectionEnd.t, g.nowT), hours)
-        let endR = max(0, g.projectionEnd.remaining)
-        var warnDay: Int? = nil
-        if g.runsOut, !g.neutral {
-            warnDay = bounds.indices.dropLast().first { endT >= bounds[$0] && endT < bounds[$0 + 1] }
-        }
-
-        // Day labels; today in a pill. Hour labels sit on their line; the hour it runs out in turns rose.
-        let dayFont = F.sf(8.5, 600), dayFontBold = F.sf(8.5, 750)
-        for (i, b) in bounds.enumerated() where hourly && i > 0 && i < bounds.count - 1 {
-            let x = X(b)
-            let warn = warnDay == i
-            let label = Text(hourLabel(g.windowStart.addingTimeInterval(b * 3600), calendar: calendar, locale: locale),
-                             warn ? dayFontBold : dayFont, warn ? warnCol : theme.chartLabel, kern: 0.5)
-            guard x - label.width / 2 > 0, x + label.width / 2 < W else { continue }
-            label.draw(x: x + 0.25, baseline: H - 5, align: .center, in: ctx)
-        }
-        for i in 0..<(bounds.count - 1) where !hourly && bounds[i + 1] - bounds[i] >= (weekly ? 72 : 12) {
-            let cx = X((bounds[i] + bounds[i + 1]) / 2)
-            let current = g.nowT >= bounds[i] && g.nowT < bounds[i + 1]
-            let warn = warnDay == i
-            if current && !weekly { ctx.fill(rounded(CGRect(x: cx - 15, y: H - 15, width: 30, height: 14), 7), theme.chartPill) }
-            let date = g.windowStart.addingTimeInterval((bounds[i] + 0.5) * 3600)
-            let name = weekly ? monthDayLabel(g.windowStart.addingTimeInterval(bounds[i] * 3600), calendar: calendar, locale: locale)
-                : weekdayAbbrev(date, calendar: calendar, locale: locale)
-            let color = warn ? warnCol : current ? theme.ink : theme.chartLabel
-            let label = Text(name, current || warn ? dayFontBold : dayFont, color, kern: 0.7)
-            if current && weekly {
-                // Widen today's pill to fit a date.
-                ctx.fill(rounded(CGRect(x: cx - label.width / 2 - 7, y: H - 15, width: label.width + 14, height: 14), 7), theme.chartPill)
-            }
-            label.draw(x: cx + 0.35, baseline: H - 5, align: .center, in: ctx)
-        }
-
-        // Even pace diagonal (the week's glide; the session trail goes without).
-        if let from = g.evenPaceFrom { ctx.stroke(line(X(from), Y(1), W, Y(0)), theme.chartDash, width: 1, dash: [3, 4]) }
-
-        // Limits that renew partway through: a dotted line down to the axis, named at the top.
-        for tick in g.ticks where tick.t > 0 && tick.t < hours {
-            let x = X(tick.t)
-            ctx.stroke(line(x, top, x, lane == nil ? bot : laneBottom), theme.ink.fade(0.34), width: 1, dash: [1, 3])
-            let foot = (lane == nil ? bot : laneBottom) + 1.5
-            let mark = CGMutablePath()
-            mark.move(to: CGPoint(x: x, y: foot)); mark.addLine(to: CGPoint(x: x + 3.4, y: foot + 4.6)); mark.addLine(to: CGPoint(x: x - 3.4, y: foot + 4.6)); mark.closeSubpath()
-            ctx.fill(mark, theme.ink.fade(0.55))
-            let label = Text(tick.label, F.sf(8, 700), theme.ink.fade(0.6), kern: 0.6)
-            let lx = min(max(x - label.width / 2, 0), W - label.width)
-            label.draw(x: lx, baseline: top - 4.5, in: ctx)
-        }
-
-        // History → runs, split at resets and at gaps > 2 h.
-        let pts = g.points.enumerated().filter { $0.element.t >= 0 && $0.element.t <= g.nowT + 0.01 }
-            .sorted { ($0.element.t, $0.offset) < ($1.element.t, $1.offset) }.map(\.element)
-        // A gap (Mac asleep or off) is only dotted when usage moved across it; flat, nothing happened.
-        var rawRuns: [[GlideModel.Point]] = []
-        var refills: Set<Int> = [] // runs that step up from the one before
-        for p in pts {
-            if let last = rawRuns.last?.last, !p.refill, p.t - last.t <= min(2.0, hours / 6) || abs(p.used - last.used) < 0.005 {
-                rawRuns[rawRuns.count - 1].append(p)
-            } else {
-                if p.refill, !rawRuns.isEmpty { refills.insert(rawRuns.count) }
-                rawRuns.append([p])
-            }
-        }
-        var runs: [[CGPoint]] = rawRuns.map { run in decimate(run, step: hours / 56).map { CGPoint(x: X($0.t), y: Y(1 - $0.used)) } }
-        let nowUsed = pts.last?.used ?? (1 - endR)
-        let nx = X(g.nowT), ny = Y(1 - nowUsed)
-        if runs.isEmpty { runs = [[CGPoint(x: 0, y: Y(1)), CGPoint(x: nx, y: ny)]] }
-        if let l = runs.last?.last, abs(l.x - nx) > 0.5 { runs[runs.count - 1].append(CGPoint(x: nx, y: ny)) }
-
-        var gapSegments: [(CGPoint, CGPoint)] = []
-        var steps: [(CGPoint, CGPoint)] = []
-        for i in runs.indices.dropFirst() {
-            guard let prev = runs[i - 1].last, let first = runs[i].first else { continue }
-            if refills.contains(i) { steps.append((prev, first)) } else { gapSegments.append((prev, first)) }
-        }
-        // Area fill under the whole history: one outline, the runs joined by their gaps and steps.
-        let area = CGMutablePath()
-        for run in runs { appendSmooth(run, to: area) }
-        area.addLine(to: CGPoint(x: nx, y: Y(0)))
-        area.addLine(to: CGPoint(x: runs.first?.first?.x ?? 0, y: Y(0)))
-        area.closeSubpath()
-        ctx.fillLinear(area, g.neutral ? [col.fade(theme.isDark ? 0.16 : 0.12), col.fade(0.04), col.fade(0)] : [col.fade(0.30), col.fade(0.06), col.fade(0)], from: CGPoint(x: 0, y: top), to: CGPoint(x: 0, y: bot), locations: [0, 0.75, 1])
-
-        // Now drop line.
-        ctx.stroke(line(nx, ny, nx, Y(0)), col.fade(0.45), width: 1, dash: [2, 3])
-
-        // The other limits, thin and quiet, up to now.
-        var ghostLines: [[CGPoint]] = []
-        for ghost in g.ghosts {
-            let pts = decimate(ghost.points.filter { $0.t >= 0 && $0.t <= g.nowT + 0.01 }.sorted { $0.t < $1.t }, step: hours / 56)
-                .map { CGPoint(x: X($0.t), y: Y(1 - $0.used)) }
-            guard let last = pts.last else { continue }
-            ghostLines.append(pts)
-            ctx.stroke(smoothPath(pts), theme.ink.fade(0.45), width: 1.35, cap: .round, join: .round)
-            let end = CGMutablePath(); end.addEllipse(in: CGRect(x: last.x - 2.2, y: last.y - 2.2, width: 4.4, height: 4.4))
-            ctx.fill(end, theme.ink.fade(0.62))
-        }
-
-        // Line with glow; gaps dotted.
-        // A run that never moves (a reset straight into a gap) would draw as a lone dot.
-        for run in runs where run.contains(where: { $0 != run[0] }) {
-            let s = smoothPath(run)
-            ctx.withState {
-                ctx.setAlpha(g.neutral ? 0.3 : 0.55)
-                ctx.glowStroke(s, color: col, width: 4, blur: 5.2)
-            }
-            ctx.stroke(s, col, width: 2.1, cap: .round, join: .round)
-        }
-        // A reset refills the headroom: a straight step up.
-        for (a, b) in steps {
-            ctx.withState { ctx.setAlpha(0.7); ctx.stroke(line(a.x, a.y, b.x, b.y), col, width: 1.4, cap: .round) }
-        }
-        for (a, b) in gapSegments {
-            ctx.withState { ctx.setAlpha(0.85); ctx.stroke(line(a.x, a.y, b.x, b.y), col, width: 2, dash: [0.1, 4.4], cap: .round) }
-        }
-
-        // Projection.
-        let ex = X(endT), ey = Y(endR)
-        let ahead = g.neutral && g.runsOut ? warnCol : col
-        ctx.withState { ctx.setAlpha(0.85); ctx.stroke(line(nx, ny, ex, ey), ahead, width: 2, dash: [0.1, 4.4], cap: .round) }
-        var endRect = CGRect.null
-        if g.runsOut, g.neutral {
-            limitCross(at: CGPoint(x: min(ex, W - 4), y: ey), size: 3.1, theme: theme, ctx: ctx)
-            if let label = g.endLabel {
-                // Past the ×, where nothing is drawn yet; before now when there's no room there.
-                let font = F.sf(9.5, 650), width = Text(label, font, warnCol).width
-                // The line can dive through the label's height just before now: end before that.
-                let clear = (runs.last ?? []).first { $0.y > bot - 16 }.map { $0.x - 6 } ?? nx
-                let x = ex + 9 + width <= W ? ex + 9 : max(0, min(nx, ex, clear) - 10 - width)
-                drawOutlined(NSAttributedString(string: label, attributes: [.font: font, .foregroundColor: warnCol]),
-                             center: CGPoint(x: x + width / 2, y: bot - 4), outline: theme.cardSolid, ctx: ctx)
-                endRect = CGRect(x: x, y: bot - 14, width: width, height: 14)
-            }
-        } else if g.runsOut {
-            let halo = CGMutablePath(); halo.addEllipse(in: CGRect(x: ex - 9, y: ey - 9, width: 18, height: 18))
-            ctx.fill(halo, warnCol.fade(0.18))
-            Glyph.warning(in: CGRect(x: ex - 7, y: ey - 12, width: 14, height: 14), fill: warnCol, ink: theme.cardSolid, ctx: ctx)
-        } else {
-            let end = CGMutablePath(); end.addEllipse(in: CGRect(x: ex - 1.5 - 3, y: ey - 3, width: 6, height: 6))
-            ctx.fill(end, theme.cardSolid)
-            ctx.stroke(end, col, width: 1.6)
-            if let label = g.endLabel {
-                // Under the end point, unless that runs into the axis labels: then over the line.
-                let text = Text(label, F.sf(9.5, 650), col)
-                let left = max(nx, W - text.width - 4)
-                let lineTop = left < nx + 12 ? ny - 5 : ex > nx ? ny + (ey - ny) * (left - nx) / (ex - nx) : ey
-                let baseline = ey + 16 > bot + 4 ? (g.neutral ? max(top + 9, lineTop - 6) : ey - 9) : ey + 16
-                let str = NSAttributedString(string: label, attributes: [.font: F.sf(9.5, 650), .foregroundColor: col])
-                drawOutlined(str, center: CGPoint(x: W - text.width / 2, y: baseline), outline: theme.cardSolid, ctx: ctx)
-                endRect = CGRect(x: W - text.width, y: baseline - 12, width: text.width, height: 16)
-            }
-        }
-
-        // The lane underneath, and now running on through it.
-        if let lane {
-            drawLane(lane, X: X, nowX: nx, state: col, theme: theme, ctx: ctx, region: region)
-            ctx.stroke(line(nx, bot, nx, laneBottom), theme.chartDash, width: 0.8, dash: [1.5, 2.5])
-        }
-
-        // Now dot and chip.
-        let haloNow = CGMutablePath(); haloNow.addEllipse(in: CGRect(x: nx - 8, y: ny - 8, width: 16, height: 16))
-        ctx.fill(haloNow, col.fade(0.22))
-        let dot = CGMutablePath(); dot.addEllipse(in: CGRect(x: nx - 3.8, y: ny - 3.8, width: 7.6, height: 7.6))
-        ctx.fill(dot, col)
-        ctx.stroke(dot, theme.cardSolid, width: 2)
-        // The chip sits above the dot unless the line runs through there (a steep dive into now):
-        // then it takes the first clear spot around the dot, or the least crowded one.
-        let cw: CGFloat = 28, ch: CGFloat = 13
-        let chipTop: CGFloat = g.ticks.isEmpty ? 0 : top - 1
-        let near = (runs.last ?? []).filter { $0.x >= nx - 2 * cw } + [CGPoint(x: nx, y: ny), CGPoint(x: ex, y: ey)]
-        func crossings(_ r: CGRect) -> Int {
-            let box = r.insetBy(dx: -2, dy: -2)
-            let ghosts = ghostLines.flatMap { pts in Array(zip(pts, pts.dropFirst())).filter { $0.1.x >= nx - 2 * cw } }
-            return (Array(zip(near, near.dropFirst())) + ghosts).reduce(box.intersects(endRect) ? 40 : 0) { n, seg in
-                let (a, b) = seg
-                let steps = max(1, Int(hypot(b.x - a.x, b.y - a.y)))
-                return n + (0...steps).filter { i in
-                    let f = CGFloat(i) / CGFloat(steps)
-                    return box.contains(CGPoint(x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f))
-                }.count
-            }
-        }
-        let spots = [(0, -23), (1, -21), (-1, 8), (0, 10), (-1, -21), (1, 8)].map { side, dy -> CGRect in
-            let x = side == 0 ? nx - cw / 2 : side > 0 ? nx + 6 : nx - 6 - cw
-            return CGRect(x: min(max(x, 1), W - cw - 1), y: min(max(ny + CGFloat(dy), chipTop), bot - ch - 2), width: cw, height: ch)
-        }
-        let chipRect = spots.first { crossings($0) == 0 } ?? spots.min { crossings($0) < crossings($1) }!
-        let chip = rounded(chipRect, 6.5)
-        ctx.fill(chip, theme.cardSolid.fade(0.85))
-        ctx.fill(chip, col.fade(0.16))
-        ctx.stroke(chip, col.fade(0.4), width: 0.6)
-        Text("NOW", F.sf(7.8, 800), col, kern: 0.8).draw(x: chipRect.midX + 0.4, baseline: chipRect.maxY - 3.6, align: .center, in: ctx)
-
-        // The other limits' names at their ends, clear of the chip and the lead's own line.
-        if !g.ghosts.isEmpty { drawGhostLabels(g, ends: ghostLines.compactMap(\.last), lead: CGPoint(x: nx, y: ny), avoid: [chipRect, endRect], width: W, bottom: bot, theme: theme, ctx: ctx) }
-
-        // ON TRACK label in the emptier half, outlined in the card color. The Limits card goes without.
-        guard !g.neutral, let from = g.evenPaceFrom, X(hours) - X(from) > 120 else { return }
-        let span = hours - from, nowIn = g.nowT - from
-        let evenAt = from + (nowIn > span * 0.6 ? nowIn * 0.75 : nowIn + (span - nowIn) * 0.6)
-        let evenY = Y(1 - (evenAt - from) / span)
-        // Leave it out when it would sit on the end label; the dashed line reads on its own.
-        guard !CGRect(x: X(evenAt) - 30, y: evenY - 14, width: 60, height: 16).intersects(endRect) else { return }
-        let ly = evenY - 6
-        let label = NSMutableAttributedString(string: "ON TRACK", attributes: [.font: F.sf(8.5, 650), .kern: 0.6, .foregroundColor: theme.chartLabel])
-        drawOutlined(label, center: CGPoint(x: X(evenAt), y: ly), outline: theme.cardSolid, ctx: ctx)
-    }
-
-    private static func drawGhostLabels(_ g: GlideModel, ends: [CGPoint], lead: CGPoint, avoid: [CGRect], width W: CGFloat, bottom: CGFloat,
-                                        theme: Theme, ctx: CGContext) {
-        let font = F.sf(9, 650), color = theme.ink.fade(0.66)
-        var taken = avoid.filter { !$0.isNull }
-        for (ghost, end) in zip(g.ghosts, ends) {
-            let w = Text(ghost.label, font, color).width
-            let above = end.y <= lead.y
-            // Right of now when there's room, else left of it; level with the end, or nudged away from the lead.
-            let nudges: [CGFloat] = above ? [3, -5, -11, -17, 10] : [3, 11, 17, 23, -5]
-            let spots = nudges.flatMap { dy -> [CGRect] in
-                [end.x + 9, end.x + 20, end.x - 9 - w].filter { $0 >= 0 && $0 + w <= W }.map { CGRect(x: $0, y: end.y + dy - 8, width: w, height: 10) }
-            }.filter { $0.minY >= 0 && $0.maxY <= bottom }
-            func clashes(_ r: CGRect) -> Int {
-                let box = r.insetBy(dx: -2, dy: -1)
-                var n = taken.contains { $0.intersects(box) } ? 100 : 0
-                if box.insetBy(dx: -7, dy: -6).contains(lead) { n += 20 }
-                // The lead's history lies left of now, its projection right of it.
-                if r.maxX < end.x { n += 10 }
-                let from = lead, to = CGPoint(x: CGFloat(g.projectionEnd.t / max(g.hours, 1)) * W, y: 12 + CGFloat(1 - max(0, g.projectionEnd.remaining)) * (bottom - 12))
-                if to.x > from.x { for i in 0...24 where box.contains(CGPoint(x: from.x + (to.x - from.x) * CGFloat(i) / 24, y: from.y + (to.y - from.y) * CGFloat(i) / 24)) { n += 4 } }
-                return n
-            }
-            guard let best = spots.first(where: { clashes($0) == 0 }) ?? spots.min(by: { clashes($0) < clashes($1) }) else { continue }
-            taken.append(best)
-            drawOutlined(NSAttributedString(string: ghost.label, attributes: [.font: font, .foregroundColor: color]),
-                         center: CGPoint(x: best.midX, y: best.maxY - 2), outline: theme.cardSolid, ctx: ctx)
-        }
-    }
-
-    private static func line(_ x1: CGFloat, _ y1: CGFloat, _ x2: CGFloat, _ y2: CGFloat) -> CGPath {
-        let p = CGMutablePath(); p.move(to: CGPoint(x: x1, y: y1)); p.addLine(to: CGPoint(x: x2, y: y2)); return p
-    }
-
-    // MARK: The lane
+    static func height(width: CGFloat, lane: Bool = false) -> CGFloat { viewBoxHeight(lane: lane) * width / 300 }
 
     /// Neutral bars: ink at 34% (26% on light, where ink is darker).
     static func laneBar(_ theme: Theme) -> NSColor { theme.ink.fade(theme.isDark ? 0.34 : 0.26) }
     /// The running session's outline below the warning level.
     static func laneBarStrong(_ theme: Theme) -> NSColor { theme.ink.fade(theme.isDark ? 0.62 : 0.55) }
 
-    /// A 5-hour session's color: neutral, amber from the warning level, rose once it hit the limit.
-    static func sessionColor(peak: Double, hit: Bool, warnAt: Double, theme: Theme) -> NSColor {
-        hit || peak >= 0.999 ? theme.rose : peak >= warnAt - 1e-9 ? theme.amber : laneBar(theme)
-    }
-
-    /// A bar with rounded top corners standing on `y + h`.
-    static func topRounded(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ radius: CGFloat) -> CGPath {
-        let p = CGMutablePath()
-        guard h > 0.2, w > 0 else { return p }
-        let r = min(radius, w / 2, h)
-        p.move(to: CGPoint(x: x, y: y + h))
-        p.addLine(to: CGPoint(x: x, y: y + r))
-        p.addQuadCurve(to: CGPoint(x: x + r, y: y), control: CGPoint(x: x, y: y))
-        p.addLine(to: CGPoint(x: x + w - r, y: y))
-        p.addQuadCurve(to: CGPoint(x: x + w, y: y + r), control: CGPoint(x: x + w, y: y))
-        p.addLine(to: CGPoint(x: x + w, y: y + h))
+    /// A bar with rounded top corners.
+    static func topRounded(_ b: CGRect, _ radius: CGFloat) -> CGPath {
+        let p = CGMutablePath(), r = min(radius, b.width / 2, b.height)
+        guard b.height > 0.2, b.width > 0 else { return p }
+        p.move(to: CGPoint(x: b.minX, y: b.maxY))
+        p.addLine(to: CGPoint(x: b.minX, y: b.minY + r))
+        p.addQuadCurve(to: CGPoint(x: b.minX + r, y: b.minY), control: b.origin)
+        p.addLine(to: CGPoint(x: b.maxX - r, y: b.minY))
+        p.addQuadCurve(to: CGPoint(x: b.maxX, y: b.minY + r), control: CGPoint(x: b.maxX, y: b.minY))
+        p.addLine(to: CGPoint(x: b.maxX, y: b.maxY))
         p.closeSubpath()
         return p
     }
+}
 
-    /// The small rose × over a session that hit the limit.
-    private static func limitCross(at c: CGPoint, size r: CGFloat = 2.4, theme: Theme, ctx: CGContext) {
-        let p = CGMutablePath()
-        p.move(to: CGPoint(x: c.x - r, y: c.y - r)); p.addLine(to: CGPoint(x: c.x + r, y: c.y + r))
-        p.move(to: CGPoint(x: c.x + r, y: c.y - r)); p.addLine(to: CGPoint(x: c.x - r, y: c.y + r))
-        ctx.stroke(p, theme.rose, width: 1.5, cap: .round)
+extension Canvas {
+    /// `g`'s chart at the cursor, `inset` from the sides.
+    func glide(_ g: GlideModel, lane: LimitsLaneModel? = nil, inset: CGFloat = 0) {
+        let at = CGPoint(x: x + inset, y: y), width = w - inset * 2
+        if let ctx {
+            let chart = GlideChart(g: g, lane: lane, t: t, ctx: ctx) { [out] r, tip in
+                let k = width / 300
+                out?.add(CGRect(at.x + r.minX * k, at.y + r.minY * k, r.width * k, r.height * k), tooltip: tip)
+            }
+            ctx.viewBox(at: at, scale: width / 300, chart.draw)
+        }
+        y += GlideChartRenderer.height(width: width, lane: lane != nil)
+    }
+}
+
+/// One chart being drawn, in view-box units.
+@MainActor
+private struct GlideChart: Painter {
+    let g: GlideModel, lane: LimitsLaneModel?
+    let t: Theme, ctx: CGContext
+    let region: (CGRect, String) -> Void
+
+    private let width: CGFloat = 300, top = GlideChartRenderer.plot.top, bottom = GlideChartRenderer.plot.bottom
+    private let laneTop = GlideChartRenderer.lane.top, laneBottom = GlideChartRenderer.lane.bottom
+    private var foot: CGFloat { GlideChartRenderer.viewBoxHeight(lane: lane != nil) }
+    private var hours: Double { max(g.hours, 1) }
+    /// On the Limits card the reservoir carries the state's color; the line is plain ink.
+    private var color: NSColor {
+        g.neutral ? t.ink : g.brandLine.map { t.isDark ? Brand.of($0).light : Brand.of($0).base } ?? t.pacing(g.state).text
+    }
+    private var end: (t: Double, remaining: Double) { (min(max(g.projectionEnd.t, g.nowT), hours), max(0, g.projectionEnd.remaining)) }
+
+    private func X(_ t: Double) -> CGFloat { t / hours * width }
+    private func Y(_ remaining: Double) -> CGFloat { top + (1 - remaining) * (bottom - top) }
+    private func at(_ t: Double, _ remaining: Double) -> CGPoint { CGPoint(x: X(t), y: Y(remaining)) }
+
+    private func rule(_ a: CGPoint, _ b: CGPoint, _ color: NSColor, _ width: CGFloat = 1, dash: [CGFloat]? = nil, cap: CGLineCap = .butt, alpha: CGFloat = 1) {
+        ctx.withAlpha(alpha) { ctx.stroke(line(a.x, a.y, b.x, b.y), color, width: width, dash: dash, cap: cap) }
     }
 
-    private static func drawLane(_ lane: LimitsLaneModel, X: (Double) -> CGFloat, nowX nx: CGFloat, state: NSColor, theme: Theme, ctx: CGContext,
-                                 region: (CGRect, String) -> Void) {
-        let LT = laneTop, LB = laneBottom
-        ctx.stroke(line(0, LB, vbW, LB), theme.chartGrid, width: 1.2)
-        switch lane.kind {
-        case .sessions:
-            func LY(_ v: Double) -> CGFloat { LB - CGFloat(min(max(v, 0), 1)) * (LB - LT) }
-            ctx.withState { ctx.setAlpha(0.45); ctx.stroke(line(0, LY(lane.warnAt), vbW, LY(lane.warnAt)), theme.amber, width: 0.8, dash: [2, 2]) }
-            func span(_ s: Double, _ e: Double) -> (CGFloat, CGFloat) {
-                let x1 = X(s) + 0.6
-                return (x1, max(x1 + 2.6, X(e) - 0.6))
+    private func upright(_ x: CGFloat, _ from: CGFloat, _ to: CGFloat, _ color: NSColor, _ width: CGFloat = 1, dash: [CGFloat]? = nil) {
+        rule(CGPoint(x: x, y: from), CGPoint(x: x, y: to), color, width, dash: dash)
+    }
+
+    private func level(_ y: CGFloat, _ from: CGFloat, _ to: CGFloat, _ color: NSColor, _ width: CGFloat = 1, dash: [CGFloat]? = nil, alpha: CGFloat = 1) {
+        rule(CGPoint(x: from, y: y), CGPoint(x: to, y: y), color, width, dash: dash, alpha: alpha)
+    }
+
+    /// A stretch nothing was measured on: a gap, or what's ahead.
+    private func dotted(_ a: CGPoint, _ b: CGPoint, _ color: NSColor) { rule(a, b, color, 2, dash: [0.1, 4.4], cap: .round, alpha: 0.85) }
+
+    /// The small rose × over a session that hit the limit, and where the week runs out.
+    private func limitCross(_ x: CGFloat, _ y: CGFloat, _ size: CGFloat = 2.4) {
+        ctx.stroke(cross(CGPoint(x: x, y: y), size), t.rose, width: 1.5, cap: .round)
+    }
+
+    private func warning(_ center: CGPoint, halo: CGFloat, in rect: CGRect) {
+        ctx.fill(circle(center, halo), t.rose.fade(0.18))
+        Glyph.warning(in: rect, fill: t.rose, ink: t.cardSolid, ctx: ctx)
+    }
+
+    /// `text` from `x` over an outline in the card's color that keeps it clear of the lines.
+    private func outlined(_ text: Text, x: CGFloat, baseline: CGFloat) {
+        let outline = NSMutableAttributedString(attributedString: text.string)
+        outline.addAttributes([.strokeColor: t.cardSolid, .strokeWidth: 3 / text.font.pointSize * 100, .foregroundColor: t.cardSolid],
+                              range: NSRange(location: 0, length: outline.length))
+        ctx.draw(CTLineCreateWithAttributedString(outline), x: x, baseline: baseline)
+        draw(text, x: x, baseline: baseline)
+    }
+
+    /// How much of the line from `a` to `b` runs through `box`, in points (or `steps` of it).
+    private func crossing(_ box: CGRect, _ a: CGPoint, _ b: CGPoint, steps: Int? = nil) -> Int {
+        let n = steps ?? max(1, Int(hypot(b.x - a.x, b.y - a.y)))
+        return (0...n).count { box.contains(CGPoint(x: a.x + (b.x - a.x) * CGFloat($0) / CGFloat(n), y: a.y + (b.y - a.y) * CGFloat($0) / CGFloat(n))) }
+    }
+
+    /// The first spot nothing crosses, or the least crowded one.
+    private func clearest(_ spots: [CGRect], _ clashes: (CGRect) -> Int) -> CGRect? { zip(spots, spots.map(clashes)).min { $0.1 < $1.1 }?.0 }
+
+    func draw() {
+        axis()
+        // Even pace diagonal (the week's glide; the session trail goes without).
+        if let from = g.evenPaceFrom { rule(at(from, 1), at(hours, 0), t.chartDash, dash: [3, 4]) }
+        renewals()
+        let (runs, now) = history()
+        let ghosts = ghostLines()
+        // A run that never moves (a reset straight into a gap) would draw as a lone dot.
+        for run in runs where run.points.contains(where: { $0 != run.points[0] }) {
+            let path = smoothPath(run.points)
+            ctx.withAlpha(g.neutral ? 0.3 : 0.55) {
+                ctx.setShadow(offset: .zero, blur: 5.2, color: color.cgColor)
+                ctx.stroke(path, color, width: 4, cap: .round, join: .round)
             }
-            for s in lane.sessions {
-                let (x1, x2) = span(s.start, s.end)
-                ctx.fill(topRounded(x1, LY(s.peak), x2 - x1, LB - LY(s.peak), 1.5),
-                         sessionColor(peak: s.peak, hit: s.hitLimit, warnAt: lane.warnAt, theme: theme))
-                if s.hitLimit { limitCross(at: CGPoint(x: (x1 + x2) / 2, y: LT - 6), theme: theme, ctx: ctx) }
-                region(CGRect(x: x1 - 0.6, y: LT - 12, width: x2 - x1 + 1.2, height: LB - LT + 12), s.tooltip)
+            ctx.stroke(path, color, width: 2.1, cap: .round, join: .round)
+        }
+        // A reset refills the headroom: a straight step up. The other gaps are dotted.
+        for refill in [true, false] {
+            for (before, run) in zip(runs, runs.dropFirst()) where run.refill == refill {
+                let a = before.points[before.points.count - 1], b = run.points[0]
+                if refill { rule(a, b, color, 1.4, cap: .round, alpha: 0.7) } else { dotted(a, b, color) }
             }
-            if let c = lane.current {
-                let (x1, x2) = span(c.start, c.end)
-                let color = c.level == .normal ? laneBarStrong(theme)
-                    : sessionColor(peak: c.used, hit: c.hitLimit, warnAt: lane.warnAt, theme: theme)
-                let track = rounded(CGRect(x: x1, y: LT, width: x2 - x1, height: LB - LT), 2)
-                ctx.fill(track, theme.isDark ? white(0.045) : black(0.04))
-                ctx.stroke(track, color, width: 0.8, dash: [1.6, 1.4])
-                // Where the recent rate takes it by the reset.
-                if let p = c.projectedUsed, !c.hitLimit, x2 - 0.4 > nx {
-                    ctx.stroke(line(nx, LY(p), x2 - 0.4, LY(p)), color, width: 1.3, dash: [0.1, 2.4], cap: .round)
-                }
-                let fillW = max(1.5, min(nx, x2) - x1)
-                ctx.fill(topRounded(x1, LY(c.used), fillW, LB - LY(c.used), 1.5), color)
-                if let out = c.runsOutAt {
-                    let wx = X(out), wy = LT - 8
-                    let halo = CGMutablePath(); halo.addEllipse(in: CGRect(x: wx - 6, y: wy - 6, width: 12, height: 12))
-                    ctx.fill(halo, theme.rose.fade(0.18))
-                    Glyph.warning(in: CGRect(x: wx - 5.25, y: wy - 5.5, width: 10.5, height: 10.5), fill: theme.rose, ink: theme.cardSolid, ctx: ctx)
-                }
-                if c.hitLimit { limitCross(at: CGPoint(x: (x1 + x2) / 2, y: LT - 6), theme: theme, ctx: ctx) }
-                region(CGRect(x: x1 - 0.6, y: LT - 12, width: x2 - x1 + 1.2, height: LB - LT + 12), c.tooltip)
-            }
-        case .daily:
-            let mx = max(lane.days.compactMap(\.used).max() ?? 0, (lane.days.map(\.even).max() ?? 0) * 1.5, 0.01)
-            func LY(_ v: Double) -> CGFloat { LB - CGFloat(min(max(v / mx, 0), 1)) * (LB - LT) }
-            for d in lane.days {
-                let x1 = X(d.start) + 3, x2 = X(d.end) - 3, w = x2 - x1
-                guard w >= 3 else { continue }
-                ctx.stroke(line(x1 - 1, LY(d.even), x2 + 1, LY(d.even)), theme.chartDash, width: 0.9, dash: [2, 2])
-                guard let used = d.used else { continue }
-                let color = d.isToday ? state.fade(0.85) : d.isHeavy ? theme.amber : laneBar(theme)
-                ctx.fill(topRounded(x1, LY(used), w, LB - LY(used), 2), color)
-                if w >= 18, let label = d.label {
-                    let lc = d.isToday ? state : d.isHeavy ? theme.amber : theme.chartLabel
-                    Text(label, F.sf(7.5, 700, tabular: true), lc).draw(x: (x1 + x2) / 2, baseline: LY(used) - 3, align: .center, in: ctx)
-                }
-                if let tip = d.tooltip { region(CGRect(x: x1 - 3, y: LT - 12, width: w + 6, height: LB - LT + 12), tip) }
-            }
+        }
+        let recent = runs[runs.count - 1].points, label = projection(from: now, line: recent)
+        // The lane underneath, and now running on through it.
+        if let lane {
+            level(laneBottom, 0, width, t.chartGrid, 1.2)
+            if lane.kind == .sessions { sessions(lane, now: now.x) } else { days(lane.days) }
+            upright(now.x, bottom, laneBottom, t.chartDash, 0.8, dash: [1.5, 2.5])
+        }
+        ctx.fill(circle(now, 8), color.fade(0.22))
+        ctx.fill(circle(now, 3.8), color)
+        ctx.stroke(circle(now, 3.8), t.cardSolid, width: 2)
+        let chip = nowChip(now, line: recent, ghosts: ghosts, avoid: label)
+        ghostLabels(ghosts.compactMap(\.last), now: now, avoid: [chip, label].filter { !$0.isNull })
+        onTrack(avoid: label)
+    }
+
+    // MARK: The axis
+
+    /// The grid and its labels: local midnights, or Mondays apart on a long (monthly) window, or the hours of a session.
+    private func axis() {
+        let calendar = Display.calendar, hourly = hours <= 30, weekly = hours > 240, step: Double = hours <= 12 ? 1 : 4
+        func hour(_ d: Date) -> Double { d.timeIntervalSince(g.windowStart) / 3600 }
+        var next = calendar.nextDate(after: g.windowStart, matching: DateComponents(hour: 0, minute: 0), matchingPolicy: .nextTime)
+        if hourly {
+            // From the first full hour after the start; every 4 hours, land on local hours that divide evenly: 12, 4, 8…
+            let first = calendar.dateInterval(of: .hour, for: g.windowStart)?.end ?? g.windowStart
+            let past = Double(calendar.component(.hour, from: first)).truncatingRemainder(dividingBy: step)
+            next = first + (past == 0 ? 0 : step - past) * 3600
+        }
+        var bounds: [Double] = [0]
+        while let date = next, hour(date) < hours - (hourly ? 0.01 : 0) {
+            if hour(date) > 0.01 { bounds.append(hour(date)) }
+            next = hourly ? date + step * 3600 : calendar.date(byAdding: .day, value: weekly ? 7 : 1, to: date)
+        }
+        bounds.append(hours)
+
+        level(Y(1), 0, width, t.chartGrid)
+        level(Y(0), 0, width, t.chartGrid, 1.2)
+        for x in bounds.dropFirst().dropLast().map(X) {
+            upright(x, top, bottom, t.chartGrid)
+            // Day lines run on through the lane.
+            if lane != nil { upright(x, laneTop - 2, laneBottom, t.chartGrid) }
+        }
+        /// A date in a localized template, in capitals: "EEE" a weekday, "j" an hour ("9 AM", or "09" on a 24-hour clock),
+        /// "MMMd" a day of the month.
+        func name(_ template: String, _ hour: Double) -> String {
+            Formatters.template(template, calendar: calendar, locale: Display.locale).string(from: g.windowStart.addingTimeInterval(hour * 3600)).uppercased()
+        }
+        // Days are named in their middle, today in a pill; hours at their line. The one it runs out in turns rose.
+        for (from, to) in zip(bounds, bounds.dropFirst()) where hourly ? from > 0 : to - from >= (weekly ? 72 : 12) {
+            let warn = g.runsOut && !g.neutral && end.t >= from && end.t < to, current = !hourly && g.nowT >= from && g.nowT < to
+            let label = Text(hourly ? name("j", from) : weekly ? name("MMMd", from) : name("EEE", from + 0.5).replacingOccurrences(of: ".", with: ""),
+                             F.sf(8.5, current || warn ? 750 : 600), warn ? t.rose : current ? t.ink : t.chartLabel, kern: hourly ? 0.5 : 0.7)
+            let x = X(hourly ? from : (from + to) / 2), half = label.width / 2
+            if hourly, x - half <= 0 || x + half >= width { continue }
+            let pill = weekly ? half + 7 : 15
+            if current { ctx.fill(rounded(CGRect(x - pill, foot - 15, pill * 2, 14), 7), t.chartPill) }
+            draw(label, x: x + (hourly ? 0.25 : 0.35), baseline: foot - 5, align: .center)
         }
     }
 
-    /// Appends `smoothPath(pts)` to the current subpath of `p`, joined to it by a straight line.
-    private static func appendSmooth(_ pts: [CGPoint], to p: CGMutablePath) {
-        guard let first = pts.first else { return }
-        if p.isEmpty { p.move(to: first) } else { p.addLine(to: first) }
-        smoothPath(pts).applyWithBlock { el in
-            let e = el.pointee
-            switch e.type {
-            case .addLineToPoint: p.addLine(to: e.points[0])
-            case .addCurveToPoint: p.addCurve(to: e.points[2], control1: e.points[0], control2: e.points[1])
-            case .addQuadCurveToPoint: p.addQuadCurve(to: e.points[1], control: e.points[0])
-            default: break
+    /// Limits that renew partway through: a dotted line down to the axis, named at the top.
+    private func renewals() {
+        for tick in g.ticks where tick.t > 0 && tick.t < hours {
+            let x = X(tick.t), foot = lane == nil ? bottom : laneBottom
+            upright(x, top, foot, t.ink.fade(0.34), dash: [1, 3])
+            ctx.fill(polyline([(x, foot + 1.5), (x + 3.4, foot + 6.1), (x - 3.4, foot + 6.1)], closed: true), t.ink.fade(0.55))
+            let label = Text(tick.label, F.sf(8, 700), t.ink.fade(0.6), kern: 0.6)
+            draw(label, x: min(max(x - label.width / 2, 0), width - label.width), baseline: top - 4.5)
+        }
+    }
+
+    // MARK: The lines
+
+    private func shown(_ points: [GlideModel.Point]) -> [GlideModel.Point] {
+        points.filter { $0.t >= 0 && $0.t <= g.nowT + 0.01 }.sorted { $0.t < $1.t }
+    }
+
+    /// Where `points` go, at most one per 56th of the window (plus the last), so the curve stays smooth.
+    private func curve(_ points: [GlideModel.Point]) -> [CGPoint] {
+        var kept: [GlideModel.Point] = []
+        for (i, p) in points.enumerated() where i == points.count - 1 || kept.last.map({ p.t - $0.t >= hours / 56 }) ?? true { kept.append(p) }
+        return kept.map { at($0.t, 1 - $0.used) }
+    }
+
+    /// The lead's history up to now as runs, split at resets (`refill` starts one) and at gaps over 2 hours, and the area
+    /// under them.
+    private func history() -> (runs: [(points: [CGPoint], refill: Bool)], now: CGPoint) {
+        let points = shown(g.points), now = at(g.nowT, points.last.map { 1 - $0.used } ?? end.remaining)
+        var parts: [(points: [GlideModel.Point], refill: Bool)] = []
+        for p in points {
+            // A gap (Mac asleep or off) is only dotted when usage moved across it; flat, nothing happened.
+            if let last = parts.last?.points.last, !p.refill, p.t - last.t <= min(2.0, hours / 6) || abs(p.used - last.used) < 0.005 {
+                parts[parts.count - 1].points.append(p)
+            } else {
+                parts.append(([p], p.refill))
             }
         }
+        var runs = parts.map { (points: curve($0.points), refill: $0.refill) }
+        if runs.isEmpty { runs = [([CGPoint(x: 0, y: Y(1)), now], false)] }
+        if let last = runs[runs.count - 1].points.last, abs(last.x - now.x) > 0.5 { runs[runs.count - 1].points.append(now) }
+
+        // One outline, the runs joined by their gaps and steps.
+        let area = CGMutablePath()
+        for run in runs { smoothPath(run.points, onto: area) }
+        area.addLine(to: CGPoint(x: now.x, y: bottom))
+        area.addLine(to: CGPoint(x: runs[0].points[0].x, y: bottom))
+        area.closeSubpath()
+        ctx.fillLinear(area, [color.fade(g.neutral ? t.isDark ? 0.16 : 0.12 : 0.30), color.fade(g.neutral ? 0.04 : 0.06), color.fade(0)],
+                       from: CGPoint(x: 0, y: top), to: CGPoint(x: 0, y: bottom), locations: [0, 0.75, 1])
+        upright(now.x, now.y, bottom, color.fade(0.45), dash: [2, 3])
+        return (runs, now)
     }
 
-    /// Keeps at most one point per `step` hours (plus the last), so the curve stays smooth.
-    private static func decimate(_ pts: [GlideModel.Point], step: Double) -> [GlideModel.Point] {
-        guard pts.count > 2 else { return pts }
-        var out: [GlideModel.Point] = [pts[0]]
-        for p in pts.dropFirst().dropLast() where p.t - out[out.count - 1].t >= step {
-            out.append(p)
+    /// The other limits, thin and quiet, up to now.
+    private func ghostLines() -> [[CGPoint]] {
+        g.ghosts.map { curve(shown($0.points)) }.filter { !$0.isEmpty }.map { line in
+            ctx.stroke(smoothPath(line), t.ink.fade(0.45), width: 1.35, cap: .round, join: .round)
+            ctx.fill(circle(line[line.count - 1], 2.2), t.ink.fade(0.62))
+            return line
         }
-        out.append(pts[pts.count - 1])
-        return out
     }
 
-    private static func weekdayAbbrev(_ date: Date, calendar: Calendar, locale: Locale) -> String {
-        Formatters.template("EEE", calendar: calendar, locale: locale).string(from: date).uppercased().replacingOccurrences(of: ".", with: "")
+    /// From now to the reset, or to where it runs out. Returns where its label went (null without one).
+    private func projection(from now: CGPoint, line: [CGPoint]) -> CGRect {
+        let end = at(end.t, end.remaining), font = F.sf(9.5, 650)
+        dotted(now, end, g.neutral && g.runsOut ? t.rose : color)
+        if g.runsOut, !g.neutral {
+            warning(end, halo: 9, in: CGRect(end.x - 7, end.y - 12, 14, 14))
+            return .null
+        }
+        if g.runsOut {
+            limitCross(min(end.x, width - 4), end.y, 3.1)
+            guard let label = g.endLabel.map({ Text($0, font, t.rose) }) else { return .null }
+            // Past the ×, where nothing is drawn yet; before now when there's no room there.
+            // The line can dive through the label's height just before now: end before that.
+            let clear = line.first { $0.y > bottom - 16 }.map { $0.x - 6 } ?? now.x
+            let x = end.x + 9 + label.width <= width ? end.x + 9 : max(0, min(now.x, end.x, clear) - 10 - label.width)
+            outlined(label, x: x, baseline: bottom - 4)
+            return CGRect(x, bottom - 14, label.width, 14)
+        }
+        let dot = circle(CGPoint(x: end.x - 1.5, y: end.y), 3)
+        ctx.fill(dot, t.cardSolid)
+        ctx.stroke(dot, color, width: 1.6)
+        guard let label = g.endLabel.map({ Text($0, font, color) }) else { return .null }
+        // Under the end point, unless that runs into the axis labels: then over the line.
+        let left = max(now.x, width - label.width - 4)
+        let lineTop = left < now.x + 12 ? now.y - 5 : end.x > now.x ? now.y + (end.y - now.y) * (left - now.x) / (end.x - now.x) : end.y
+        let baseline = end.y + 16 <= bottom + 4 ? end.y + 16 : g.neutral ? max(top + 9, lineTop - 6) : end.y - 9
+        outlined(label, x: width - label.width, baseline: baseline)
+        return CGRect(width - label.width, baseline - 12, label.width, 16)
     }
 
-    /// "9 AM", or "09" on a 24-hour clock.
-    private static func hourLabel(_ date: Date, calendar: Calendar, locale: Locale) -> String {
-        Formatters.template("j", calendar: calendar, locale: locale).string(from: date).uppercased()
+    /// The "NOW" chip sits above the dot unless the line runs through there (a steep dive into now):
+    /// then it takes the first clear spot around the dot, or the least crowded one.
+    private func nowChip(_ now: CGPoint, line: [CGPoint], ghosts: [[CGPoint]], avoid label: CGRect) -> CGRect {
+        let size = CGSize(width: 28, height: 13), reach = now.x - 2 * size.width, top = g.ticks.isEmpty ? 0 : self.top - 1
+        func segments(_ line: [CGPoint]) -> [(CGPoint, CGPoint)] { Array(zip(line, line.dropFirst())) }
+        let near = segments(line.filter { $0.x >= reach } + [now, at(end.t, end.remaining)]) + ghosts.flatMap(segments).filter { $0.1.x >= reach }
+        let spots = [(0, -23), (1, -21), (-1, 8), (0, 10), (-1, -21), (1, 8)].map { (side: CGFloat, dy: CGFloat) in
+            let x = now.x - size.width / 2 + side * (6 + size.width / 2)
+            return CGRect(min(max(x, 1), width - size.width - 1), min(max(now.y + dy, top), bottom - size.height - 2), size.width, size.height)
+        }
+        let r = clearest(spots) { spot in
+            let box = spot.insetBy(dx: -2, dy: -2)
+            return near.reduce(box.intersects(label) ? 40 : 0) { $0 + crossing(box, $1.0, $1.1) }
+        }!
+        let chip = rounded(r, 6.5)
+        ctx.fill(chip, t.cardSolid.fade(0.85))
+        ctx.fill(chip, color.fade(0.16))
+        ctx.stroke(chip, color.fade(0.4), width: 0.6)
+        text("NOW", F.sf(7.8, 800), color, x: r.midX + 0.4, baseline: r.maxY - 3.6, .center, kern: 0.8)
+        return r
     }
 
-    private static func monthDayLabel(_ date: Date, calendar: Calendar, locale: Locale) -> String {
-        Formatters.template("MMMd", calendar: calendar, locale: locale).string(from: date).uppercased()
+    /// The other limits' names at their ends, clear of the chip and the lead's own line.
+    private func ghostLabels(_ ends: [CGPoint], now lead: CGPoint, avoid: [CGRect]) {
+        var taken = avoid
+        for (ghost, end) in zip(g.ghosts, ends) {
+            let label = Text(ghost.label, F.sf(9, 650), t.ink.fade(0.66)), w = label.width
+            // Right of now when there's room, else left of it; level with the end, or nudged away from the lead.
+            let nudges: [CGFloat] = end.y <= lead.y ? [3, -5, -11, -17, 10] : [3, 11, 17, 23, -5]
+            let sides = [end.x + 9, end.x + 20, end.x - 9 - w].filter { $0 >= 0 && $0 + w <= width }
+            let spots = nudges.flatMap { dy in sides.map { x in CGRect(x, end.y + dy - 8, w, 10) } }.filter { $0.minY >= 0 && $0.maxY <= bottom }
+            let best = clearest(spots) { r in
+                let box = r.insetBy(dx: -2, dy: -1), ahead = at(g.projectionEnd.t, self.end.remaining)
+                // The lead's history lies left of now, its projection right of it.
+                let crossings = ahead.x > lead.x ? 4 * crossing(box, lead, ahead, steps: 24) : 0
+                let taken = taken.contains { $0.intersects(box) }, close = box.insetBy(dx: -7, dy: -6).contains(lead)
+                return (taken ? 100 : 0) + (close ? 20 : 0) + (r.maxX < end.x ? 10 : 0) + crossings
+            }
+            guard let best else { continue }
+            taken.append(best)
+            outlined(label, x: best.minX, baseline: best.maxY - 2)
+        }
     }
 
-    private static func drawOutlined(_ s: NSAttributedString, center: CGPoint, outline: NSColor, ctx: CGContext) {
-        guard s.length > 0 else { return }
-        let outlined = NSMutableAttributedString(attributedString: s)
-        let range = NSRange(location: 0, length: outlined.length)
-        let size = (s.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.pointSize ?? 8.5
-        outlined.addAttributes([.strokeColor: outline, .strokeWidth: 3 / size * 100, .foregroundColor: outline], range: range)
-        let w = CTLineGetTypographicBounds(CTLineCreateWithAttributedString(s), nil, nil, nil)
-        for str in [outlined as NSAttributedString, s] {
-            let line = CTLineCreateWithAttributedString(str)
-            ctx.saveGState()
-            ctx.textMatrix = .identity
-            ctx.translateBy(x: center.x - w / 2, y: center.y)
-            ctx.scaleBy(x: 1, y: -1)
-            ctx.textPosition = .zero
-            CTLineDraw(line, ctx)
-            ctx.restoreGState()
+    /// "ON TRACK" in the emptier half, outlined in the card color. The Limits card goes without.
+    private func onTrack(avoid label: CGRect) {
+        guard !g.neutral, let from = g.evenPaceFrom, width - X(from) > 120 else { return }
+        let span = hours - from, now = g.nowT - from
+        let even = now > span * 0.6 ? now * 0.75 : now + (span - now) * 0.6
+        let p = at(from + even, 1 - even / span), name = Text("ON TRACK", F.sf(8.5, 650), t.chartLabel, kern: 0.6)
+        // Leave it out when it would sit on the end label; the dashed line reads on its own.
+        if !CGRect(p.x - 30, p.y - 14, 60, 16).intersects(label) { outlined(name, x: p.x - name.width / 2, baseline: p.y - 6) }
+    }
+
+    // MARK: The lane
+
+    /// `value` of the lane's height, as a bar from `x1` to `x2`.
+    private func bar(_ x1: CGFloat, _ x2: CGFloat, _ value: Double, _ color: NSColor, radius: CGFloat = 1.5) {
+        ctx.fill(GlideChartRenderer.topRounded(CGRect(x1, laneY(value), x2 - x1, laneBottom - laneY(value)), radius), color)
+    }
+
+    private func laneY(_ v: Double) -> CGFloat { laneBottom - min(max(v, 0), 1) * (laneBottom - laneTop) }
+
+    private func sessions(_ lane: LimitsLaneModel, now: CGFloat) {
+        /// A session's color: neutral, amber from the warning level, rose once it hit the limit.
+        func color(_ peak: Double, hit: Bool) -> NSColor {
+            hit || peak >= 0.999 ? t.rose : peak >= lane.warnAt - 1e-9 ? t.amber : GlideChartRenderer.laneBar(t)
+        }
+        func span(_ start: Double, _ end: Double) -> (CGFloat, CGFloat) { (X(start) + 0.6, max(X(start) + 0.6 + 2.6, X(end) - 0.6)) }
+        func mark(_ x1: CGFloat, _ x2: CGFloat, hit: Bool, _ tooltip: String) {
+            if hit { limitCross((x1 + x2) / 2, laneTop - 6) }
+            region(CGRect(x1 - 0.6, laneTop - 12, x2 - x1 + 1.2, laneBottom - laneTop + 12), tooltip)
+        }
+        level(laneY(lane.warnAt), 0, width, t.amber, 0.8, dash: [2, 2], alpha: 0.45)
+        for s in lane.sessions {
+            let (x1, x2) = span(s.start, s.end)
+            bar(x1, x2, s.peak, color(s.peak, hit: s.hitLimit))
+            mark(x1, x2, hit: s.hitLimit, s.tooltip)
+        }
+        guard let c = lane.current else { return }
+        let (x1, x2) = span(c.start, c.end), ink = c.level == .normal ? GlideChartRenderer.laneBarStrong(t) : color(c.used, hit: c.hitLimit)
+        let track = rounded(CGRect(x1, laneTop, x2 - x1, laneBottom - laneTop), 2)
+        ctx.fill(track, t.tint(0.045, 0.04))
+        ctx.stroke(track, ink, width: 0.8, dash: [1.6, 1.4])
+        // Where the recent rate takes it by the reset.
+        if let p = c.projectedUsed, !c.hitLimit, x2 - 0.4 > now {
+            rule(CGPoint(x: now, y: laneY(p)), CGPoint(x: x2 - 0.4, y: laneY(p)), ink, 1.3, dash: [0.1, 2.4], cap: .round)
+        }
+        bar(x1, max(x1 + 1.5, min(now, x2)), c.used, ink)
+        if let x = c.runsOutAt.map(X) { warning(CGPoint(x: x, y: laneTop - 8), halo: 6, in: CGRect(x - 5.25, laneTop - 13.5, 10.5, 10.5)) }
+        mark(x1, x2, hit: c.hitLimit, c.tooltip)
+    }
+
+    private func days(_ days: [LaneDay]) {
+        let most = max(days.compactMap(\.used).max() ?? 0, (days.map(\.even).max() ?? 0) * 1.5, 0.01)
+        for d in days {
+            let x1 = X(d.start) + 3, x2 = X(d.end) - 3
+            guard x2 - x1 >= 3 else { continue }
+            level(laneY(d.even / most), x1 - 1, x2 + 1, t.chartDash, 0.9, dash: [2, 2])
+            guard let used = d.used else { continue }
+            bar(x1, x2, used / most, d.isToday ? color.fade(0.85) : d.isHeavy ? t.amber : GlideChartRenderer.laneBar(t), radius: 2)
+            if x2 - x1 >= 18, let label = d.label {
+                text(label, F.tab(7.5, 700), d.isToday ? color : d.isHeavy ? t.amber : t.chartLabel, x: (x1 + x2) / 2, baseline: laneY(used / most) - 3, .center)
+            }
+            if let tip = d.tooltip { region(CGRect(x1 - 3, laneTop - 12, x2 - x1 + 6, laneBottom - laneTop + 12), tip) }
         }
     }
 }

@@ -1,5 +1,5 @@
 import Foundation
-import HeadroomPresent
+import HeadroomKit
 import Testing
 
 @Suite struct GeminiMenuBarTests {

@@ -58,23 +58,25 @@ if [ "$fancy" = 1 ]; then
       AZURE=$'\033[38;5;69m' SKY=$'\033[38;5;111m' AMBER=$'\033[38;5;221m' ROSE=$'\033[38;5;204m' ;;
   esac
 fi
-GHOST="$RESET$DIM"
 
 cols=""
 [ "$fancy" = 1 ] && { cols=$(stty size 2>/dev/null </dev/tty | awk '{print $2}') || true; }
 [ "${cols:-0}" -gt 0 ] 2>/dev/null || cols=${COLUMNS:-80}
 
+say() { printf '  %s%s%s\n' "$1" "$2" "$RESET"; } # color text
+
 # The mark: two five-cell meters, lit to the crossbar (one more cell joining the legs), with
 # headroom dim above it.
-mark() {
-  local subtitle=$1 cell="▆▆▆" gap="   "
-  [ "$fancy" = 1 ] || { printf '\nHeadroom · %s\n\n' "$subtitle"; return; }
+mark() { # subtitle
+  local legs="▆▆▆   ▆▆▆"
+  [ "$fancy" = 1 ] || { printf '\nHeadroom · %s\n\n' "$1"; return; }
   printf '\n'
-  printf '  %s%s%s%s%s\n' "$DIM$ROSE" "$cell" "$gap" "$cell" "$RESET"
-  printf '  %s%s%s%s%s\n' "$DIM$AMBER" "$cell" "$gap" "$cell" "$RESET"
-  printf '  %s%s%s%s%s   %sHeadroom%s\n' "$BOLD" "$cell" "$cell" "$cell" "$RESET" "$BOLD" "$RESET"
-  printf '  %s%s%s%s%s   %s%s%s\n' "$SKY" "$cell" "$gap" "$cell" "$RESET" "$DIM" "$subtitle" "$RESET"
-  printf '  %s%s%s%s%s\n\n' "$AZURE" "$cell" "$gap" "$cell" "$RESET"
+  say "$DIM$ROSE" "$legs"
+  say "$DIM$AMBER" "$legs"
+  say "$BOLD" "▆▆▆▆▆▆▆▆▆$RESET   ${BOLD}Headroom"
+  say "$SKY" "$legs$RESET   $DIM$1"
+  say "$AZURE" "$legs"
+  printf '\n'
 }
 
 # ── Steps ─────────────────────────────────────────────────────────────────────────────────────
@@ -138,12 +140,9 @@ warn() { finish "$AMBER" "!" "$1" "${2:-}"; }
 fail() { # headline hint
   if [ "$fancy" = 1 ]; then
     [ -n "$active" ] && printf '\r\033[2K'
-    printf '  %s▆%s  %s%s%s\n' "$ROSE" "$RESET" "$BOLD" "$1" "$RESET" >&2
-    [ -n "${2:-}" ] && printf '     %s%s%s\n' "$DIM" "$2" "$RESET" >&2
-    printf '\n' >&2
+    { say "$ROSE" "▆$RESET  $BOLD$1"; say "" "   $DIM$2"; printf '\n'; } >&2
   else
-    printf '  ✗ %s\n' "$1" >&2
-    [ -n "${2:-}" ] && printf '    %s\n' "$2" >&2
+    printf '  ✗ %s\n    %s\n' "$1" "$2" >&2
   fi
   active=""
   exit 1
@@ -169,10 +168,10 @@ trap 'exit 130' INT TERM
 # Some networks take seconds to connect to GitHub's download host, and now and then a minute or
 # more; a connect that takes over 10 seconds is retried instead of waited out. Small requests
 # get a hard cap; the download aborts if it stays under 1 KB/s for 30 seconds.
-fetch() { curl -fsSL --connect-timeout 10 --max-time 30 --retry 3 --retry-delay 1 "$@"; }
-download() { curl -fsSL --connect-timeout 10 --speed-limit 1024 --speed-time 30 --retry 3 --retry-delay 1 "$@"; }
+fetch() { curl -fsSL --connect-timeout 10 --retry 3 --retry-delay 1 "$@"; }
 
 megabytes() { awk -v b="$1" 'BEGIN { printf "%.1f MB", b / 1000000 }'; }
+plist() { plutil -extract "$2" raw "$1/Contents/Info.plist" 2>/dev/null; } # app key
 tilde() { case "$1" in "$HOME"/*) printf '~%s' "${1#"$HOME"}" ;; *) printf '%s' "$1" ;; esac; }
 
 quit_app() {
@@ -180,7 +179,7 @@ quit_app() {
   # Ask politely in the background: the Apple event can sit behind an Automation prompt.
   # Ask by the installed app's own identifier, since betas up to 0.1.0-beta.4 used another one.
   local id
-  id=$(plutil -extract CFBundleIdentifier raw "$(installed_app)/Contents/Info.plist" 2>/dev/null) || id=$BUNDLE_ID
+  id=$(plist "$(installed_app)" CFBundleIdentifier) || id=$BUNDLE_ID
   osascript -e "tell application id \"$id\" to quit" >/dev/null 2>&1 &
   local asker=$!
   for _ in 1 2 3 4 5; do pgrep -x HeadroomApp >/dev/null || break; sleep 1; done
@@ -193,7 +192,7 @@ quit_app() {
 # A bundle with no readable identifier (a broken copy of this one) still counts as Headroom.
 is_headroom() { # app
   local id
-  id=$(plutil -extract CFBundleIdentifier raw "$1/Contents/Info.plist" 2>/dev/null) || return 0
+  id=$(plist "$1" CFBundleIdentifier) || return 0
   [ "$id" = "$BUNDLE_ID" ] || [ "$id" = "$LEGACY_BUNDLE_ID" ]
 }
 
@@ -226,14 +225,14 @@ if [ "$uninstall" = 1 ]; then
   if [ "$purge" = 1 ]; then
     rm -rf "$DATA_DIR"
     done_ "Removed your history" "$(tilde "$DATA_DIR")"
-    defaults delete "$BUNDLE_ID" >/dev/null 2>&1 || true
-    defaults delete "$LEGACY_BUNDLE_ID" >/dev/null 2>&1 || true
+    for id in "$BUNDLE_ID" "$LEGACY_BUNDLE_ID"; do defaults delete "$id" >/dev/null 2>&1 || true; done
     done_ "Removed your settings"
   fi
-  printf '\n  %sHeadroom is uninstalled.%s\n' "$BOLD" "$RESET"
+  printf '\n'
+  say "$BOLD" "Headroom is uninstalled."
   if [ "$purge" != 1 ]; then
-    printf '  %sYour history is still in %s.%s\n' "$DIM" "$(tilde "$DATA_DIR")" "$RESET"
-    printf '  %sTo remove it too, run the uninstall again with --purge.%s\n' "$DIM" "$RESET"
+    say "$DIM" "Your history is still in $(tilde "$DATA_DIR")."
+    say "$DIM" "To remove it too, run the uninstall again with --purge."
   fi
   printf '\n'
   exit 0
@@ -256,14 +255,10 @@ done_ "Checked this Mac" "macOS $os · $chip"
 
 tmp=$(mktemp -d)
 
-if [ -n "$version" ]; then
-  begin "Finding Headroom $version"
-  api="https://api.github.com/repos/$REPO/releases/tags/$version"
-else
-  begin "Finding the latest release"
-  api="https://api.github.com/repos/$REPO/releases?per_page=1"
-fi
-fetch -H "Accept: application/vnd.github+json" "$api" -o "$tmp/release.json" -w '%{http_code}' >"$tmp/status" 2>/dev/null & await $! || {
+if [ -n "$version" ]; then begin "Finding Headroom $version"; else begin "Finding the latest release"; fi
+api="https://api.github.com/repos/$REPO/releases"
+[ -n "$version" ] && api+="/tags/$version" || api+="?per_page=1"
+fetch --max-time 30 -H "Accept: application/vnd.github+json" "$api" -o "$tmp/release.json" -w '%{http_code}' >"$tmp/status" 2>/dev/null & await $! || {
   # A named release that doesn't exist is GitHub answering 404, not a connection problem.
   [ -n "$version" ] && [ "$(cat "$tmp/status" 2>/dev/null)" = 404 ] \
     && fail "Couldn't find Headroom $version" "Check the release's name at github.com/$REPO/releases and run the installer again."
@@ -274,23 +269,29 @@ size="" url=""
 read -r size url < <(grep -oE '"(size|browser_download_url)": *("[^"]*"|[0-9]+)' "$tmp/release.json" \
   | sed -E 's/^"[a-z_]+": *"?//; s/"$//' | paste - - | grep -E '/Headroom-[^/]*\.zip$' | head -1) || true
 [ -n "$url" ] || fail "Couldn't find a Headroom release" "github.com/$REPO has no release${version:+ named $version} with an app to download."
-tag=$(grep -oE '"tag_name": *"[^"]*"' "$tmp/release.json" | head -1 | sed -E 's/.*"([^"]*)"$/\1/')
-published=$(grep -oE '"published_at": *"[^"]*"' "$tmp/release.json" | head -1 | sed -E 's/.*"([^"]*)"$/\1/')
+field() { grep -oE "\"$1\": *\"[^\"]*\"" "$tmp/release.json" | head -1 | sed -E 's/.*"([^"]*)"$/\1/'; } # key
+tag=$(field tag_name)
+published=$(field published_at)
 released=$(date -j -u -f "%Y-%m-%dT%H:%M:%SZ" "$published" "+%b %e" 2>/dev/null | tr -s ' ') || true
 done_ "Found Headroom ${tag#v}" "${released:+released $released · }$(megabytes "${size:-0}")"
 
+# /usr/bin/stat by path: GNU stat, when Homebrew's coreutils come first on PATH, rejects -f%z,
+# and every download would read as 0 bytes.
+downloaded() { /usr/bin/stat -f%z "$tmp/Headroom.zip" 2>/dev/null || echo 0; }
+
 # The live detail while downloading: an LED meter whose leading cell is the bright "now" cell.
 progress() {
-  local got total=${size:-0} width lit i bar=""
-  got=$(/usr/bin/stat -f%z "$tmp/Headroom.zip" 2>/dev/null || echo 0)
+  local got total=${size:-0} width lit i color bar=""
+  got=$(downloaded)
   [ "$got" -gt 0 ] || { printf 'Connecting to GitHub…'; return; }
   [ "$total" -gt 0 ] 2>/dev/null || { megabytes "$got"; return; }
   width=$((cols - LABEL - 22)); [ "$width" -gt 24 ] && width=24
   if [ "$width" -ge 8 ]; then
     lit=$((got * width / total)); [ "$lit" -gt "$width" ] && lit=$width
-    # Braces matter here: bash 3.2 reads a multibyte character right after $NAME as part of it.
-  for ((i = 0; i < width; i++)); do
-      if [ "$i" -lt $((lit - 1)) ]; then bar+="${RESET}${AZURE}▌"; elif [ "$i" -eq $((lit - 1)) ]; then bar+="${RESET}${SKY}▌"; else bar+="${GHOST}▌"; fi
+    for ((i = 1; i <= width; i++)); do
+      if [ "$i" -lt "$lit" ]; then color=$AZURE; elif [ "$i" -eq "$lit" ]; then color=$SKY; else color=$DIM; fi
+      # Braces matter here: bash 3.2 reads a multibyte character right after $NAME as part of it.
+      bar+="$RESET${color}▌"
     done
     bar+="$RESET$DIM  "
   fi
@@ -299,10 +300,8 @@ progress() {
 begin "Downloading"
 # One curl for both files: the checksum reuses the zip's connection instead of opening its own.
 # Its exit status reflects whichever transfer failed last, so judge the files instead.
-download "$url" -o "$tmp/Headroom.zip" "$url.sha256" -o "$tmp/Headroom.zip.sha256" 2>/dev/null & await $! progress || true
-# /usr/bin/stat by path: GNU stat, when Homebrew's coreutils come first on PATH, rejects -f%z,
-# and every download would read as 0 bytes.
-got=$(/usr/bin/stat -f%z "$tmp/Headroom.zip" 2>/dev/null || echo 0)
+fetch --speed-limit 1024 --speed-time 30 "$url" -o "$tmp/Headroom.zip" "$url.sha256" -o "$tmp/Headroom.zip.sha256" 2>/dev/null & await $! progress || true
+got=$(downloaded)
 if [ "$got" -eq 0 ] || { [ -n "$size" ] && [ "$got" -ne "$size" ]; }; then
   fail "The download stalled" "Check your connection and run the installer again. Nothing was changed."
 fi
@@ -321,7 +320,7 @@ fi
 ditto -x -k "$tmp/Headroom.zip" "$tmp/unzipped"
 [ -d "$tmp/unzipped/$APP_NAME" ] || fail "The download doesn't contain $APP_NAME" "Open an issue at github.com/$REPO."
 # Older releases need a newer macOS than the installer does; stop before replacing anything.
-needs=$(plutil -extract LSMinimumSystemVersion raw "$tmp/unzipped/$APP_NAME/Contents/Info.plist" 2>/dev/null || echo 0)
+needs=$(plist "$tmp/unzipped/$APP_NAME" LSMinimumSystemVersion || echo 0)
 [ "$major" -ge "${needs%%.*}" ] || fail "Headroom ${tag#v} needs macOS ${needs%%.*} or later" \
   "This Mac runs macOS $os. Nothing was changed."
 if [ "$verified" = 1 ]; then
@@ -354,8 +353,9 @@ begin "Opening Headroom"
 open "$app" 2>/dev/null || fail "Headroom is installed but didn't open" "Open it from $(tilde "$dest_dir") in Finder."
 done_ "Opened Headroom"
 
-printf '\n  %sHeadroom is in your menu bar.%s\n' "$BOLD" "$RESET"
-printf '  %sTo start it with your Mac, turn on Open at login in its Settings.%s\n' "$DIM" "$RESET"
+printf '\n'
+say "$BOLD" "Headroom is in your menu bar."
+say "$DIM" "To start it with your Mac, turn on Open at login in its Settings."
 case ":$PATH:" in
   *":$BIN_DIR:"*) ;;
   *)

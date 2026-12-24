@@ -1,6 +1,5 @@
 import Foundation
 import HeadroomKit
-import HeadroomPresent
 
 /// Everything a share may contain (PLAN §8). By construction it has no field for project names,
 /// paths, session IDs or historical glide curves, so none can leak into a card or text block.
@@ -36,86 +35,74 @@ struct ShareModel: Equatable {
     var pace: Pace?
     /// Share of the weekly allowance the span used, when known ("≈ 1% used in 4 hours").
     var allowanceUsed: Double?
+
+    /// "≈ $12.40"
+    var cost: String? { costMicros.map { "≈ " + NumberFormat.dollars(micros: $0, style: .precise) } }
+
+    /// "91% cached · 8% new · 1% out"
+    var composition: String {
+        let parts = [(cachedShare, "cached"), (newShare, "new"), (outputShare, "out")].dropFirst(newOnly ? 1 : 0)
+        return parts.map { "\(NumberFormat.percent($0)) \($1)" }.joined(separator: " · ")
+    }
 }
 
 @MainActor
 enum ShareBuilder {
     /// Builds a share from an Activity card (selected span) and the provider's pace numbers.
-    static func make(activity: ActivityCardModel, pace: PaceCardModel?, mode: ActivityMode, includeCost: Bool, burnInSpan: Double?, durationText: String) -> ShareModel {
-        let selected = Array(activity.bars[activity.selection])
+    static func make(activity: ActivityCardModel, pace: PaceCardModel?, mode: ActivityMode, includeCost: Bool, burnInSpan: Double?,
+                     durationText: String) -> ShareModel {
+        let selected = activity.bars[activity.selection], totals = activity.totals
+        func tokens(_ t: TokenCounts) -> Int64 { mode == .all ? t.total : t.fresh }
         // Merge into at most 24 bars.
         let group = max(1, Int(ceil(Double(selected.count) / 24)))
-        var bars: [Int64] = []
-        var labels: [String] = []
+        let barSeconds = selected.first.map { $0.end.timeIntervalSince($0.start) } ?? 3600
+        // A day is 23 hours when the clocks go forward.
+        let daily = barSeconds >= 23 * 3600
         let f = DateFormatter()
         f.locale = Display.locale
         f.calendar = Display.calendar
         f.timeZone = Display.calendar.timeZone
-        let barSeconds = selected.first.map { $0.end.timeIntervalSince($0.start) } ?? 3600
-        // A day is 23 hours when the clocks go forward.
-        let daily = barSeconds >= 23 * 3600
         f.setLocalizedDateFormatFromTemplate(selected.count > 30 || daily ? "MMMd" : "j")
-        for chunk in stride(from: 0, to: selected.count, by: group) {
-            let slice = selected[chunk..<min(chunk + group, selected.count)]
-            bars.append(slice.reduce(0) { $0 + (mode == .all ? $1.tokens.total : $1.tokens.fresh) })
-            labels.append(f.string(from: slice.first!.start).replacingOccurrences(of: "\u{202F}", with: " "))
-        }
-        let t = activity.totals
-        let total = Double(max(1, mode == .all ? t.total : t.fresh))
+        let merged = stride(from: selected.startIndex, to: selected.endIndex, by: group).map { selected[$0..<min($0 + group, selected.endIndex)] }
         // What one drawn bar holds: merged days say so ("2d"), or the peak would read as a day's.
-        let unitSeconds = barSeconds * Double(group)
-        let unit = daily ? (group > 1 ? "\(group)d" : "day") : unitSeconds >= 4 * 3600 ? "\(Int(unitSeconds / 3600))h" : "hr"
-        var p: ShareModel.Pace? = nil
-        if let hero = pace?.hero, let meter = pace?.meter {
-            p = .init(state: meter.state, cells: meter.cells, percentLeft: hero.percentLeft,
-                      period: hero.label.contains("month") ? "month" : "week", renewCaption: hero.renewCaption, scope: hero.scope)
-        }
-        return ShareModel(
+        let hours = barSeconds * Double(group) / 3600
+        let total = Double(max(1, tokens(totals)))
+        var share = ShareModel(
             provider: activity.provider, plan: pace?.plan, spanLong: activity.spanLong, spanDuration: durationText,
-            tokens: mode == .all ? t.total : t.fresh, newOnly: mode == .newOnly,
-            costMicros: includeCost ? activity.micros : nil,
-            cachedShare: mode == .all ? Double(t.cacheRead) / total : 0,
-            newShare: Double(t.newInput + t.cacheWrite) / total, outputShare: Double(t.output) / total,
-            bars: bars, barLabels: labels, barUnit: unit, pace: p, allowanceUsed: burnInSpan
+            tokens: tokens(totals), newOnly: mode == .newOnly, costMicros: includeCost ? activity.micros : nil,
+            cachedShare: mode == .all ? Double(totals.cacheRead) / total : 0,
+            newShare: Double(totals.newInput + totals.cacheWrite) / total, outputShare: Double(totals.output) / total,
+            bars: merged.map { $0.reduce(0) { $0 + tokens($1.tokens) } },
+            barLabels: merged.map { f.string(from: $0.first!.start).replacingOccurrences(of: "\u{202F}", with: " ") },
+            barUnit: daily ? (group > 1 ? "\(group)d" : "day") : hours >= 4 ? "\(Int(hours))h" : "hr", allowanceUsed: burnInSpan
         )
+        if let hero = pace?.hero, let meter = pace?.meter {
+            share.pace = .init(state: meter.state, cells: meter.cells, percentLeft: hero.percentLeft,
+                               period: hero.label.contains("month") ? "month" : "week", renewCaption: hero.renewCaption, scope: hero.scope)
+        }
+        return share
     }
 
     /// The aligned monospace text block (Copy as Text).
     static func text(_ shares: [ShareModel]) -> String {
-        var lines: [String] = []
-        for (i, s) in shares.enumerated() {
-            if i == 0 { lines.append("Headroom · \(s.spanLong)") }
-            var head = "\(NumberFormat.tokens(s.tokens)) \(s.provider.displayName)\(s.newOnly ? " new" : "") tokens"
-            if let c = s.costMicros { head += " · ≈ \(NumberFormat.dollars(micros: c, style: .precise)) at API rates" }
-            lines.append(head)
-            lines.append(sparkline(s.bars))
-            var comp: [String] = []
-            if !s.newOnly { comp.append("\(NumberFormat.percent(s.cachedShare)) cached") }
-            comp.append("\(NumberFormat.percent(s.newShare)) new")
-            comp.append("\(NumberFormat.percent(s.outputShare)) out")
-            lines.append(comp.joined(separator: " · "))
-            if let used = s.allowanceUsed, let p = s.pace {
-                lines.append("ate \(wholePercent(used)) of my \(p.scope.map { "\($0) limit" } ?? p.period)")
-            }
+        let blocks = shares.map { s in
+            var lines = ["\(NumberFormat.tokens(s.tokens)) \(s.provider.displayName)\(s.newOnly ? " new" : "") tokens" + (s.cost.map { " · \($0) at API rates" } ?? "")]
+            lines += [sparkline(s.bars), s.composition]
             if let p = s.pace {
-                let cells = (0..<5).map { $0 < p.cells ? p.state.emojiCell : PacingState.emptyEmojiCell }.joined()
-                lines.append("\(cells) \(p.whatsLeft)")
+                if let used = s.allowanceUsed { lines.append("ate \(wholePercent(used)) of my \(p.scope.map { "\($0) limit" } ?? p.period)") }
+                lines.append((0..<5).map { $0 < p.cells ? p.state.emojiCell : PacingState.emptyEmojiCell }.joined() + " \(p.whatsLeft)")
             }
-            if i < shares.count - 1 { lines.append("") }
+            return lines.joined(separator: "\n")
         }
-        return lines.joined(separator: "\n")
+        return (shares.first.map { "Headroom · \($0.spanLong)\n" } ?? "") + blocks.joined(separator: "\n\n")
     }
 
     /// "1%", or "<1%" for a sliver.
-    static func wholePercent(_ f: Double) -> String {
-        f > 0 && f < 0.005 ? "<1%" : "\(Int((f * 100).rounded()))%"
-    }
+    static func wholePercent(_ f: Double) -> String { f > 0 && f < 0.005 ? "<1%" : percent(f) }
 
-    static func sparkline(_ values: [Int64]) -> String {
-        let ticks = Array("▁▂▃▄▅▆▇█")
-        guard let maxV = values.max(), maxV > 0 else { return String(repeating: "▁", count: max(values.count, 1)) }
-        return String(values.map { v in
-            v <= 0 ? ticks[0] : ticks[min(ticks.count - 1, Int((Double(v) / Double(maxV) * Double(ticks.count - 1)).rounded()))]
-        })
+    private static func sparkline(_ values: [Int64]) -> String {
+        let ticks = Array("▁▂▃▄▅▆▇█"), top = Double(values.max() ?? 0)
+        guard top > 0 else { return String(repeating: "▁", count: max(values.count, 1)) }
+        return String(values.map { ticks[Int((Double(max($0, 0)) / top * 7).rounded())] })
     }
 }

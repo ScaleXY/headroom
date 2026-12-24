@@ -11,7 +11,7 @@ import UIKit
 struct HeadroomMobileApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @Environment(\.scenePhase) private var phase
-    private let services = AppServices.start()
+    private let services = AppServices.shared
     private let launchURL = UserDefaults.standard.string(forKey: "HeadroomOpen").flatMap(URL.init(string:))
 
     var body: some Scene {
@@ -33,7 +33,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
         // Give the import a moment to land, then rebuild widgets, the Live Activity and notifications.
         try? await Task.sleep(for: .seconds(6))
-        await AppServices.shared?.model.reader.reload()
+        await AppServices.shared.model.reader.reload()
         return .newData
     }
 }
@@ -42,9 +42,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 @MainActor
 final class AppServices {
     static let refreshTask = "com.scalexy.headroom.refresh"
-    static private(set) var shared: AppServices?
+    static let shared = AppServices()
 
-    let model: MobileModel
+    let model = MobileModel(live: SyncStore.appGroup())
     private let feedWriter = FeedWriter()
     private let liveActivities = LiveActivityController()
     private let runActivities = RunActivityController()
@@ -55,48 +55,29 @@ final class AppServices {
     private var foreground: Bool
     private var askedForNotifications = false
 
-    private init(model: MobileModel) {
-        self.model = model
+    private init() {
         foreground = UIApplication.shared.applicationState != .background
-    }
-
-    static func start() -> AppServices {
-        if let shared { return shared }
-        // Signed builds carry the iCloud container and App Group; unsigned ones run on sample data.
-        // The build setting arrives as the string "YES"/"NO", which `as? Bool` never matches.
-        let cloudKit = (Bundle.main.object(forInfoDictionaryKey: "HeadroomCloudKit") as? NSString)?.boolValue ?? false
-        var live: (any SyncReading)?
-        // An unsigned build has no App Group, and SwiftData traps (rather than throws) without
-        // one: open the live store only when the group's container is really there.
-        let grouped = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: FeedFile.appGroup) != nil
-        if cloudKit, grouped, let container = try? SyncContainer.make(.appGroup(FeedFile.appGroup), cloudKit: true) {
-            live = SyncStore(container: container)
-        }
-        let services = AppServices(model: MobileModel(live: live, cloudKit: cloudKit))
-        services.model.setTracking = { [weak services] id, on in services?.setTracking(id, on) }
-        services.model.reader.onRebuild = { [weak services] _ in services?.rebuilt() }
-        services.model.start()
-        shared = services
-        return services
+        model.setTracking = setTracking
+        model.reader.onRebuild = { [unowned self] _ in rebuilt() }
+        model.start()
     }
 
     /// After every rebuild: widgets, the Live Activities, notifications and the Watch.
     private func rebuilt() {
-        let feed = model.reader.feed
+        let reader = model.reader, prefs = model.prefs, feed = reader.feed, runs = reader.runs, demo = reader.isDemo
         feedWriter.write(feed, foreground: foreground)
-        liveActivities.sync(feed, autoStart: foreground && model.prefs.autoTrackSessions)
+        liveActivities.sync(feed, autoStart: foreground && prefs[.trackSessions])
         model.tracking = liveActivities.tracked
-        let prefs = model.prefs, runs = model.reader.runs, demo = model.reader.isDemo
         // A run's activity can only be started from the foreground; a sync's wake keeps it current.
-        runActivities.sync(runs, enabled: prefs.trackRuns && !demo, canStart: foreground)
+        runActivities.sync(runs, enabled: prefs[.trackRuns] && !demo, canStart: foreground)
         relay.send(feed)
         // Ask for notifications once there's something real to be notified about, not at first launch.
-        let ask = !askedForNotifications && foreground && !model.reader.isDemo && !model.reader.accounts.isEmpty
+        let ask = !askedForNotifications && foreground && !demo && !reader.accounts.isEmpty
         if ask { askedForNotifications = true }
         Task {
             if ask { await ResetNotifier.requestPermission() }
             // Sample data schedules nothing: its resets aren't real, and the real reminders stay pending.
-            if !demo { await ResetNotifier.schedule(feed, sessionBack: prefs.notifySessionBack, weekRenews: prefs.notifyWeekRenews) }
+            if !demo { await ResetNotifier.schedule(feed, sessionBack: prefs[.sessionBack], weekRenews: prefs[.weekRenews]) }
             await RunNotifier.notify(runs, prefs: prefs, isDemo: demo)
         }
     }
@@ -129,10 +110,7 @@ final class AppServices {
 
     /// From `TrackSessionIntent`: the given account, or the most urgent with a session running.
     static func toggleTracking(_ id: String?) async {
-        guard let services = shared ?? Optional(start()) else { return }
-        let feed = services.model.reader.feed
-        let target = id ?? feed.focus(for: .session)?.key
-        guard let target else { return }
-        services.setTracking(target, !services.liveActivities.tracked.contains(target))
+        guard let target = id ?? shared.model.reader.feed.focus(for: .session)?.key else { return }
+        shared.setTracking(target, !shared.liveActivities.tracked.contains(target))
     }
 }

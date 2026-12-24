@@ -1,6 +1,5 @@
 import AppKit
 import HeadroomKit
-import HeadroomPresent
 import UserNotifications
 
 /// Local notifications for the moments worth an interruption: the 5-hour session nearing or
@@ -52,25 +51,23 @@ final class Notifier {
     /// Looks at every provider's current state and posts what's new.
     func evaluate(_ inputs: [PaceInput], presenter: Presenter) {
         guard Self.available, anyEnabled else { return }
-        let now = presenter.now
+        let now = presenter.now, calendar = presenter.calendar, locale = presenter.locale
         for input in inputs {
             guard let reading = input.reading else { continue }
-            let p = input.provider
-            let name = p.displayName
-            let clock: (Date) -> String = { TimeFormat.clock($0, calendar: presenter.calendar, locale: presenter.locale) }
+            let p = input.provider, name = p.displayName
 
             // 5-hour session.
             let status = SessionStatus(window: reading.session, now: now, policy: presenter.policy)
             if let s = status, let resetsAt = s.resetsAt, resetsAt > now {
-                let stamp = Self.stamp(resetsAt, every: 600)
+                let event = "\(p.rawValue).\(Self.stamp(resetsAt, every: 600))", clock = TimeFormat.clock(resetsAt, calendar: calendar, locale: locale)
                 if s.level == .blocked {
-                    post(.sessionLimit, id: "limit.\(p.rawValue).\(stamp)", title: "\(name): 5-hour limit reached",
-                         body: "Back at \(clock(resetsAt)), in \(Presenter.hoursMinutes(resetsAt.timeIntervalSince(now))).")
+                    post(.sessionLimit, id: "limit.\(event)", title: "\(name): 5-hour limit reached",
+                         body: "Back at \(clock), in \(Presenter.hoursMinutes(resetsAt.timeIntervalSince(now))).")
                 } else if s.level >= .amber {
-                    let f = SessionForecast(window: reading.session, samples: input.samples[LimitWindow.sessionID()] ?? [], now: now)
-                    var body = "\(presenter.percent(s.remaining)) left · resets \(clock(resetsAt))."
-                    if let out = f.runsOutAt { body += " At this rate it runs out around \(TimeFormat.shortClock(out, calendar: presenter.calendar, locale: presenter.locale))." }
-                    post(.sessionWarning, id: "warn.\(p.rawValue).\(stamp)", title: "\(name): 5-hour session \(presenter.percent(s.used)) used", body: body)
+                    let out = SessionForecast(window: reading.session, samples: input.samples[LimitWindow.sessionID()] ?? [], now: now).runsOutAt
+                        .map { " At this rate it runs out around \(TimeFormat.shortClock($0, calendar: calendar, locale: locale))." }
+                    post(.sessionWarning, id: "warn.\(event)", title: "\(name): 5-hour session \(presenter.percent(s.used)) used",
+                         body: "\(presenter.percent(s.remaining)) left · resets \(clock)." + (out ?? ""))
                 }
             }
             // A session that warned or blocked has reset.
@@ -78,20 +75,19 @@ final class Notifier {
                 post(.sessionReset, id: "reset.\(p.rawValue).\(Self.stamp(was, every: 600))", title: "\(name): 5-hour session is back",
                      body: "A fresh session is ready. The full allowance is available again.")
             }
-            if let s = status { lastSession[p] = (s.level, s.resetsAt) }
+            if let status { lastSession[p] = (status.level, status.resetsAt) }
 
             // The week turning tight, and the limit of the model in use when it leads the card.
             if let stack = input.stack(now: now, policy: presenter.policy) {
-                for alert in Self.tightAlerts(stack, now: now, calendar: presenter.calendar, locale: presenter.locale) {
+                for alert in Self.tightAlerts(stack, now: now, calendar: calendar, locale: locale) {
                     post(.weeklyTight, id: alert.id, title: alert.title, body: alert.body)
                 }
             }
 
             // Reset credits lapsing within two days.
-            for credit in reading.resetCredits {
-                guard let exp = credit.expiresAt, exp > now, exp.timeIntervalSince(now) < 48 * 3600 else { continue }
+            for exp in reading.resetCredits.compactMap(\.expiresAt) where exp > now && exp.timeIntervalSince(now) < 48 * 3600 {
                 post(.creditsExpiring, id: "credit.\(p.rawValue).\(Int(exp.timeIntervalSince1970))", title: "\(name): a reset credit lapses soon",
-                     body: "It expires \(TimeFormat.shortDayTime(exp, now: now, calendar: presenter.calendar, locale: presenter.locale)). Headroom never redeems one for you.")
+                     body: "It expires \(TimeFormat.shortDayTime(exp, now: now, calendar: calendar, locale: locale)). Headroom never redeems one for you.")
             }
         }
     }
@@ -99,47 +95,50 @@ final class Notifier {
     /// What a reading has to say about limits getting tight. A limit on a model you're not using
     /// says nothing, and neither does anything that's already used up.
     nonisolated static func tightAlerts(_ stack: LimitStack, now: Date, calendar: Calendar, locale: Locale) -> [(id: String, title: String, body: String)] {
-        let p = stack.provider
+        func alert(_ e: LimitStack.Entry, _ limit: String, _ title: String, _ v: Verdict) -> (id: String, title: String, body: String) {
+            ("week.\(stack.provider.rawValue).\(limit)\(stamp(e.analysis.resetsAt, every: 3600)).\(e.state.rawValue)", "\(stack.provider.displayName): \(title)", v.primary)
+        }
         var out: [(id: String, title: String, body: String)] = []
         if let week = stack.broad, week.state >= .tight, !week.isOut {
-            let v = VerdictWriter.verdict(for: week.analysis, window: week.window, now: now, calendar: calendar, locale: locale, state: week.state)
-            out.append(("week.\(p.rawValue).\(stamp(week.analysis.resetsAt, every: 3600)).\(week.state.rawValue)",
-                        "\(p.displayName): \(week.state.title.lowercased()) this \(week.window.isMonthly ? "month" : "week")", v.primary))
+            out.append(alert(week, "", "\(week.state.title.lowercased()) this \(week.window.isMonthly ? "month" : "week")",
+                             VerdictWriter.verdict(for: week.analysis, window: week.window, now: now, calendar: calendar, locale: locale, state: week.state)))
         }
         let lead = stack.lead
-        if lead.isScoped, lead.window.isActive, lead.state >= .tight, !lead.isOut {
-            let v = VerdictWriter.verdict(for: stack, now: now, calendar: calendar, locale: locale)
-            // A paused session has its own alert; the verdict would only repeat it.
-            if !stack.isSessionBlocked {
-                out.append(("week.\(p.rawValue).\(lead.window.id).\(stamp(lead.analysis.resetsAt, every: 3600)).\(lead.state.rawValue)",
-                            "\(p.displayName): \(lead.window.shortLabel) is \(lead.state.title.lowercased())", v.primary))
-            }
+        // A paused session has its own alert; the verdict would only repeat it.
+        if lead.isScoped, lead.window.isActive, lead.state >= .tight, !lead.isOut, !stack.isSessionBlocked {
+            out.append(alert(lead, "\(lead.window.id).", "\(lead.window.shortLabel) is \(lead.state.title.lowercased())",
+                             VerdictWriter.verdict(for: stack, now: now, calendar: calendar, locale: locale)))
         }
         return out
     }
 
     private func post(_ kind: NotificationKind, id: String, title: String, body: String) {
-        guard settings.notifies(kind), Self.firstTime(id, ledger: Self.pacingLedger, defaults: defaults) else { return }
-        let content = UNMutableNotificationContent()
-        content.title = title
-        content.body = body
-        content.threadIdentifier = kind.rawValue
-        if kind == .sessionLimit || kind == .sessionWarning { content.sound = .default }
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+        guard settings.notifies(kind) else { return }
+        deliver(id, once: Self.pacingLedger, title: title, body: body, sound: kind == .sessionLimit || kind == .sessionWarning) {
+            $0.threadIdentifier = kind.rawValue
+        }
     }
 
     /// Task-run alerts (`TaskAlerts` decides the episodes and checks the settings). Grouped by run;
     /// a repeat with the same request identifier replaces the one on screen.
     func post(_ alert: TaskAlerts.Alert) {
-        guard Self.available, Self.firstTime(alert.id, ledger: Self.runLedger, defaults: defaults) else { return }
+        guard Self.available else { return }
+        deliver(alert.id, as: alert.request, once: Self.runLedger, title: alert.title, body: alert.body, sound: alert.sound) {
+            $0.threadIdentifier = "task.run.\(alert.run)"
+            $0.userInfo = ["run": alert.run]
+            if alert.openable { $0.categoryIdentifier = Self.runCategory }
+        }
+    }
+
+    private func deliver(_ id: String, as request: String? = nil, once ledger: String, title: String, body: String, sound: Bool,
+                         _ more: (UNMutableNotificationContent) -> Void) {
+        guard Self.firstTime(id, ledger: ledger, defaults: defaults) else { return }
         let content = UNMutableNotificationContent()
-        content.title = alert.title
-        content.body = alert.body
-        content.threadIdentifier = "task.run.\(alert.run)"
-        content.userInfo = ["run": alert.run]
-        if alert.openable { content.categoryIdentifier = Self.runCategory }
-        if alert.sound { content.sound = .default }
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: alert.request, content: content, trigger: nil))
+        content.title = title
+        content.body = body
+        if sound { content.sound = .default }
+        more(content)
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: request ?? id, content: content, trigger: nil))
     }
 
     /// A reset time as an event id. Providers report the same reset a fraction of a second either

@@ -8,10 +8,11 @@ public enum PayloadBuilder {
                             email: String?) -> AccountLivePayload {
         let h = history ?? AccountHistory()
         return AccountLivePayload(
-            reading: reading, fault: fault, faultAt: fault == nil ? nil : faultAt, shownState: h.tracker?.shown, headlineID: h.headlineID,
+            reading: reading, fault: fault, faultAt: fault == nil ? nil : faultAt, shownState: h.tracker?.shown,
+            shownStates: h.modelTrackers.isEmpty ? nil : h.shownStates, headlineID: h.headlineID,
             earlyResetAt: h.earlyResetAt, sessionHitsThisWindow: h.sessionHitsThisWindow, planThisWindow: h.planThisWindow,
             windows: h.windows.values.sorted { $0.id < $1.id }.map(WindowPayload.init), session: h.session.map(WindowPayload.init),
-            isCurrent: isCurrent, email: email, shownStates: h.modelTrackers.isEmpty ? nil : h.shownStates)
+            isCurrent: isCurrent, email: email)
     }
 
     public static func archive(_ history: AccountHistory) -> AccountArchivePayload {
@@ -21,8 +22,7 @@ public enum PayloadBuilder {
     /// Slots grouped into one payload per account and UTC day.
     public static func activityDays(_ slots: [(provider: Provider, accountKey: String, slot: ActivitySlot)]) -> [ActivityDayKey: ActivityDayPayload] {
         var days: [ActivityDayKey: [ActivitySlot]] = [:]
-        for s in slots where s.slot.tokens.total > 0 || s.slot.micros > 0 {
-            guard s.provider != .gemini else { continue }
+        for s in slots where s.provider != .gemini && (s.slot.tokens.total > 0 || s.slot.micros > 0) {
             days[ActivityDayKey(provider: s.provider, accountKey: s.accountKey, day: s.slot.day), default: []].append(s.slot)
         }
         return days.mapValues { list in
@@ -40,8 +40,6 @@ public struct ActivityDayKey: Hashable, Sendable {
     public var provider: Provider
     public var accountKey: String
     public var day: Int
-
-    public init(provider: Provider, accountKey: String, day: Int) { self.provider = provider; self.accountKey = accountKey; self.day = day }
 }
 
 /// When each provider's signed-in account changed on a Mac. Logs carry no account, so activity is
@@ -50,7 +48,6 @@ public struct AccountTimeline: Codable, Sendable, Hashable {
     public struct Span: Codable, Sendable, Hashable {
         public var since: Date
         public var accountKey: String
-        public init(since: Date, accountKey: String) { self.since = since; self.accountKey = accountKey }
     }
 
     /// Provider raw value → spans, oldest first.

@@ -53,11 +53,6 @@ struct ZstdTests {
         #expect(out == (try FixturePath.data("zstd/tiny.txt")))
     }
 
-    @Test func recognizesMagic() throws {
-        #expect(Zstd.isZstd(try FixturePath.data("zstd/tiny.zst")))
-        #expect(!Zstd.isZstd(Data("{\"a\":1}\n".utf8)))
-    }
-
     @Test func skipsSkippableFrames() throws {
         var data = Data([0x50, 0x2A, 0x4D, 0x18, 3, 0, 0, 0, 9, 9, 9])
         data.append(try FixturePath.data("zstd/tiny.zst"))

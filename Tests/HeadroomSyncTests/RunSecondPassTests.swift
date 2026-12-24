@@ -1,7 +1,6 @@
 import Foundation
 import Testing
-import HeadroomKit
-import HeadroomPresent
+@testable import HeadroomKit
 @testable import HeadroomSync
 
 private let now = Date(timeIntervalSince1970: 1_800_000_000)
@@ -52,14 +51,14 @@ private struct FirstPassDevice: Decodable {
         let back = try PayloadCodec.decode(DevicePayload.self, from: PayloadCodec.encode(p))
         #expect(back == p)
         let declared = try #require(back.runs?.first { $0.title == "Move checkout to the new payments API" })
-        #expect(declared.segments?.count == 10)
+        #expect(declared.segments.count == 10)
         #expect(declared.finishLow == now.addingTimeInterval(20 * 60) && declared.finishHigh == now.addingTimeInterval(35 * 60))
         #expect(declared.limit?.share == 0.62)
-        #expect(declared.working == Double(64 * 60))
+        #expect(declared.workingSeconds == Double(64 * 60))
         let finished = try #require(back.runs?.first { $0.title == "Speed up image uploads" })
-        #expect(finished.receipt?.models == ["gpt-6-sol": 296_000])
+        #expect(finished.receipt?.tokensByModel == ["gpt-6-sol": 296_000])
         #expect(finished.receipt?.optionalFailed == 1)
-        #expect(finished.segments != nil && finished.limit == nil && finished.finishAt == nil)
+        #expect(!finished.segments.isEmpty && finished.limit == nil && finished.finishAt == nil)
     }
 
     @Test func anOlderReaderReadsTheNewShape() throws {
@@ -78,11 +77,9 @@ private struct FirstPassDevice: Decodable {
         let d = try JSONDecoder().decode(DevicePayload.self, from: JSONSerialization.data(withJSONObject: obj))
         #expect(d.activeAt == nil)
         let r = try #require(d.runs?.first)
-        #expect(r.segments == nil && r.finishAt == nil && r.receipt == nil && r.question == nil && r.limit == nil && r.working == nil)
+        #expect(r.segments.isEmpty && r.finishAt == nil && r.receipt == nil && r.question == nil && r.limit == nil && r.workingSeconds == nil)
         let digest = r.digest(deviceID: "old", mac: "Old Mac", lastSeen: nil)
         #expect(digest.segments.isEmpty && !digest.mirrored && !digest.abandoned)
-        // The card still says time left, from the seconds it sent.
-        #expect(RunsPresenter(now: Date(timeIntervalSince1970: 0)).card(digest).figures.contains("about 10m left"))
     }
 
     @Test func aRunWithNothingNewWritesTheSameKeysAsBefore() throws {
@@ -104,7 +101,7 @@ private struct FirstPassDevice: Decodable {
         obj["runs"] = runs
         let d = try JSONDecoder().decode(DevicePayload.self, from: JSONSerialization.data(withJSONObject: obj))
         let r = try #require(d.runs?.first)
-        #expect(r.segments?.count == 2)
+        #expect(r.segments.count == 2)
         #expect(r.limit == nil && r.finishAt == nil)
     }
 
@@ -116,16 +113,16 @@ private struct FirstPassDevice: Decodable {
         let r = TaskRun(id: "big", title: "Big plan", startedAt: now.addingTimeInterval(-3600), updatedAt: now, state: .running,
                         hasDeclaredTasks: true, nodes: nodes)
         let segments = try #require(RunSummaryBuilder.summaries([r], includeNames: false, now: now)?.first?.segments)
-        #expect(segments.count <= RunSummaryBuilder.maxSegments)
-        #expect(abs(segments.reduce(0) { $0 + $1.w } - 1) < 0.01)
-        #expect(segments.first?.f == 1 && segments.last?.f == 0)
-        #expect(segments.first?.i == .critical)
+        #expect(segments.count <= RunDigest.maxSegments)
+        #expect(abs(segments.reduce(0) { $0 + $1.weight } - 1) < 0.01)
+        #expect(segments.first?.fill == 1 && segments.last?.fill == 0)
+        #expect(segments.first?.importance == .critical)
         // Effort sets the width when the fold gave no shares.
         let small = (try #require(RunSummaryBuilder.summaries([DemoRecords.detailed(Demo.declaredRun(now: now), now: now)], includeNames: false,
                                                                now: now)?.first?.segments))
-        #expect(small.map(\.w).max() == 0.24)
+        #expect(small.map(\.weight).max() == 0.24)
         // Observed runs have no map: their headline is the agents.
-        #expect(RunSummaryBuilder.summaries([Demo.observedRun(now: now)], includeNames: false, now: now)?.first?.segments == nil)
+        #expect(RunSummaryBuilder.summaries([Demo.observedRun(now: now)], includeNames: false, now: now)?.first?.segments.isEmpty == true)
     }
 
     @Test func theFinishIsAClockTimeFromNow() throws {
@@ -168,8 +165,8 @@ private struct FirstPassDevice: Decodable {
         // On the wire both stay "stopped", so an older phone reads stopped, never running.
         let json = try jsonText(device([turn, left]))
         #expect(!json.contains("\"state\":\"running\"") && json.contains("\"left\":true"))
-        #expect(turn.state == .stopped && turn.left == nil && turn.turn == 24 * 60)
-        #expect(left.state == .stopped && left.left == true && left.turn == nil && left.receipt != nil)
+        #expect(turn.state == .stopped && !turn.left && turn.turnSeconds == 24 * 60)
+        #expect(left.state == .stopped && left.left && left.turnSeconds == nil && left.receipt != nil)
         // Round trip: the reader tells them apart again.
         let back = try JSONDecoder().decode(DevicePayload.self, from: JSONEncoder().encode(device([turn, left])))
         let digests = try #require(back.runs).map { $0.digest(deviceID: "mac", mac: "MacBook Pro", lastSeen: nil) }
@@ -179,7 +176,7 @@ private struct FirstPassDevice: Decodable {
         #expect(p.card(digests[0]).stateText == "Your turn" && p.card(digests[1]).stateText == "Left at 95% · must-haves done")
         // A stopped run from a Mac before the split reads as your turn.
         var old = turn
-        old.turn = nil
+        old.turnSeconds = nil
         #expect(p.card(old.digest(deviceID: "old", mac: "Old Mac", lastSeen: nil)).stateText == "Your turn")
     }
 
@@ -195,7 +192,7 @@ private struct FirstPassDevice: Decodable {
         var r = Demo.finishedRun(now: now)
         let stem = String(repeating: "m", count: 60)
         r.tokensByModel = [stem + "-a": 1_000, stem + "-b": 2_000]
-        #expect(RunSummaryBuilder.receipt(r).models == [stem: 3_000])
+        #expect(RunSummaryBuilder.summaries([r], includeNames: false, now: now)?.first?.receipt?.tokensByModel == [stem: 3_000])
     }
 }
 
@@ -203,7 +200,7 @@ private struct FirstPassDevice: Decodable {
     func run(_ id: String, done: Double, updated: Double = 0) -> RunSummaryPayload {
         RunSummaryPayload(id: id, harness: "claude-code", state: .running, waitReason: nil, stale: false,
                           progress: TaskProgress(done: done, inFlight: 0, estimate: done), mustHaves: TaskMustHaves(done: 0, total: 0), etaSeconds: nil,
-                          tokens: 0, limitWarning: nil, hasDeclaredTasks: true, startedAt: now, updatedAt: now.addingTimeInterval(updated),
+                          tokens: 0, warning: nil, hasDeclaredTasks: true, startedAt: now, updatedAt: now.addingTimeInterval(updated),
                           counts: RunCounts(), finishedEarlier: nil)
     }
 

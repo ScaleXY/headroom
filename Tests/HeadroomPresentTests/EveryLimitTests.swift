@@ -1,7 +1,6 @@
 import Foundation
 import Testing
-import HeadroomKit
-@testable import HeadroomPresent
+@testable import HeadroomKit
 
 /// Which limit leads the card, what the others say, and the words that go with it.
 @MainActor @Suite struct EveryLimitTests {

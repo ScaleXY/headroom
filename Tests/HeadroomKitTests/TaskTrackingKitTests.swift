@@ -152,7 +152,7 @@ import Testing
     let locale = Locale(identifier: "en_US")
 
     func run(eta: Double?, provider: String = "claude") -> TaskRun {
-        let attempt = TaskAttempt(key: "agent:a", provider: provider, startedAt: now)
+        let attempt = TaskAttempt(key: "agent:a", provider: provider, startedAt: now, lastActivityAt: now)
         return TaskRun(id: "r", title: "Run", harness: "claude-code", startedAt: now, updatedAt: now, state: .running, etaSeconds: eta,
                        nodes: [TaskNode(id: "~agent-a", title: "a", state: .running, attempts: TaskAttemptsSummary(count: 1, active: 1, last: attempt))])
     }

@@ -372,7 +372,6 @@ extension TaskRun {
         #expect(near(r.progress.done, (8 * 0.5 + 2 * 1) / 10))
         #expect(TaskEffort.parse("xs") == 1 && TaskEffort.parse("XL") == 16 && TaskEffort.parse("2.5") == 2.5)
         #expect(TaskEffort.parse("0") == nil && TaskEffort.parse("-1") == nil && TaskEffort.parse("huge") == nil)
-        #expect(TaskEffort.label(4) == "m" && TaskEffort.label(3) == "3" && TaskEffort.label(2.5) == "2.5")
     }
 
     @Test func scalingWeightsByAConstantChangesNothing() {

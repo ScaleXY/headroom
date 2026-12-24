@@ -1,7 +1,6 @@
 import Foundation
 import Testing
-import HeadroomKit
-@testable import HeadroomPresent
+@testable import HeadroomKit
 
 // The second pass's card fields: the map, counts, elapsed and ETA range, the question, the
 // actions, the limit timeline, the receipt, opened rows, and the menu bar's counts.
@@ -49,7 +48,7 @@ private func run(_ id: String = "r", state: TaskRunState = .running, wait: TaskW
         // Finished: no "running".
         #expect(p.card(run(state: .done, nodes: nodes)).counts == "2 of 4 tasks")
         let mirrored = p.card(run(nodes: nodes) { $0.mirrored = true })
-        #expect(mirrored.counts == "2 of 4 steps · 1 running" && mirrored.figures.first == RunWords.fromSessionPlan)
+        #expect(mirrored.counts == "2 of 4 steps · 1 running")
     }
 
     @Test func theMapIsTheCountedLeavesByShare() {
@@ -74,23 +73,8 @@ private func run(_ id: String = "r", state: TaskRunState = .running, wait: TaskW
         #expect(p.card(run(state: .done, nodes: nodes)).segments.isEmpty)
     }
 
-    @Test func elapsedIsWorkingTimeWhileLive() {
-        #expect(p.card(run { $0.time = TaskTimeSplit(working: 72 * 60, waitingInput: 600) }).elapsed == "1h 12m working")
-        #expect(p.card(run()).elapsed == nil)
-        // Settled: time worked too; with no split (an older run) the time it was open stands in.
-        #expect(p.card(run(state: .done, updated: 0)).elapsed == "1h 42m working")
-        #expect(p.card(run(state: .done, updated: 0) { $0.time = TaskTimeSplit(working: 83 * 60, idle: 127 * 3600) }).elapsed == "1h 23m working")
+    @Test func durationsAreCompact() {
         #expect(RunsPresenter.duration(30) == "<1m" && RunsPresenter.duration(3 * 3600) == "3h" && RunsPresenter.duration(50 * 3600) == "2d 2h")
-    }
-
-    @Test func theForecastIsARange() {
-        let ranged = p.card(run { $0.etaLowSeconds = 19 * 60; $0.etaHighSeconds = 34 * 60 })
-        #expect(ranged.figures.contains("15–35m left"))
-        let hours = p.card(run { $0.etaLowSeconds = 70 * 60; $0.etaHighSeconds = 2.4 * 3600 })
-        #expect(hours.figures.contains("1–2h left"))
-        let mixed = p.card(run { $0.etaLowSeconds = 40 * 60; $0.etaHighSeconds = 2 * 3600 })
-        #expect(mixed.figures.contains("40m–2h left"))
-        #expect(p.card(run()).figures.contains("about 25m left"))
     }
 }
 
@@ -134,12 +118,8 @@ private func run(_ id: String = "r", state: TaskRunState = .running, wait: TaskW
 
     @Test func workingPausedWorkingDone() throws {
         let c = p.card(run(warning: "Claude 5-hour limit will likely run out first.") { $0.limitOutlook = outlook(pause: 25, resume: 75, finish: 100) })
-        let tl = try #require(c.timeline)
-        #expect(tl.spans.map(\.kind) == [.working, .paused, .working])
-        #expect(tl.spans[0].end == 0.25 && tl.spans[1].start == 0.25 && tl.spans[1].end == 0.75 && tl.spans[2].end == 1)
-        #expect(tl.ticks.map(\.label) == ["now", "window empty", "resets", "done"])
-        #expect(tl.ticks.map(\.at) == [0, 0.25, 0.75, 1] && tl.ticks.map(\.strong) == [false, true, false, true])
-        #expect(tl.ticks[1].time == "8:25 AM" && tl.ticks[3].time == "~9:40 AM")
+        let tl = try #require(c.page?.limit)
+        #expect(tl.pause == "8:25 AM" && tl.finish == "~9:40 AM")
         #expect(tl.note == "Using 62% of what Claude is spending now · needs about 1.1M more tokens, the window has room for 600K")
         // The timeline replaces the one-line warning.
         #expect(c.warning == nil)
@@ -147,10 +127,10 @@ private func run(_ id: String = "r", state: TaskRunState = .running, wait: TaskW
 
     @Test func noTimelineWithoutAPauseBeforeTheFinish() {
         let warn = "Claude 5-hour limit will likely run out first."
-        #expect(p.card(run(warning: warn)).timeline == nil && p.card(run(warning: warn)).warning == warn)
-        #expect(p.card(run(warning: warn) { $0.limitOutlook = outlook(pause: 90, resume: 120, finish: 60) }).timeline == nil)
+        #expect(p.card(run(warning: warn)).page?.limit == nil && p.card(run(warning: warn)).warning == warn)
+        #expect(p.card(run(warning: warn) { $0.limitOutlook = outlook(pause: 90, resume: 120, finish: 60) }).page?.limit == nil)
         #expect(p.card(run(warning: warn) { $0.limitOutlook = TaskLimitOutlook(provider: .claude, share: 0.5) }).warning == warn)
-        #expect(p.card(run(state: .done) { $0.limitOutlook = outlook(pause: 25, resume: 75, finish: 100) }).timeline == nil)
+        #expect(p.card(run(state: .done) { $0.limitOutlook = outlook(pause: 25, resume: 75, finish: 100) }).page?.limit == nil)
     }
 }
 
@@ -211,26 +191,24 @@ private func run(_ id: String = "r", state: TaskRunState = .running, wait: TaskW
                      leaf("bare", .done, tokens: 5000),
                      leaf("broke", .failed, failure: "The certificate expired", note: "Tried twice")]
         let r = run("x", nodes: nodes)
-        let closed = p.rows(r, expanded: true).rows
+        let closed = p.pageModel(r, showDone: true).groups.flatMap(\.rows)
         #expect(closed.first { $0.id == "snap" }?.opens == true && closed.first { $0.id == "snap" }?.details == nil)
         // Tokens alone are already on the row: nothing to open.
         #expect(closed.first { $0.id == "bare" }?.opens == false)
-        let opened = p.rows(r, expanded: true, opened: [RunsPresenter.rowKey(run: "x", row: "snap"), RunsPresenter.rowKey(run: "x", row: "broke")]).rows
+        let keys: Set = [RunsPresenter.rowKey(run: "x", row: "snap"), RunsPresenter.rowKey(run: "x", row: "broke")]
+        let opened = p.pageModel(r, showDone: true, opened: keys).groups.flatMap(\.rows)
         let snap = try #require(opened.first { $0.id == "snap" }?.details)
         #expect(snap == [RunDetailLine(label: "Evidence", value: "Snapshot taken, restore tested"),
                          RunDetailLine(label: "Took", value: "11m · 1 agent · no retries"), RunDetailLine(label: "Tokens", value: "96K")])
         let broke = try #require(opened.first { $0.id == "broke" }?.details)
         #expect(broke.map(\.label) == ["Failed because", "Note"])
         // Another run's row with the same id stays closed.
-        #expect(p.rows(r, expanded: true, opened: [RunsPresenter.rowKey(run: "y", row: "snap")]).rows.allSatisfy { $0.details == nil })
+        #expect(p.pageModel(r, showDone: true, opened: [RunsPresenter.rowKey(run: "y", row: "snap")]).groups.flatMap(\.rows).allSatisfy { $0.details == nil })
     }
 
-    @Test func andNMoreExpandsEvenWithNothingFinished() {
-        let nodes = (0..<14).map { leaf("t\($0)", .running) }
-        let closed = p.card(run("m", nodes: nodes))
-        #expect(closed.expandable && !closed.expanded && closed.rows.last?.kind == .more(4))
-        let open = p.card(run("m", nodes: nodes), expanded: true)
-        #expect(open.expanded && open.rows.count == 14)
+    @Test func openTasksPastTheCapAreCounted() {
+        let page = p.pageModel(run("m", nodes: (0..<14).map { leaf("t\($0)", .running) }))
+        #expect(page.openCount == 14 && page.moreOpen == 14 - RunView.rowCap && page.groups.flatMap(\.rows).count == RunView.rowCap)
     }
 }
 
@@ -341,7 +319,7 @@ private func run(_ id: String = "r", state: TaskRunState = .running, wait: TaskW
     @Test func theVerdictSaysWhatsHappening() {
         let nodes = [leaf("routes", .running), leaf("tests", .running), leaf("docs", .planned)]
         let v = p.card(run(nodes: nodes)).verdict
-        #expect(v?.primary == "Working on Routes and 1 more." && v?.figure == "296K tokens")
+        #expect(v?.primary == "Working on Routes and 1 more.")
         // A run that needs you leads with the question instead.
         #expect(p.card(run(state: .waiting, wait: .input, nodes: nodes)).verdict?.primary == nil)
         // Your turn: what's left, not the state again; left: that the session ended.
@@ -370,7 +348,7 @@ private func run(_ id: String = "r", state: TaskRunState = .running, wait: TaskW
         #expect(c.verdict?.primary == "All 2 tasks done.")
         #expect(c.verdict?.secondary?.hasPrefix("Root gave way to Tune") == true)
         #expect(c.receipt?.tasks == "2 of 2" && c.receipt?.tasksNote.contains("1 replaced") == true)
-        let row = try #require(c.rows.first { $0.id == "root" } ?? p.card(run(state: .done, nodes: nodes), expanded: true).rows.first { $0.id == "root" })
+        let row = try #require(p.pageModel(run(state: .done, nodes: nodes), showDone: true).groups.flatMap(\.rows).first { $0.id == "root" })
         #expect(row.glyph == .skipped && row.tone == .quiet && row.detail == RunWords.replaced(by: "Tune"))
     }
 }

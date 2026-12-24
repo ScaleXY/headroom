@@ -6,119 +6,68 @@ import HeadroomKit
 /// The generic `limits[]` array is the primary source and is classified on `kind`, never on a
 /// label: `session`, `weekly_all`, `weekly_scoped`. Legacy keys (`five_hour`, `seven_day`,
 /// `seven_day_opus`, `seven_day_sonnet`) fill in whatever `limits[]` lacks.
-public enum ClaudeUsageParser {
-    static let legacyModelKeys: [(key: String, label: String)] = [
-        ("seven_day_opus", "Opus"),
-        ("seven_day_sonnet", "Sonnet"),
+enum ClaudeUsageParser {
+    private static let legacyKeys: [(key: String, kind: LimitWindow.Kind, label: String?)] = [
+        ("five_hour", .session, nil), ("seven_day", .weekly, nil),
+        ("seven_day_opus", .modelWeekly, "Opus"), ("seven_day_sonnet", .modelWeekly, "Sonnet"),
     ]
 
-    public static func parse(
+    static func parse(
         _ data: Data,
         fetchedAt: Date,
         plan: PlanInfo? = nil,
         accountKey: String? = nil
     ) throws(ProviderFailure) -> LimitReading {
-        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
-            throw ProviderFailure(.schemaDrift)
-        }
+        let root = jsonObject(data) ?? [:]
         let limits = root["limits"] as? [[String: Any]]
-        let hasLegacy = root.keys.contains("five_hour") || root.keys.contains("seven_day")
-        guard limits != nil || hasLegacy else { throw ProviderFailure(.schemaDrift) }
+        guard limits != nil || root["five_hour"] != nil || root["seven_day"] != nil else { throw ProviderFailure(.schemaDrift) }
 
         var windows: [LimitWindow] = []
-        func has(_ id: String) -> Bool { windows.contains { $0.id == id } }
-
+        /// The first window with an id stands, so the legacy keys only fill gaps.
+        func add(_ window: LimitWindow) {
+            if !windows.contains(where: { $0.id == window.id }) { windows.append(window) }
+        }
         for entry in limits ?? [] {
-            guard let kind = entry["kind"] as? String else { continue }
-            let used = (number(entry["percent"]) ?? 0) / 100
-            let resetsAt = (entry["resets_at"] as? String).flatMap(ISODate.parse)
-            let isActive = entry["is_active"] as? Bool ?? true
-            switch kind {
-            case "session":
-                guard !has(LimitWindow.sessionID()) else { continue }
-                windows.append(LimitWindow(id: LimitWindow.sessionID(), kind: .session, used: used, resetsAt: resetsAt,
-                                           duration: 5 * 3600, isActive: isActive))
-            case "weekly_all":
-                guard !has(LimitWindow.weeklyID()) else { continue }
-                windows.append(LimitWindow(id: LimitWindow.weeklyID(), kind: .weekly, used: used, resetsAt: resetsAt,
-                                           duration: 7 * 86400, isActive: isActive))
-            case "weekly_scoped":
-                guard let name = scopeName(entry["scope"]) else { continue }
-                let id = LimitWindow.modelID(name)
-                guard !has(id) else { continue }
-                windows.append(LimitWindow(id: id, kind: .modelWeekly, label: name, used: used, resetsAt: resetsAt,
-                                           duration: 7 * 86400, isActive: isActive))
-            default:
-                continue
+            let label = scopeName(entry["scope"])
+            let kind: LimitWindow.Kind
+            switch entry["kind"] as? String {
+            case "session": kind = .session
+            case "weekly_all": kind = .weekly
+            case "weekly_scoped" where label != nil: kind = .modelWeekly
+            default: continue
             }
+            add(LimitWindow(kind, label: kind == .modelWeekly ? label : nil, used: (number(entry["percent"]) ?? 0) / 100,
+                            resetsAt: isoDate(entry["resets_at"]), isActive: entry["is_active"] as? Bool ?? true))
         }
-
-        if !has(LimitWindow.sessionID()), let w = legacy(root["five_hour"]) {
-            windows.append(LimitWindow(id: LimitWindow.sessionID(), kind: .session, used: w.used, resetsAt: w.resetsAt,
-                                       duration: 5 * 3600))
-        }
-        if !has(LimitWindow.weeklyID()), let w = legacy(root["seven_day"]) {
-            windows.append(LimitWindow(id: LimitWindow.weeklyID(), kind: .weekly, used: w.used, resetsAt: w.resetsAt,
-                                       duration: 7 * 86400))
-        }
-        for (key, label) in legacyModelKeys {
-            let id = LimitWindow.modelID(label)
-            guard !has(id), let w = legacy(root[key]) else { continue }
-            windows.append(LimitWindow(id: id, kind: .modelWeekly, label: label, used: w.used, resetsAt: w.resetsAt,
-                                       duration: 7 * 86400))
+        for (key, kind, label) in legacyKeys {
+            guard let w = root[key] as? [String: Any], let percent = number(w["utilization"]) else { continue }
+            let resetsAt = isoDate(w["resets_at"]) ?? number(w["resets_at"]).map(Date.init(timeIntervalSince1970:))
+            add(LimitWindow(kind, label: label, used: percent / 100, resetsAt: resetsAt))
         }
 
         let credits = grants(root["cedar_ember"])
         return LimitReading(
-            provider: .claude,
-            fetchedAt: fetchedAt,
-            source: .api,
-            plan: plan,
-            windows: windows,
-            resetCredits: credits,
-            resetCreditsAvailable: credits.isEmpty ? nil : credits.reduce(0) { $0 + $1.count },
-            accountKey: accountKey
-        )
+            provider: .claude, fetchedAt: fetchedAt, source: .api, plan: plan, windows: windows, resetCredits: credits,
+            resetCreditsAvailable: credits.isEmpty ? nil : credits.reduce(0) { $0 + $1.count }, accountKey: accountKey)
     }
 
-    static func scopeName(_ scope: Any?) -> String? {
-        guard let scope = scope as? [String: Any] else { return nil }
-        for key in ["model", "surface"] {
-            if let inner = scope[key] as? [String: Any], let name = inner["display_name"] as? String,
-               !name.trimmingCharacters(in: .whitespaces).isEmpty
-            {
-                return name
-            }
-        }
-        return nil
+    private static func scopeName(_ scope: Any?) -> String? {
+        ["model", "surface"].lazy.compactMap { ((scope as? [String: Any])?[$0] as? [String: Any])?["display_name"] as? String }
+            .first { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
     }
 
-    static func legacy(_ value: Any?) -> (used: Double, resetsAt: Date?)? {
-        guard let obj = value as? [String: Any], let utilization = number(obj["utilization"]) else { return nil }
-        let resetsAt: Date? = {
-            if let s = obj["resets_at"] as? String { return ISODate.parse(s) }
-            if let n = number(obj["resets_at"]) { return Date(timeIntervalSince1970: n) }
-            return nil
-        }()
-        return (utilization / 100, resetsAt)
-    }
-
-    static func grants(_ value: Any?) -> [ResetCredit] {
-        guard let cedar = value as? [String: Any], let grants = cedar["grants"] as? [[String: Any]] else { return [] }
-        return grants.compactMap { g in
+    private static func grants(_ cedar: Any?) -> [ResetCredit] {
+        ((cedar as? [String: Any])?["grants"] as? [[String: Any]] ?? []).compactMap { g in
             let left = Int(exactly: (number(g["resets_left"]) ?? 0).rounded(.towardZero)) ?? 0
             guard left > 0 else { return nil }
-            return ResetCredit(
-                expiresAt: (g["ends_at"] as? String).flatMap(ISODate.parse),
-                grantedAt: (g["starts_at"] as? String).flatMap(ISODate.parse),
-                title: (g["label"] as? String).flatMap { $0.isEmpty ? nil : $0 },
-                count: left
-            )
+            return ResetCredit(expiresAt: isoDate(g["ends_at"]), grantedAt: isoDate(g["starts_at"]), title: nonEmpty(g["label"]), count: left)
         }
         .sorted { ($0.expiresAt ?? .distantFuture) < ($1.expiresAt ?? .distantFuture) }
     }
 
-    static func number(_ value: Any?) -> Double? {
+    private static func isoDate(_ value: Any?) -> Date? { (value as? String).flatMap(ISODate.parse) }
+
+    private static func number(_ value: Any?) -> Double? {
         if let n = value as? NSNumber, !(n === kCFBooleanTrue || n === kCFBooleanFalse) { return n.doubleValue }
         return nil
     }
@@ -129,95 +78,44 @@ public enum ClaudeUsageParser {
 ///     Current session: 51% used · resets Oct 18 at 10:10am (Asia/Calcutta)
 ///     Current week (all models): 18% used · resets Oct 21 at 6am (Asia/Calcutta)
 ///     Current week (Fable): 0% used · resets Oct 22 at 10:30pm (Asia/Calcutta)
-public enum ClaudeUsageTextParser {
-    public static func parse(_ text: String, now: Date, plan: PlanInfo? = nil, accountKey: String? = nil) -> LimitReading? {
-        var windows: [LimitWindow] = []
-        for raw in text.split(whereSeparator: \.isNewline) {
-            let line = raw.trimmingCharacters(in: .whitespaces)
-            guard line.hasPrefix("Current "), let colon = line.firstIndex(of: ":") else { continue }
-            let title = String(line[line.index(line.startIndex, offsetBy: 8)..<colon])
-            let rest = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-            guard let pct = rest.range(of: "% used") else { continue }
-            guard let percent = Double(rest[rest.startIndex..<pct.lowerBound].trimmingCharacters(in: .whitespaces)) else { continue }
-            var resetsAt: Date?
-            if let r = rest.range(of: "resets ") {
-                resetsAt = parseReset(String(rest[r.upperBound...]), now: now)
-            }
-            let used = percent / 100
-            if title == "session" {
-                windows.append(LimitWindow(id: LimitWindow.sessionID(), kind: .session, used: used, resetsAt: resetsAt, duration: 5 * 3600))
-            } else if title.hasPrefix("week (") || title.hasPrefix("week(") {
-                let inner = title.drop { $0 != "(" }.dropFirst().prefix { $0 != ")" }
-                let name = String(inner).trimmingCharacters(in: .whitespaces)
-                if name.lowercased() == "all models" {
-                    windows.append(LimitWindow(id: LimitWindow.weeklyID(), kind: .weekly, used: used, resetsAt: resetsAt, duration: 7 * 86400))
-                } else {
-                    let label = name.lowercased().hasSuffix(" only") ? String(name.dropLast(5)) : name
-                    windows.append(LimitWindow(id: LimitWindow.modelID(label), kind: .modelWeekly, label: label, used: used,
-                                               resetsAt: resetsAt, duration: 7 * 86400))
-                }
-            } else if title == "week" {
-                windows.append(LimitWindow(id: LimitWindow.weeklyID(), kind: .weekly, used: used, resetsAt: resetsAt, duration: 7 * 86400))
-            }
-        }
+enum ClaudeUsageTextParser {
+    static func parse(_ text: String, now: Date, plan: PlanInfo? = nil, accountKey: String? = nil) -> LimitReading? {
+        let windows = text.split(whereSeparator: \.isNewline).compactMap { window($0.trimmingCharacters(in: .whitespaces), now: now) }
         guard !windows.isEmpty else { return nil }
         return LimitReading(provider: .claude, fetchedAt: now, source: .cliText, plan: plan, windows: windows, accountKey: accountKey)
     }
 
-    static let months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+    private static func window(_ line: String, now: Date) -> LimitWindow? {
+        guard let m = line.wholeMatch(of: /Current (session|week(?: ?\(([^)]*).*)?):\s*(\S+)\s*% used(?:.*?resets (.*))?.*/),
+              let percent = Double(m.3) else { return nil }
+        let name = m.2.map { $0.trimmingCharacters(in: .whitespaces) } ?? "all models"
+        let kind: LimitWindow.Kind = m.1 == "session" ? .session : name.lowercased() == "all models" ? .weekly : .modelWeekly
+        return LimitWindow(kind, label: kind == .modelWeekly ? dropping(" only", from: name) : nil, used: percent / 100,
+                           resetsAt: m.4.flatMap { resetDate(String($0), now: now) })
+    }
 
     /// `Oct 18 at 10:10am (Asia/Calcutta)` or `10:10am (Asia/Calcutta)`.
-    static func parseReset(_ s: String, now: Date) -> Date? {
-        var text = s.trimmingCharacters(in: .whitespaces)
-        var zone = TimeZone.current
-        if let open = text.lastIndex(of: "("), let close = text.lastIndex(of: ")"), open < close {
-            let name = String(text[text.index(after: open)..<close])
-            zone = TimeZone(identifier: name) ?? TimeZone(abbreviation: name) ?? zone
-            text = String(text[..<open]).trimmingCharacters(in: .whitespaces)
-        }
-        var month: Int?
-        var day: Int?
-        var timePart = text
-        if let at = text.range(of: " at ") {
-            let datePart = text[..<at.lowerBound].split(separator: " ")
-            timePart = String(text[at.upperBound...])
-            if datePart.count >= 2, let m = months.firstIndex(of: String(datePart[0].prefix(3)).lowercased()), let d = Int(datePart[1]) {
-                month = m + 1
-                day = d
-            }
-        }
-        let t = timePart.lowercased().replacingOccurrences(of: " ", with: "")
-        let pm = t.hasSuffix("pm")
-        let am = t.hasSuffix("am")
-        let clock = (am || pm) ? String(t.dropLast(2)) : t
-        let hm = clock.split(separator: ":")
-        guard let h = Int(hm.first ?? ""), h <= 24 else { return nil }
-        let minute = hm.count > 1 ? Int(hm[1]) ?? 0 : 0
-        var hour = h % 12
-        if pm { hour += 12 }
-        if !am && !pm { hour = h }
-
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = zone
-        let nowComps = cal.dateComponents([.year, .month, .day], from: now)
-        var comps = DateComponents()
-        comps.year = nowComps.year
-        comps.month = month ?? nowComps.month
-        comps.day = day ?? nowComps.day
-        comps.hour = hour
-        comps.minute = minute
-        guard var date = cal.date(from: comps) else { return nil }
-        if date < now.addingTimeInterval(-86400) {
-            // A reset is always ahead: roll into the next day (time only) or the next year.
-            if month == nil {
-                date = cal.date(byAdding: .day, value: 1, to: date) ?? date
-            } else {
-                comps.year = (nowComps.year ?? 0) + 1
-                date = cal.date(from: comps) ?? date
-            }
-        } else if month == nil, date < now {
-            date = cal.date(byAdding: .day, value: 1, to: date) ?? date
-        }
-        return date
+    private static func resetDate(_ text: String, now: Date) -> Date? {
+        let months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+        guard let m = text.wholeMatch(of: /\ *(?:([a-z]{3})\S* +(\d+)(?: .*)? at |.* at )? *(\d+)(?::(\d+))? *([ap]m)? *(?:\((.*)\).*)?/.ignoresCase()),
+              let hour = Int(m.3), hour <= 24 else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = m.6.map(String.init).flatMap { TimeZone(identifier: $0) ?? TimeZone(abbreviation: $0) } ?? .current
+        var parts = calendar.dateComponents([.year, .month, .day], from: now)
+        let month = m.1.flatMap { months.firstIndex(of: $0.lowercased()) }
+        if let month { (parts.month, parts.day) = (month + 1, m.2.flatMap { Int($0) }) }
+        parts.hour = m.5.map { hour % 12 + ($0.lowercased() == "pm" ? 12 : 0) } ?? hour
+        parts.minute = m.4.flatMap { Int($0) } ?? 0
+        guard let date = calendar.date(from: parts) else { return nil }
+        // A reset is always ahead: roll into the next day (time only) or the next year.
+        if month == nil { return date < now ? calendar.date(byAdding: .day, value: 1, to: date) : date }
+        guard date < now.addingTimeInterval(-86400) else { return date }
+        parts.year = parts.year.map { $0 + 1 }
+        return calendar.date(from: parts)
     }
+}
+
+/// A limit's name without the word that says what it is ("Fable only", "Claude models").
+func dropping(_ suffix: String, from name: String) -> String {
+    name.lowercased().hasSuffix(suffix) ? String(name.dropLast(suffix.count)) : name
 }

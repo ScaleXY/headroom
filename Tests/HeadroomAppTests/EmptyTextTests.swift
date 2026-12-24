@@ -2,8 +2,7 @@ import AppKit
 import Foundation
 import Testing
 @testable import HeadroomApp
-import HeadroomKit
-import HeadroomPresent
+@testable import HeadroomKit
 
 /// Text that turns out empty (a question with no words, a task with no title) draws nothing;
 /// reading its font used to raise NSRangeException in the middle of a draw.
@@ -28,10 +27,10 @@ import HeadroomPresent
         // The question block says something even when the run didn't.
         #expect(card.question?.text == RunWords.waitingForAnswer)
         for style in RunPageStyle.allCases {
-            let measured = RunPageRenderer.draw(card, style: style, origin: .zero, width: 360, theme: .dark, ctx: nil)
+            let measured = height(on: nil, .dark, nil) { $0.runPage(card, style: style) }
             var drawn: CGFloat = 0
             _ = renderImage(size: CGSize(width: 400, height: 1600), scale: 1) { ctx in
-                drawn = RunPageRenderer.draw(card, style: style, origin: .zero, width: 360, theme: .dark, ctx: ctx)
+                drawn = height(on: ctx, .dark, nil) { $0.runPage(card, style: style) }
             }
             #expect(drawn == measured && drawn > 0, "\(style)")
         }

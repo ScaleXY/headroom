@@ -37,23 +37,30 @@ public enum TaskJournal {
     /// concurrent writers never interleave within a line. An observed file that grows past another
     /// `compactEvery` bytes is compacted (`compactObserved`).
     public static func append(_ events: [TaskEvent], stream: Stream, home: URL) throws {
-        let dir = directory(stream, home: home)
         try makeDirectory(directory(home: home))
-        try makeDirectory(dir)
+        try makeDirectory(directory(stream, home: home))
+        func check(_ ok: Bool) throws { if !ok { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) } }
         var grown: Set<String> = []
         for e in events {
             guard TaskRunID.sanitize(e.run) == e.run else { throw BadRunID(run: e.run) }
             let bytes = try line(e)
             let fd = open(url(run: e.run, stream: stream, home: home).path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0o600)
-            guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            try check(fd >= 0)
             defer { close(fd) }
-            var st = stat()
-            let before = fstat(fd, &st) == 0 ? Int(st.st_size) : 0
-            let written = bytes.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
-            guard written == bytes.count else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-            if stream == .observed, (before + written) / compactEvery > before / compactEvery { grown.insert(e.run) }
+            let before = Int(status(fd)?.st_size ?? 0)
+            try check(bytes.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) } == bytes.count)
+            if stream == .observed, (before + bytes.count) / compactEvery > before / compactEvery { grown.insert(e.run) }
         }
         for run in grown.sorted() { compactObserved(run: run, home: home) }
+    }
+
+    static func makeDirectory(_ url: URL) throws {
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    }
+
+    static func status(_ fd: Int32) -> stat? {
+        var st = stat()
+        return fstat(fd, &st) == 0 ? st : nil
     }
 
     /// Rewrites a run's observed file without the activity lines that change nothing the fold
@@ -66,17 +73,11 @@ public enum TaskJournal {
     public static func compactObserved(run: String, home: URL) -> Int {
         let file = url(run: run, stream: .observed, home: home)
         guard let data = try? Data(contentsOf: file) else { return 0 }
-        let lines = data.split(separator: 0x0A, omittingEmptySubsequences: false)
-        let d = decoder()
-        let observed = lines.map { try? d.decode(TaskEvent.self, from: Data($0)) }
-        let journal = (try? Data(contentsOf: url(run: run, stream: .journal, home: home))).map(decode) ?? []
-        let drop = TaskCompaction.droppableActivity(journal: journal, observed: observed)
+        let lines = data.split(separator: 0x0A, omittingEmptySubsequences: false), d = decoder()
+        let drop = TaskCompaction.droppableActivity(journal: read(run: run, stream: .journal, home: home),
+                                                    observed: lines.map { try? d.decode(TaskEvent.self, from: Data($0)) })
         guard !drop.isEmpty else { return 0 }
-        var out = Data(capacity: data.count)
-        for (i, l) in lines.enumerated() where !drop.contains(i) {
-            out.append(contentsOf: l)
-            if i < lines.count - 1 { out.append(0x0A) }
-        }
+        let out = Data(lines.indices.lazy.filter { !drop.contains($0) }.map { lines[$0] }.joined(separator: [0x0A]))
         let tmp = file.deletingLastPathComponent().appendingPathComponent(".\(run).jsonl.compact-\(getpid())")
         guard FileManager.default.createFile(atPath: tmp.path, contents: out, attributes: [.posixPermissions: 0o600]),
               rename(tmp.path, file.path) == 0 else {
@@ -86,12 +87,6 @@ public enum TaskJournal {
         return drop.count
     }
 
-    static func makeDirectory(_ url: URL) throws {
-        var isDir: ObjCBool = false
-        if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue { return }
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-    }
-
     /// Every line that decodes. Blank, torn, malformed and unknown-op lines are skipped one by one.
     public static func decode(_ data: Data) -> [TaskEvent] {
         let d = decoder()
@@ -99,33 +94,25 @@ public enum TaskJournal {
     }
 
     /// One run's events: the journal, then the observed file (the fold keeps that order for ties).
-    public static func read(run: String, home: URL) -> [TaskEvent] {
-        Stream.allCases.flatMap { s in (try? Data(contentsOf: url(run: run, stream: s, home: home))).map(decode) ?? [] }
+    public static func read(run: String, home: URL) -> [TaskEvent] { Stream.allCases.flatMap { read(run: run, stream: $0, home: home) } }
+
+    /// The events in one of a run's files; none when it can't be read.
+    public static func read(run: String, stream: Stream, home: URL) -> [TaskEvent] {
+        (try? Data(contentsOf: url(run: run, stream: stream, home: home))).map(decode) ?? []
     }
 
     /// Runs with an event file, optionally only those written to since `modifiedSince`.
     public static func runs(home: URL, modifiedSince: Date? = nil) -> [String] {
-        var out: Set<String> = []
-        for s in Stream.allCases {
-            let dir = directory(s, home: home)
-            guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { continue }
-            for name in names where name.hasSuffix(".jsonl") {
-                if let since = modifiedSince {
-                    let attrs = try? FileManager.default.attributesOfItem(atPath: dir.appendingPathComponent(name).path)
-                    guard let m = attrs?[.modificationDate] as? Date, m >= since else { continue }
-                }
-                out.insert(String(name.dropLast(6)))
-            }
-        }
-        return out.sorted()
+        let names = Stream.allCases.flatMap { (try? FileManager.default.contentsOfDirectory(atPath: directory($0, home: home).path)) ?? [] }
+        let runs = Set(names.filter { $0.hasSuffix(".jsonl") }.map { String($0.dropLast(6)) }).sorted()
+        return modifiedSince.map { since in runs.filter { modified(run: $0, home: home, since: since) } } ?? runs
     }
 
-    /// Whether either of a run's files was written to since `since`: what `runs(home:modifiedSince:)`
-    /// answers for one run, without listing every run.
+    /// Whether either of a run's files was written to since `since`.
     public static func modified(run: String, home: URL, since: Date) -> Bool {
         Stream.allCases.contains { s in
-            let attrs = try? FileManager.default.attributesOfItem(atPath: url(run: run, stream: s, home: home).path)
-            return (attrs?[.modificationDate] as? Date).map { $0 >= since } ?? false
+            let attributes = try? FileManager.default.attributesOfItem(atPath: url(run: run, stream: s, home: home).path)
+            return (attributes?[.modificationDate] as? Date).map { $0 >= since } ?? false
         }
     }
 
@@ -134,26 +121,10 @@ public enum TaskJournal {
         runs(home: home, modifiedSince: modifiedSince).flatMap { read(run: $0, home: home) }
     }
 
-    public static func encoder() -> JSONEncoder {
-        let e = JSONEncoder()
-        e.dateEncodingStrategy = .custom { date, encoder in
-            var c = encoder.singleValueContainer()
-            try c.encode(ISO8601DateFormatter.headroomEventString(date))
-        }
-        e.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return e
-    }
+    public static func encoder() -> JSONEncoder { SnapshotFile.encoder(dates: ISO8601DateFormatter.headroomEventString) }
 
     /// Reads milliseconds or whole seconds.
-    public static func decoder() -> JSONDecoder {
-        let d = JSONDecoder()
-        d.dateDecodingStrategy = .custom { decoder in
-            let s = try decoder.singleValueContainer().decode(String.self)
-            if let date = ISO8601DateFormatter.headroomEventDate(s) { return date }
-            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "bad date \(s)"))
-        }
-        return d
-    }
+    public static func decoder() -> JSONDecoder { SnapshotFile.decoder(dates: ISO8601DateFormatter.headroomEventDate) }
 }
 
 /// Reads runs' event files over and over without decoding a line twice: what `TaskJournal.read`
@@ -162,16 +133,11 @@ public enum TaskJournal {
 /// the same file and longer is read from where the last read ended; one that was replaced
 /// (`compactObserved` renames a new file over it), shrank or was rewritten is read from the start.
 public struct TaskJournalReader: Sendable {
-    struct Key: Hashable, Sendable {
-        var run: String
-        var stream: TaskJournal.Stream
-    }
-
     struct File: Sendable {
         /// Device, inode and creation time: a renamed-over file differs even at the same size.
-        var identity: [Int64]
-        var size = 0
-        var modified: [Int] = []
+        var identity: [Int]
+        /// Size and time of the last write.
+        var version: [Int] = []
         /// Bytes decoded into `events`: up to and including the last newline read.
         var consumed = 0
         var events: [TaskEvent] = []
@@ -179,63 +145,43 @@ public struct TaskJournalReader: Sendable {
         var tail: [TaskEvent] = []
     }
 
-    private var files: [Key: File] = [:]
+    private var files: [String: [TaskJournal.Stream: File]] = [:]
 
     public init() {}
 
     /// One run's events: the journal, then the observed file, exactly as `TaskJournal.read`.
     public mutating func read(run: String, home: URL) -> [TaskEvent] {
-        TaskJournal.Stream.allCases.flatMap { read(Key(run: run, stream: $0), path: TaskJournal.url(run: run, stream: $0, home: home).path) }
+        TaskJournal.Stream.allCases.flatMap { stream in
+            let file = Self.read(TaskJournal.url(run: run, stream: stream, home: home).path, after: files[run]?[stream])
+            files[run, default: [:]][stream] = file
+            return file.map { $0.events + $0.tail } ?? []
+        }
     }
 
     /// Drops what is held for every other run.
     public mutating func keep(only runs: Set<String>) {
-        files = files.filter { runs.contains($0.key.run) }
+        files = files.filter { runs.contains($0.key) }
     }
 
-    private mutating func read(_ key: Key, path: String) -> [TaskEvent] {
+    /// The file as it is now, from where `known` left off when its lines are still the first ones; nil when it can't be read.
+    private static func read(_ path: String, after known: File?) -> File? {
         let fd = open(path, O_RDONLY | O_CLOEXEC)
-        guard fd >= 0 else { files[key] = nil; return [] }
-        defer { close(fd) }
-        var st = stat()
-        guard fstat(fd, &st) == 0 else { files[key] = nil; return [] }
-        let identity = [Int64(st.st_dev), Int64(bitPattern: UInt64(st.st_ino)), Int64(st.st_birthtimespec.tv_sec), Int64(st.st_birthtimespec.tv_nsec)]
-        let modified = [Int(st.st_mtimespec.tv_sec), Int(st.st_mtimespec.tv_nsec)]
-        var size = Int(st.st_size)
-        if let f = files[key], f.identity == identity, f.size == size, f.modified == modified { return f.events + f.tail }
-        // The same file, longer: the lines already read are still its first lines.
-        var f = files[key].flatMap { $0.identity == identity && $0.size < size ? $0 : nil } ?? File(identity: identity)
-        let want = size - f.consumed
-        var chunk = Data(count: want)
-        let got = want == 0 ? 0 : chunk.withUnsafeMutableBytes { buffer -> Int in
-            guard let base = buffer.baseAddress else { return -1 }
-            var n = 0
-            while n < want {
-                let r = pread(fd, base + n, want - n, off_t(f.consumed + n))
-                if r < 0 && errno == EINTR { continue }
-                if r < 0 { return -1 }
-                if r == 0 { break }
-                n += r
-            }
-            return n
-        }
-        guard got >= 0 else { files[key] = nil; return [] }
-        if got < want {
-            chunk.count = got
-            size = f.consumed + got
-        }
-        let d = TaskJournal.decoder()
-        var rest = chunk[...]
-        if let newline = chunk.lastIndex(of: 0x0A) {
-            f.events += chunk[..<newline].split(separator: 0x0A).compactMap { try? d.decode(TaskEvent.self, from: Data($0)) }
-            f.consumed += newline + 1
-            rest = chunk[(newline + 1)...]
-        }
-        f.tail = rest.isEmpty ? [] : (try? d.decode(TaskEvent.self, from: Data(rest))).map { [$0] } ?? []
-        f.size = size
-        f.modified = modified
-        files[key] = f
-        return f.events + f.tail
+        guard fd >= 0 else { return nil }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        guard let st = TaskJournal.status(fd) else { return nil }
+        let identity = [Int(st.st_dev), Int(bitPattern: UInt(st.st_ino)), st.st_birthtimespec.tv_sec, st.st_birthtimespec.tv_nsec]
+        var version = [Int(st.st_size), st.st_mtimespec.tv_sec, st.st_mtimespec.tv_nsec]
+        if let known, known.identity == identity, known.version == version { return known }
+        var f = known.flatMap { $0.identity == identity && $0.version[0] < version[0] ? $0 : nil } ?? File(identity: identity)
+        let want = version[0] - f.consumed
+        guard (try? handle.seek(toOffset: UInt64(f.consumed))) != nil, let chunk = try? handle.read(upToCount: want) ?? Data() else { return nil }
+        version[0] = f.consumed + chunk.count
+        f.version = version
+        let lines = (chunk.lastIndex(of: 0x0A) ?? -1) + 1
+        f.events += TaskJournal.decode(chunk.prefix(lines))
+        f.tail = TaskJournal.decode(chunk.dropFirst(lines))
+        f.consumed += lines
+        return f
     }
 }
 
@@ -259,11 +205,7 @@ public struct TasksFeed: Codable, Sendable, Hashable {
 
     public func run(_ id: String) -> TaskRun? { runs.first { $0.id == id } }
 
-    enum CodingKeys: String, CodingKey {
-        case schema, runs
-        case generatedAt = "generated_at"
-        case writerPID = "writer_pid"
-    }
+    enum CodingKeys: String, CodingKey { case schema, runs, generatedAt = "generated_at", writerPID = "writer_pid" }
 }
 
 public enum TasksFile {
@@ -272,19 +214,10 @@ public enum TasksFile {
     public static func encoder(pretty: Bool = false) -> JSONEncoder { SnapshotFile.encoder(pretty: pretty) }
     public static func decoder() -> JSONDecoder { SnapshotFile.decoder() }
 
-    public static func read(from url: URL) -> TasksFeed? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return try? decoder().decode(TasksFeed.self, from: data)
-    }
+    public static func read(from url: URL) -> TasksFeed? { SnapshotFile.read(TasksFeed.self, from: url) }
 
     /// Whether the process that wrote the file is still running.
-    public static func writerIsAlive(_ f: TasksFeed) -> Bool {
-        #if os(macOS)
-        f.writerPID > 0 && kill(f.writerPID, 0) == 0
-        #else
-        false
-        #endif
-    }
+    public static func writerIsAlive(_ f: TasksFeed) -> Bool { SnapshotFile.isRunning(f.writerPID) }
 }
 
 extension ISO8601DateFormatter {

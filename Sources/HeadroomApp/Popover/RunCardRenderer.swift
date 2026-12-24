@@ -1,419 +1,332 @@
 import AppKit
 import HeadroomKit
-import HeadroomPresent
 
-/// The Runs tab's shared pieces: tones and their colours, the empty state, the task map, buttons,
-/// task rows and state glyphs. The list (`RunListRenderer`) and a run's page (`RunPageRenderer`)
-/// are drawn from these.
-@MainActor
-enum RunCardRenderer {
-    /// A task row, the note line under it, and the indent per level.
-    static let rowHeight: CGFloat = 23, detailHeight: CGFloat = 14, indent: CGFloat = 16
-
+extension Theme {
     /// Vermilion: serious, and plainly not the rose that means "needs you".
-    static func failure(_ t: Theme) -> NSColor { t.isDark ? rgb(0xFF6B4A) : rgb(0xC22E14) }
+    var failure: NSColor { hex(0xFF6B4A, 0xC22E14) }
 
-    /// The tone's colour; `.alert` on a failure (`.failed`, `.partial`) is the failure colour, not
+    /// A run tone's colour; `.alert` on a failure (`.failed`, `.partial`) is the failure colour, not
     /// rose: rose is only ever a question.
-    static func color(_ tone: RunTone, _ t: Theme, glyph: RunGlyph? = nil) -> NSColor {
+    func run(_ tone: RunTone, glyph: RunGlyph? = nil) -> NSColor {
         switch tone {
-        case .progress: t.azure
-        case .neutral: t.ink
-        case .warn: t.amber
-        case .alert: glyph == .failed || glyph == .partial ? failure(t) : t.rose
-        case .quiet: t.muted
+        case .progress: azure
+        case .neutral: ink
+        case .warn: amber
+        case .alert: glyph == .failed || glyph == .partial ? failure : rose
+        case .quiet: muted
         }
     }
+}
 
-    // MARK: Empty
+extension RunTone {
+    /// Neither moving nor asking: drawn without a glow.
+    var calm: Bool { self == .neutral || self == .quiet }
+}
 
-    /// Nothing tracked yet: what makes a run appear, and one button to set it up.
-    static func drawEmpty(origin: CGPoint, width: CGFloat, theme t: Theme, ctx: CGContext?, out: RenderOutput? = nil) -> CGFloat {
-        let x0 = origin.x + 14, tx = x0 + 34
-        let body = TextBlock(RunsPageModel.emptyBody, F.sf(12, 450), t.muted, width: width - 28 - 34, lineHeight: 16)
-        let buttonTop = origin.y + 16 + 18 + 6 + body.height + 12
-        let h = buttonTop - origin.y + 28 + 16
-        let button = pillRect(RunsPageModel.emptyAction, x: tx, top: buttonTop)
-        out?.add(button, action: .connectAgents)
-        guard let ctx else { return h }
-        CardChrome.draw(CGRect(x: origin.x, y: origin.y, width: width, height: h), provider: nil, theme: t, ctx: ctx)
-        drawGlyph(.planned, color: t.muted, center: CGPoint(x: x0 + 9, y: origin.y + 16 + 9), size: 16, ctx: ctx)
-        Text(RunsPageModel.emptyTitle, F.sf(14, 650), t.ink, kern: -0.07).draw(x: tx, capCenter: origin.y + 16 + 9, in: ctx)
-        body.draw(x: tx, top: origin.y + 16 + 18 + 6, in: ctx)
-        drawPill(RunsPageModel.emptyAction, rect: button, theme: t, ctx: ctx)
-        return h
+/// The Runs tab's shared pieces: the header, buttons, the task map, task rows and state glyphs.
+/// The list (`runList`) and a run's page (`runPage`) are drawn from these.
+extension Canvas {
+    // MARK: Header
+
+    /// Tile, the name (two lines at most) and where it runs; "↗" to the session and, on the run's own
+    /// page, "···" on the right. `lead` is the list's lead card: a larger tile, and no menu.
+    func runHeader(_ m: RunCardModel, lead: Bool) {
+        let side: CGFloat = lead ? 26 : 24, left = x + side + 10, opens = m.actions.openSession
+        var edge = right
+        func button(_ icon: String, _ height: CGFloat, _ tip: String, _ action: HitRegion.Action) {
+            let r = CGRect(edge - 26, lead ? y : y - 1, 26, 26)
+            out?.add(r.insetBy(dx: -2, dy: -2), tooltip: tip, action: action, hover: 9)
+            ctx?.box(r, 8, t.chipFill, stroke: t.chipBorder)
+            symbol(icon, t.ink.fade(0.72), in: CGRect(r.midX - 7.5, r.midY - height / 2, 15, height))
+            edge = r.minX - 4
+        }
+        if !lead, m.actions.any { button("ellipsis", 4.5, "More", .runMenu(m.id)) }
+        if opens {
+            button("arrow.up.forward.app", 13.5, !lead ? "Open session" : m.actions.resume ? "Resume the session" : "Open the session",
+                   .runButton(m.id, .openSession))
+        }
+        if edge < right { edge -= opens ? 4 : 8 }
+        runTile(m, CGRect(x, lead ? y + 1 : y, side, side))
+        let title = TextBlock(m.title, F.sf(14.5, 650), t.ink, width: edge - left, lineHeight: 18, kern: -0.08, lines: 2)
+        draw(title, x: left, top: y - 1.5)
+        // Under the buttons only when the title took two lines. Its " · " parts drop off the end until it fits
+        // (so "updated 8m ago" goes whole rather than as "upda…"), and a single part too long is cut.
+        let font = F.sf(11.5, 500), room = (title.height > 18 ? right : edge) - left, parts = m.subtitle.components(separatedBy: " · ")
+        let shorter = parts.indices.reversed().map { parts[...$0].joined(separator: " · ") }
+        text(Text.first(shorter, font: font, fitting: room), font, t.muted, x: left, mid: y + title.height + 7.5, fit: room)
+        y += max(side, title.height + 16)
     }
 
-    // MARK: Header pieces
-
-    /// The provider's tile; a run with no known provider gets its state glyph on a plain tile.
-    static func drawTile(_ m: RunCardModel, rect: CGRect, tone: NSColor, theme t: Theme, ctx: CGContext) {
-        if let p = m.provider {
-            BrandMark.drawTile(p, in: rect, theme: t, ctx: ctx)
-        } else {
-            ctx.fill(rounded(rect, rect.width * 0.27), t.chipFill)
-            drawGlyph(m.glyph, color: tone, center: CGPoint(x: rect.midX, y: rect.midY), size: rect.width * 0.5, ctx: ctx)
+    /// The provider's tile; a run with no known provider gets its state glyph on a plain tile. `badge`
+    /// puts the state as a dot on the tile's corner, as an app badge sits.
+    func runTile(_ m: RunCardModel, _ r: CGRect, badge: Bool = false) {
+        let tone = t.run(m.tone, glyph: m.glyph)
+        guard let p = m.provider else {
+            ctx?.fill(rounded(r, r.width * 0.27), t.chipFill)
+            return glyph(m.glyph, tone, x: r.midX, mid: r.midY, size: r.width * 0.5)
         }
+        tile(p, in: r)
+        guard badge else { return }
+        let d = (r.width * 0.45).rounded(), dot = CGRect(r.maxX - d * 0.67, r.maxY - d * 0.67, d, d)
+        ctx?.fill(oval(dot.insetBy(dx: -1.5, dy: -1.5)), t.cardSolid)
+        ctx?.fill(oval(dot), m.tone == .neutral ? t.ink.fade(0.85) : tone, shadow: m.tone.calm ? nil : tone.fade(0.8), blur: 5)
     }
 
     // MARK: Callout
 
-    /// A warning in Pace's callout grammar: an amber tile with the warning glyph and the sentence.
-    static func drawCallout(_ text: String, x: CGFloat, y: CGFloat, w: CGFloat, theme t: Theme, ctx: CGContext?) -> CGFloat {
-        let block = TextBlock(text, F.sf(12.5, 500), t.ink.fade(0.92), width: w - 22 - 22 - 10, lineHeight: 16)
-        let h = max(38, block.height + 16)
-        guard let ctx else { return h }
-        let rect = CGRect(x: x, y: y, width: w, height: h)
-        let shape = rounded(rect, 12)
-        ctx.fill(shape, t.amber.fade(t.isDark ? 0.10 : 0.08))
-        ctx.innerStroke(shape, t.amber.fade(t.isDark ? 0.26 : 0.30), width: 0.5)
-        let icon = CGRect(x: rect.minX + 10, y: rect.midY - 11, width: 22, height: 22)
-        ctx.fill(rounded(icon, 6.5), t.amber.fade(0.18))
-        Glyph.warning(in: icon.insetBy(dx: 4.5, dy: 4.5), fill: t.amber, ink: t.cardSolid, ctx: ctx)
-        block.draw(x: icon.maxX + 10, top: rect.midY - block.height / 2, in: ctx)
-        return h
+    /// A warning in Pace's callout grammar: a tile in `tint` with the warning glyph (or a spark) and the sentence.
+    func callout(_ text: String, tint: NSColor, spark: Bool = false) {
+        let block = TextBlock(text, F.sf(12.5, 500), t.ink.fade(0.92), width: w - 54, lineHeight: 16)
+        let r = take(max(38, block.height + 16)), icon = r.icon(10, 22)
+        ctx?.box(r, 12, tint.fade(t.isDark ? 0.10 : 0.08), stroke: tint.fade(t.isDark ? 0.26 : 0.30))
+        ctx?.fill(rounded(icon, 6.5), tint.fade(0.18))
+        if spark {
+            glyph(.spark, tint, in: icon.insetBy(dx: 6, dy: 6))
+        } else if let ctx {
+            Glyph.warning(in: icon.insetBy(dx: 4.5, dy: 4.5), fill: tint, ink: t.cardSolid, ctx: ctx)
+        }
+        draw(block, x: icon.maxX + 10, top: r.midY - block.height / 2)
     }
 
     // MARK: Buttons
 
-    /// `pearl`: ink filled, the primary way forward on a calm run (your turn, left).
-    enum PillStyle { case azure, rose, plain, pearl }
+    /// Azure is the popover's primary, as in the update banner; rose acts on a question; pearl (ink filled) is the
+    /// way forward on a calm run (your turn, left).
+    enum PillStyle { case azure, rose, pearl, plain }
 
-    static func pillRect(_ label: String, x: CGFloat, top: CGFloat) -> CGRect {
-        CGRect(x: x, y: top, width: Text(label, F.sf(12, 650), .black).width + 26, height: 26)
+    /// A compact button at `x`, 26 pt tall. Returns where it ends; nil, with nothing drawn, when that's past the column.
+    @discardableResult
+    func pill(_ label: String, _ style: PillStyle, x: CGFloat, tip: String? = nil, _ action: HitRegion.Action) -> CGFloat? {
+        let ink = style == .plain ? t.ink : style == .pearl ? t.hex(0x1C1C1E, 0xFFFFFF) : .white
+        let label = Text(label, F.sf(12, 650), ink), r = CGRect(x, y, label.width + 26, 26), shape = rounded(r, 13), azure = t.pacing(.plenty)
+        guard r.maxX <= right else { return nil }
+        out?.add(r, tooltip: tip, action: action, hover: tip == nil ? nil : 13)
+        func lit(_ top: NSColor, _ bottom: NSColor, _ glow: NSColor) {
+            ctx?.fill(shape, bottom, shadow: glow.fade(0.45), blur: 8, dy: 2)
+            ctx?.fillVertical(shape, top, bottom)
+            ctx?.topLight(shape, r, white(0.35))
+        }
+        switch style {
+        case .azure: lit(azure.top, azure.bottom, azure.glow)
+        case .rose: lit(t.hex(0xFF7F95, 0xE23A5C), t.hex(0xE8445F, 0xC81C40), t.rose)
+        case .pearl: ctx?.fill(shape, t.hex(0xF4F4F6, 0x1C1C1E), shadow: black(t.isDark ? 0.4 : 0.12), blur: 4, dy: 1)
+        case .plain: ctx?.box(r, 13, white(t.isDark ? 0.08 : 0.85), stroke: t.tint(0.10, 0.08), 0.75)
+        }
+        draw(label, x: r.midX, mid: r.midY, align: .center)
+        return r.maxX
     }
 
-    /// A compact button: azure (the popover's primary, as in the update banner), rose (act on a
-    /// question), or plain.
-    static func drawPill(_ label: String, rect r: CGRect, theme t: Theme, ctx: CGContext, style: PillStyle = .azure) {
-        let shape = rounded(r, r.height / 2)
-        switch style {
-        case .azure, .rose:
-            let (top, bottom, glow): (NSColor, NSColor, NSColor) = style == .azure
-                ? { let c = t.pacing(.plenty); return (c.top, c.bottom, c.glow) }()
-                : (t.isDark ? rgb(0xFF7F95) : rgb(0xE23A5C), t.isDark ? rgb(0xE8445F) : rgb(0xC81C40), t.rose)
-            ctx.withState {
-                ctx.setShadow(offset: CGSize(width: 0, height: -2), blur: 8, color: glow.fade(0.45).cgColor)
-                ctx.fill(shape, bottom)
-            }
-            ctx.fillVertical(shape, top, bottom)
-            ctx.withState {
-                ctx.addPath(shape); ctx.clip()
-                ctx.fill(CGPath(rect: CGRect(x: r.minX, y: r.minY, width: r.width, height: 0.75), transform: nil), white(0.35))
-            }
-            Text(label, F.sf(12, 650), .white).draw(x: r.midX, capCenter: r.midY, align: .center, in: ctx)
-        case .pearl:
-            ctx.withState {
-                ctx.setShadow(offset: CGSize(width: 0, height: -1), blur: 4, color: black(t.isDark ? 0.4 : 0.12).cgColor)
-                ctx.fill(shape, t.isDark ? rgb(0xF4F4F6) : rgb(0x1C1C1E))
-            }
-            Text(label, F.sf(12, 650), t.isDark ? rgb(0x1C1C1E) : .white).draw(x: r.midX, capCenter: r.midY, align: .center, in: ctx)
-        case .plain:
-            ctx.fill(shape, t.isDark ? white(0.08) : white(0.85))
-            ctx.innerStroke(shape, t.isDark ? white(0.10) : black(0.08), width: 0.75)
-            Text(label, F.sf(12, 650), t.ink).draw(x: r.midX, capCenter: r.midY, align: .center, in: ctx)
+    /// A run's ways forward in a row, `gap` under what's above. A question's: to the session where it's answered, and a
+    /// resume command. Your turn's and a left run's: back to the session ("Reply" on your turn, "Resume" once it has
+    /// ended), close, and the resume command. What doesn't fit stays on the run's page and its menu.
+    func runButtons(_ m: RunCardModel, gap: CGFloat = 12) {
+        let verb = [RunPhase.yourTurn: "Reply", .settled: "Resume"][m.phase], app = m.provider?.toolName ?? "session"
+        let buttons: [(shown: Bool, label: String, style: PillStyle, kind: HitRegion.RunButton, tip: String)] = [
+            (m.actions.openSession, "\(verb ?? "Answer") in \(app) \u{2197}", verb == nil ? .rose : .pearl, .openSession,
+             verb == nil ? "Opens the session, where the question is answered" : "Opens the session to pick it up"),
+            (m.actions.close && verb != nil, RunWords.close, .plain, .close, "Closes the run: its open tasks are set aside"),
+            (m.actions.copyResume, "Copy resume", .plain, .copyResume, "Copies a command that resumes the session"),
+        ].filter(\.shown)
+        guard !buttons.isEmpty else { return }
+        y += gap
+        var left = x
+        for b in buttons {
+            guard let end = pill(b.label, b.style, x: left, tip: b.tip, .runButton(m.id, b.kind)) else { break }
+            left = end + 8
         }
+        y += 26
+    }
+
+    // MARK: Question
+
+    /// The question in its own words and, `gap` under it, its answers as plain text (they're given in the session).
+    func question(_ q: RunQuestionModel, lines: Int? = nil, gap: CGFloat) {
+        paragraph(TextBlock(q.text, F.sf(13.5, 500), t.ink, width: w, lineHeight: 18.5, kern: -0.05, lines: lines))
+        guard !q.options.isEmpty else { return }
+        y += gap
+        let offered = [Text("Offered: ", F.sf(11.5, 500), t.muted), Text(q.options.joined(separator: " · "), F.sf(11.5, 600), t.ink.fade(0.78))]
+        paragraph(TextBlock(Text(offered).string, width: w, lineHeight: 15.5))
     }
 
     // MARK: Map
 
-    /// The task map in the meter's own grammar: the recessed track, 16pt cells, closed work lit
-    /// with the azure glow, work under way filled as far as it has got, untouched cells empty; a
-    /// cell that needs you in rose, one that's stuck in amber, a failure hatched in vermilion. One
-    /// cell per counted task, as wide as its share.
-    static func drawMap(_ segs: [RunSegment], rect: CGRect, theme t: Theme, ctx: CGContext) {
-        let track = rounded(rect, 12)
-        ctx.fill(track, t.meterTrack)
-        if t.isDark {
-            ctx.innerShadow(track, color: black(0.45), blur: 2, dy: 1)
-            ctx.innerStroke(track, t.meterTrackBorder, width: 0.5)
-        } else {
-            ctx.innerShadow(track, color: black(0.08), blur: 2, dy: 1)
+    /// Each segment's cell on `track`: 3 pt inside it, as wide as its share.
+    static func cells(_ segs: [RunSegment], track: CGRect) -> [CGRect] {
+        let gap: CGFloat = segs.count > 20 ? 2 : 3
+        var x = track.minX + 3
+        return shareWidths(segs.map(\.weight), avail: track.width - 6, gap: gap, minimum: 5).map { width in
+            defer { x += width + gap }
+            return CGRect(x, track.minY + 3, width, track.height - 6)
         }
-        let n = segs.count
-        let inner = rect.insetBy(dx: 3, dy: 3)
-        let gap: CGFloat = n > 20 ? 2 : 3, minW: CGFloat = 5
-        let avail = inner.width - gap * CGFloat(n - 1)
-        let spare = max(0, avail - minW * CGFloat(n))
-        let endR: CGFloat = 9, innerR: CGFloat = n > 12 ? 2.5 : 4
-        var x = inner.minX
-        for (i, s) in segs.enumerated() {
-            let bw = avail > minW * CGFloat(n) ? minW + CGFloat(s.weight) * spare : avail / CGFloat(n)
-            let r = CGRect(x: x, y: inner.minY, width: bw, height: 16)
-            let left = i == 0 ? endR : innerR, right = i == n - 1 ? endR : innerR
-            let shape = rounded(r, left: left, right: right)
+    }
+
+    /// The task map in the meter's own grammar: the recessed track, closed work lit with the azure
+    /// glow, work under way filled as far as it has got, untouched cells empty; a cell that needs you
+    /// in rose, one that's stuck in amber, a failure hatched in vermilion. One cell per counted task,
+    /// as wide as its share. Without task shares, an 8 pt bar stands in.
+    func taskMap(_ m: RunCardModel, _ rect: CGRect) {
+        guard let ctx else { return }
+        let segs = m.segments, n = segs.count, inner: CGFloat = n > 12 ? 2 : 3
+        guard n > 0 else {
+            let f = m.hero?.fraction ?? 0
+            return progressBar(m.bar ?? TaskProgress(done: f, inFlight: 0, estimate: f), CGRect(x, rect.midY - 4, w, 8))
+        }
+        ctx.track(rounded(rect, 8), t)
+        for (i, (s, r)) in zip(segs, Self.cells(segs, track: rect)).enumerated() {
+            let shape = rounded(r, left: i == 0 ? 5 : inner, right: i == n - 1 ? 5 : inner), quiet = s.tone == .quiet
+            let lit = t.pacing(s.tone == .alert ? .veryTight : s.tone == .warn ? .tight : .plenty)
+            let top = quiet ? t.muted.fade(0.7) : lit.top, bottom = quiet ? t.muted.fade(0.5) : lit.bottom
             ctx.fill(shape, t.meterEmpty)
-            let f = CGFloat(min(max(s.fill, 0), 1))
             if s.failed {
-                let c = failure(t)
-                ctx.fill(shape, c.fade(0.35))
-                hatch(shape, color: c.fade(0.85), ctx: ctx)
-            } else if f > 0 {
-                let pc: PacingColors = switch s.tone {
-                case .alert: t.pacing(.veryTight)
-                case .warn: t.pacing(.tight)
-                default: t.pacing(.plenty)
-                }
-                let colors: (top: NSColor, bottom: NSColor, glow: NSColor) = s.tone == .quiet
-                    ? (t.muted.fade(0.7), t.muted.fade(0.5), .clear) : (pc.top, pc.bottom, pc.glow)
-                if f >= 1 {
-                    if s.tone != .quiet { ctx.glow(shape, color: colors.glow, blur: 12, base: colors.bottom) }
-                    ctx.fillVertical(shape, colors.top, colors.bottom)
-                    // The lit cell's edges, as the meter's: a light line on top, a dark one under.
-                    ctx.withState {
-                        ctx.addPath(shape); ctx.clip()
-                        let hi = CGMutablePath(); hi.addPath(shape); hi.addPath(rounded(r.offsetBy(dx: 0, dy: 1), left: left, right: right))
-                        ctx.addPath(hi); ctx.setFillColor(white(0.62).cgColor); ctx.fillPath(using: .evenOdd)
-                        let lo = CGMutablePath(); lo.addPath(shape); lo.addPath(rounded(r.offsetBy(dx: 0, dy: -1), left: left, right: right))
-                        ctx.addPath(lo); ctx.setFillColor(black(0.12).cgColor); ctx.fillPath(using: .evenOdd)
-                    }
-                } else {
-                    // Under way: the cell's colour as a wash, lit as far as it has got.
-                    ctx.withState {
-                        ctx.addPath(shape); ctx.clip()
-                        ctx.fill(CGPath(rect: r, transform: nil), colors.bottom.fade(t.isDark ? 0.22 : 0.16))
-                        let lit = CGRect(x: r.minX, y: r.minY, width: max(r.width * f, 3), height: r.height)
-                        ctx.fillVertical(CGPath(rect: lit, transform: nil), colors.top, colors.bottom)
-                    }
+                failed(shape, 0.35, 0.85)
+            } else if s.fill >= 1 {
+                if !quiet { ctx.glow(shape, color: lit.glow, blur: 8, base: bottom) }
+                ctx.fillVertical(shape, top, bottom)
+                ctx.topLight(shape, r, white(0.5))
+            } else if s.fill > 0 {
+                // Under way: the cell's colour as a wash, lit as far as it has got.
+                ctx.clipped(to: shape) {
+                    ctx.fill(r, bottom.fade(t.isDark ? 0.22 : 0.16))
+                    ctx.fillVertical(rectangle(r.part(width: max(r.width * s.fill, 3))), top, bottom)
                 }
             }
-            x += bw + gap
         }
     }
 
-    /// The x of each segment's middle on `track`, as `drawMap` lays them out.
-    static func centers(_ segs: [RunSegment], track: CGRect) -> [CGFloat] {
-        let n = segs.count
-        let inner = track.insetBy(dx: 3, dy: 3)
-        let gap: CGFloat = n > 20 ? 2 : 3, minW: CGFloat = 5
-        let avail = inner.width - gap * CGFloat(n - 1)
-        let spare = max(0, avail - minW * CGFloat(n))
-        var x = inner.minX
-        return segs.map { s in
-            let bw = avail > minW * CGFloat(n) ? minW + CGFloat(s.weight) * spare : avail / CGFloat(n)
-            defer { x += bw + gap }
-            return x + bw / 2
+    /// Done solid, in flight a lighter wash of the same blue, not started the empty track.
+    private func progressBar(_ p: TaskProgress, _ r: CGRect) {
+        let track = rounded(r, r.height / 2), colors = t.pacing(.plenty), share = min(max(p.done, 0), 1), done = r.width * share
+        let flight = r.width * min(max(p.inFlight, 0), 1 - share)
+        ctx?.fill(track, t.meterTrack)
+        if t.isDark { ctx?.innerStroke(track, t.meterTrackBorder, width: 0.5) }
+        ctx?.clipped(to: track) {
+            if flight > 0 { ctx?.fill(r.part(done, width: flight), colors.bottom.fade(t.isDark ? 0.32 : 0.22)) }
+            if done > 0 { ctx?.fillVertical(rounded(r.part(width: max(done, r.height)), r.height / 2), colors.top, colors.bottom) }
         }
     }
 
-    /// Diagonal hatching inside `path`: the failure texture, and the paused stretch of a timeline.
-    static func hatch(_ path: CGPath, color: NSColor, spacing: CGFloat = 3.5, lineWidth: CGFloat = 1.1, ctx: CGContext) {
-        let b = path.boundingBox
-        ctx.withState {
-            ctx.addPath(path); ctx.clip()
-            let p = CGMutablePath()
-            var x = b.minX - b.height
-            while x < b.maxX {
-                p.move(to: CGPoint(x: x, y: b.maxY)); p.addLine(to: CGPoint(x: x + b.height, y: b.minY))
-                x += spacing
-            }
-            ctx.stroke(p, color, width: lineWidth)
-        }
+    /// A failure's texture: a wash of the failure colour, hatched in it.
+    func failed(_ shape: CGPath, _ wash: CGFloat, _ lines: CGFloat) {
+        ctx?.fill(shape, t.failure.fade(wash))
+        ctx?.hatch(shape, t.failure.fade(lines))
     }
 
-    /// Done solid, in flight a lighter wash of the same blue, not started the empty track. The
-    /// stand-in for the map when the run has no task shares.
-    static func drawBar(_ p: TaskProgress, rect r: CGRect, theme t: Theme, ctx: CGContext) {
-        let track = rounded(r, r.height / 2)
-        ctx.fill(track, t.meterTrack)
-        if t.isDark { ctx.innerStroke(track, t.meterTrackBorder, width: 0.5) }
-        let colors = t.pacing(.plenty)
-        let done = r.width * CGFloat(min(max(p.done, 0), 1))
-        let flight = r.width * CGFloat(min(max(p.inFlight, 0), 1 - min(max(p.done, 0), 1)))
-        ctx.withState {
-            ctx.addPath(track); ctx.clip()
-            if flight > 0 {
-                let f = CGRect(x: r.minX + done, y: r.minY, width: flight, height: r.height)
-                ctx.fill(CGPath(rect: f, transform: nil), colors.bottom.fade(t.isDark ? 0.32 : 0.22))
-            }
-            if done > 0 {
-                let d = rounded(CGRect(x: r.minX, y: r.minY, width: max(done, r.height), height: r.height), r.height / 2)
-                ctx.fillVertical(d, colors.top, colors.bottom)
-            }
-        }
+    /// The hero's number from `x` with its unit raised to the number's cap line, `lift` under it. Returns where the unit ends.
+    @discardableResult
+    func heroNumber(_ h: RunHeroModel, _ size: CGFloat, unit unitSize: CGFloat, kern: CGFloat, x: CGFloat, baseline: CGFloat, gap: CGFloat,
+                    lift: CGFloat) -> CGFloat {
+        let number = Text(h.number, F.tab(size, 700), t.ink, kern: kern), unit = Text(h.unit, F.sf(unitSize, 650), t.ink.fade(0.85))
+        let left = x + number.width + gap
+        draw(number, x: x, baseline: baseline)
+        draw(unit, x: left, baseline: baseline - F.tab(size, 700).capHeight + lift + F.sf(unitSize, 650).capHeight)
+        return left + unit.width
     }
 
-    // MARK: Receipt
-
-    /// The parts of the run's time worth a mark: working in the pacing azure's quiet cousin
-    /// (graphite, since a finished run isn't progress), waiting on you in rose, on a limit in
-    /// amber, idle faint.
-    static func splitParts(_ s: TaskTimeSplit, theme t: Theme) -> [(label: String, seconds: Double, color: NSColor)] {
-        guard s.total >= 60 else { return [] }
-        let all: [(String, Double, NSColor)] = [("working", s.working, t.ink.fade(t.isDark ? 0.62 : 0.55)), ("waiting on you", s.waitingInput, t.rose),
-                                                ("on a limit", s.waitingLimit, t.amber), ("idle", s.idle, t.faint)]
-        return all.filter { $0.1 >= 30 }.map { (label: $0.0, seconds: $0.1, color: $0.2) }
+    /// The must-have mark: a small diamond.
+    func diamond(x: CGFloat, mid: CGFloat, size s: CGFloat = 8, _ color: NSColor? = nil, filled: Bool = true) {
+        let p = polyline([(x, mid - s / 2), (x + s * 0.4, mid), (x, mid + s / 2), (x - s * 0.4, mid)], closed: true), color = color ?? t.ink.fade(0.8)
+        if filled { ctx?.fill(p, color) } else { ctx?.stroke(p, color, width: 1.1, join: .round) }
     }
 
     // MARK: Rows
 
-    /// An opened row's labelled lines, laid out once per pass.
-    struct DetailPanel {
-        static let labelWidth: CGFloat = 86
-        var lines: [(Text, TextBlock)]
-        var height: CGFloat
-
-        init(_ details: [RunDetailLine], width: CGFloat, theme t: Theme) {
-            lines = details.map {
-                (Text($0.label, F.sf(10.5, 650), t.muted),
-                 TextBlock($0.value, F.sf(11.5, 500), t.ink.fade(0.86), width: width - 20 - Self.labelWidth, lineHeight: 15))
+    /// A task row at the cursor: its mark, title and figures, then its note, or its details in full once
+    /// opened. One that opens is a region that toggles them on the page of run `run`.
+    func taskRow(_ row: RunRowModel, run: String) {
+        let top = y
+        rowLine(row, mid: y + 11.5)
+        y += 23
+        if let details = row.details {
+            // The labelled lines stand in for the one-line note.
+            y -= 1
+            inset(9) {
+                backed(inset: 10, by: { ctx?.fill(rounded($0, 9), t.tint(0.045, 0.035)) }) {
+                    y += 8
+                    for line in details {
+                        text(line.label, F.sf(10.5, 650), t.muted, x: x, mid: y + 7.5)
+                        paragraph(TextBlock(line.value, F.sf(11.5, 500), t.ink.fade(0.86), width: w - 86, lineHeight: 15), indent: 86)
+                        y += 4
+                    }
+                    y += 4
+                }
             }
-            height = 8 + lines.reduce(0) { $0 + $1.1.height } + CGFloat(max(lines.count - 1, 0)) * 4 + 8
-        }
-    }
-
-    static func drawRow(_ row: RunRowModel, panel: DetailPanel? = nil, x: CGFloat, y: CGFloat, w: CGFloat, theme t: Theme, ctx: CGContext) {
-        let mid = y + rowHeight / 2
-        let ix = x + CGFloat(row.depth) * indent
-        let tone = color(row.tone, t, glyph: row.glyph)
-        let summary = row.kind != .task
-        drawGlyph(row.glyph, color: summary ? t.muted2 : (row.glyph == .done ? t.muted : tone), center: CGPoint(x: ix + 5, y: mid), size: 10, ctx: ctx)
-        let titleX = ix + 17
-        // Right side: the disclosure, then tokens, then steps.
-        var right = x + w
-        if row.opens {
-            drawDisclosure(open: panel != nil, center: CGPoint(x: right - 3.5, y: mid), color: t.muted2, ctx: ctx)
-            right -= 7 + 8
-        }
-        if let tokens = row.tokens {
-            let tt = Text(tokens, F.sf(11, 500, tabular: true), t.muted2)
-            tt.draw(x: right, capCenter: mid, align: .right, in: ctx)
-            right -= tt.width + 8
-        }
-        if let steps = row.steps {
-            let st = Text(steps, F.sf(11.5, 600, tabular: true), t.ink.fade(row.quiet ? 0.45 : 0.7))
-            st.draw(x: right, capCenter: mid, align: .right, in: ctx)
-            right -= st.width + 8
-        }
-        var marker: (Text, CGFloat, NSColor)?
-        if let m = row.marker {
-            let c = m == "critical" ? t.ink.fade(0.8) : t.muted
-            let mt = Text(m.uppercased(), F.sf(8, 700), c, kern: 0.5)
-            marker = (mt, mt.width + 10, c)
-        }
-        let titleFont = summary ? F.sf(12, 500) : F.sf(12.5, 550)
-        let titleColor = summary ? t.muted : row.quiet ? t.muted : t.ink
-        let title = fit(row.title, titleFont, titleColor, width: right - titleX - (marker.map { $0.1 + 6 } ?? 0))
-        title.draw(x: titleX, capCenter: mid, in: ctx)
-        if let (mt, mw, c) = marker {
-            let r = CGRect(x: titleX + title.width + 6, y: mid - 6.5, width: mw, height: 13)
-            ctx.fill(rounded(r, 4), c.fade(0.12))
-            mt.draw(x: r.midX + 0.25, capCenter: r.midY, align: .center, in: ctx)
-        }
-        if let panel {
-            // Opened: the details in full stand in for the one-line note.
-            let px = titleX - 8, pw = x + w - px
-            let box = CGRect(x: px, y: y + rowHeight - 1, width: pw, height: panel.height)
-            ctx.fill(rounded(box, 9), t.isDark ? white(0.045) : black(0.035))
-            var ly = box.minY + 8
-            for (label, value) in panel.lines {
-                label.draw(x: px + 10, capCenter: ly + 7.5, in: ctx)
-                value.draw(x: px + 10 + DetailPanel.labelWidth, top: ly, in: ctx)
-                ly += value.height + 4
-            }
+            y += 5
         } else if let detail = row.detail {
-            fit(detail, F.sf(11, 500), row.detailTone == .quiet ? t.muted : color(row.detailTone, t, glyph: row.glyph), width: x + w - titleX)
-                .draw(x: titleX, capCenter: y + rowHeight + 1, in: ctx)
+            text(detail, F.sf(11, 500), t.run(row.detailTone, glyph: row.glyph), x: x + 17, mid: y + 1, fit: w - 17)
+            y += 14
+        }
+        if row.opens {
+            out?.add(CGRect(x - 7, top, w + 14, y - top + 2), tooltip: row.details == nil ? "Show details" : "Hide details",
+                     action: .toggleRow(run, row.id), hover: 8)
+        }
+        y += 2
+    }
+
+    /// The mark and title on the left; on the right the disclosure, then tokens, then steps.
+    private func rowLine(_ row: RunRowModel, mid: CGFloat) {
+        guard ctx != nil else { return }
+        let summary = row.kind != .task, left = x + 17, tone = t.run(row.tone, glyph: row.glyph)
+        glyph(row.glyph, summary ? t.muted2 : row.glyph == .done ? t.muted : tone, x: x + 5, mid: mid, size: 10)
+        var edge = right
+        if row.opens {
+            chevron(row.details == nil ? .right : .down, x: edge - 3.5, mid: mid, t.muted2, reach: 3, width: 1.4)
+            edge -= 15
+        }
+        trailing(row.tokens.map { Text($0, F.tab(11, 500), t.muted2) }, &edge, mid: mid, gap: 8)
+        trailing(row.steps.map { Text($0, F.tab(11.5, 600), t.ink.fade(row.quiet ? 0.45 : 0.7)) }, &edge, mid: mid, gap: 8)
+        let color = row.marker == "critical" ? t.ink.fade(0.8) : t.muted
+        let marker = row.marker.map { Text($0.uppercased(), F.sf(8, 700), color, kern: 0.5) }
+        let title = Text(row.title, summary ? F.sf(12, 500) : F.sf(12.5, 550), summary || row.quiet ? t.muted : t.ink,
+                         fit: edge - left - (marker.map { $0.width + 16 } ?? 0))
+        draw(title, x: left, mid: mid)
+        if let marker {
+            let r = CGRect(left + title.width + 6, mid - 6.5, marker.width + 10, 13)
+            ctx?.fill(rounded(r, 4), color.fade(0.12))
+            draw(marker, x: r.midX + 0.25, mid: mid, align: .center)
         }
     }
 
-    // MARK: Pieces
+    // MARK: Marks
 
-    static func drawChevron(up: Bool, center c: CGPoint, color: NSColor, ctx: CGContext) {
-        let p = CGMutablePath()
-        // Flipped: +y is down, so a chevron pointing up has its tips below its point.
-        let dy: CGFloat = up ? -2 : 2
-        p.move(to: CGPoint(x: c.x - 4, y: c.y - dy))
-        p.addLine(to: CGPoint(x: c.x, y: c.y + dy))
-        p.addLine(to: CGPoint(x: c.x + 4, y: c.y - dy))
-        ctx.stroke(p, color, width: 1.5, cap: .round, join: .round)
+    enum Pointing { case up, down, right }
+
+    func chevron(_ pointing: Pointing, x: CGFloat, mid: CGFloat, _ color: NSColor, reach: CGFloat = 4, width: CGFloat = 1.5) {
+        let points = [(-reach, -reach / 2), (0, reach / 2), (reach, -reach / 2)].map { along, ahead -> (x: CGFloat, y: CGFloat) in
+            pointing == .right ? (x + ahead, mid + along) : (x + along, mid + (pointing == .up ? -ahead : ahead))
+        }
+        ctx?.stroke(polyline(points), color, width: width, cap: .round, join: .round)
     }
 
-    /// A row that opens: a small chevron, pointing right while closed and down while open.
-    static func drawDisclosure(open: Bool, center c: CGPoint, color: NSColor, ctx: CGContext) {
-        let p = CGMutablePath()
-        if open {
-            p.move(to: CGPoint(x: c.x - 3, y: c.y - 1.5)); p.addLine(to: CGPoint(x: c.x, y: c.y + 1.5)); p.addLine(to: CGPoint(x: c.x + 3, y: c.y - 1.5))
-        } else {
-            p.move(to: CGPoint(x: c.x - 1.5, y: c.y - 3)); p.addLine(to: CGPoint(x: c.x + 1.5, y: c.y)); p.addLine(to: CGPoint(x: c.x - 1.5, y: c.y + 3))
+    /// A state mark drawn in a `size` box around its center.
+    func glyph(_ g: RunGlyph, _ c: NSColor, x: CGFloat, mid: CGFloat, size: CGFloat) {
+        guard let ctx else { return }
+        let k = size / 10, center = CGPoint(x: x, y: mid)
+        func ring(_ r: CGFloat, _ width: CGFloat = 1.3, _ color: NSColor? = nil) { ctx.stroke(circle(center, r * k), color ?? c, width: width * k) }
+        func disc(_ r: CGFloat, _ color: NSColor? = nil, dx: CGFloat = 0, dy: CGFloat = 0) {
+            ctx.fill(circle(CGPoint(x: x + dx * k, y: mid + dy * k), r * k), color ?? c)
         }
-        ctx.stroke(p, color, width: 1.4, cap: .round, join: .round)
-    }
-
-    /// A state mark drawn in a `size` box around `center`.
-    static func drawGlyph(_ g: RunGlyph, color c: NSColor, center: CGPoint, size s: CGFloat, ctx: CGContext) {
-        let k = s / 10
-        func circle(_ r: CGFloat, dx: CGFloat = 0, dy: CGFloat = 0) -> CGMutablePath {
-            let p = CGMutablePath(); p.addEllipse(in: CGRect(x: center.x + dx - r, y: center.y + dy - r, width: r * 2, height: r * 2)); return p
-        }
-        func line(_ pts: [(CGFloat, CGFloat)]) -> CGMutablePath {
-            let p = CGMutablePath()
-            for (i, q) in pts.enumerated() {
-                let pt = CGPoint(x: center.x + q.0 * k, y: center.y + q.1 * k)
-                if i == 0 { p.move(to: pt) } else { p.addLine(to: pt) }
-            }
-            return p
+        func path(_ points: [(CGFloat, CGFloat)], _ width: CGFloat = 1.6, _ color: NSColor? = nil, join: CGLineJoin = .miter) {
+            ctx.stroke(polyline(points.map { (x + $0 * k, mid + $1 * k) }), color ?? c, width: width * k, cap: .round, join: join)
         }
         switch g {
-        case .planned:
-            ctx.stroke(circle(3.9 * k), c.fade(0.8), width: 1.3 * k)
-        case .running:
-            ctx.fill(circle(5 * k), c.fade(0.2))
-            ctx.fill(circle(3 * k), c)
-        case .stale:
-            ctx.stroke(circle(3.9 * k), c, width: 1.3 * k)
-            ctx.fill(circle(1.5 * k), c)
-        case .yourTurn:
-            // A ring around a dot: the ball is with you.
-            ctx.stroke(circle(4.4 * k), c.fade(0.85), width: 1.1 * k)
-            ctx.fill(circle(2.3 * k), c)
-        case .needsInput:
-            ctx.fill(circle(5 * k), c)
-            ctx.stroke(line([(0, -2.6), (0, 0.6)]), .white, width: 1.5 * k, cap: .round)
-            ctx.fill(circle(0.85 * k, dy: 2.6 * k), .white)
-        case .waiting:
-            Glyph.pause(in: CGRect(x: center.x - 4 * k, y: center.y - 4.5 * k, width: 8 * k, height: 9 * k), color: c, ctx: ctx)
+        case .planned: ring(3.9, 1.3, c.fade(0.8))
+        case .running: disc(5, c.fade(0.2)); disc(3)
+        case .stale: ring(3.9); disc(1.5)
+        // A ring around a dot: the ball is with you.
+        case .yourTurn: ring(4.4, 1.1, c.fade(0.85)); disc(2.3)
+        case .needsInput: disc(5); path([(0, -2.6), (0, 0.6)], 1.5, .white); disc(0.85, .white, dy: 2.6)
+        case .waiting: pause(c, in: CGRect(x - 4 * k, mid - 4.5 * k, 8 * k, 9 * k))
         case .parked, .partial, .left:
-            ctx.stroke(circle(3.9 * k), c, width: 1.3 * k)
+            ring(3.9)
             let half = CGMutablePath()
             half.addArc(center: center, radius: 3.9 * k, startAngle: .pi / 2, endAngle: 3 * .pi / 2, clockwise: false)
             half.closeSubpath()
             ctx.fill(half, c)
-        case .stopped:
-            ctx.fill(rounded(CGRect(x: center.x - 3.5 * k, y: center.y - 3.5 * k, width: 7 * k, height: 7 * k), 1.6 * k), c)
-        case .done:
-            ctx.stroke(line([(-3.6, 0.2), (-1.1, 2.7), (3.7, -2.6)]), c, width: 1.6 * k, cap: .round, join: .round)
-        case .failed:
-            ctx.stroke(line([(-3, -3), (3, 3)]), c, width: 1.6 * k, cap: .round)
-            ctx.stroke(line([(3, -3), (-3, 3)]), c, width: 1.6 * k, cap: .round)
-        case .skipped:
-            ctx.stroke(circle(3.9 * k), c.fade(0.8), width: 1.2 * k)
-            ctx.stroke(line([(-2.6, 2.6), (2.6, -2.6)]), c.fade(0.8), width: 1.2 * k, cap: .round)
-        case .more:
-            for dx in [-3.0, 0, 3.0] as [CGFloat] {
-                ctx.fill(circle(0.95 * k, dx: dx * k), c)
-            }
+        case .stopped: ctx.fill(rounded(CGRect(center: center, side: 7 * k), 1.6 * k), c)
+        case .done: path([(-3.6, 0.2), (-1.1, 2.7), (3.7, -2.6)], join: .round)
+        case .failed: path([(-3, -3), (3, 3)]); path([(3, -3), (-3, 3)])
+        case .skipped: ring(3.9, 1.2, c.fade(0.8)); path([(-2.6, 2.6), (2.6, -2.6)], 1.2, c.fade(0.8))
+        case .more: for dx in [-3, 0, 3] { disc(0.95, dx: CGFloat(dx)) }
         }
-    }
-
-    /// A " · " line in one row: parts drop off the end until it fits (so "updated 8m ago" goes
-    /// whole rather than as "upda…"), and a single part too long is cut.
-    static func fitParts(_ s: String, _ font: NSFont, _ color: NSColor, width: CGFloat) -> Text {
-        var parts = s.components(separatedBy: " · ")
-        while parts.count > 1, Text(parts.joined(separator: " · "), font, color).width > width { parts.removeLast() }
-        return fit(parts.joined(separator: " · "), font, color, width: width)
-    }
-
-    /// `s` in one line, cut with an ellipsis to fit `width`.
-    static func fit(_ s: String, _ font: NSFont, _ color: NSColor, width: CGFloat, kern: CGFloat = 0) -> Text {
-        let full = Text(s, font, color, kern: kern)
-        guard full.width > width else { return full }
-        let chars = Array(s)
-        var lo = 0, hi = chars.count
-        while lo < hi {
-            let mid = (lo + hi + 1) / 2
-            if Text(String(chars[..<mid]).trimmingCharacters(in: .whitespaces) + "…", font, color, kern: kern).width <= width { lo = mid } else { hi = mid - 1 }
-        }
-        return Text(String(chars[..<lo]).trimmingCharacters(in: .whitespaces) + "…", font, color, kern: kern)
     }
 }

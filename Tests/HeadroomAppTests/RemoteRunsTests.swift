@@ -3,7 +3,6 @@ import Foundation
 import Testing
 @testable import HeadroomApp
 import HeadroomKit
-import HeadroomPresent
 
 /// Another Mac's runs on this Mac's Runs tab: listed and opened like its own, with nothing drawn
 /// that would act on a session this Mac doesn't have.
@@ -13,15 +12,8 @@ import HeadroomPresent
     /// The demo runs as another Mac would have synced them: with task names or only structure,
     /// and `lastSeen` set when that Mac has gone quiet.
     func digests(names: Bool = true, lastSeen: Date? = nil) -> [RunDigest] {
-        let presenter = RunsPresenter(now: now)
-        return [Demo.inputRun(now: now), Demo.declaredRun(now: now), Demo.observedRun(now: now), Demo.finishedRun(now: now), Demo.failedRun(now: now)].map { r in
-            let picked = presenter.digestRows(r, cap: 30)
-            return RunDigest(id: "studio:" + r.id, mac: "Mac Studio", harness: r.harness, state: r.state, waitReason: r.waitReason, stale: r.stale,
-                             progress: r.progress, mustHaves: r.mustHaves, etaSeconds: r.etaSeconds, tokens: r.tokens, warning: r.warning,
-                             hasDeclaredTasks: r.hasDeclaredTasks, startedAt: r.startedAt, updatedAt: r.updatedAt, counts: RunCounts.of(r),
-                             title: names ? r.bestTitle : nil, rows: names ? picked.rows : nil, moreRows: names ? picked.more : 0,
-                             finishedRows: names ? picked.finished : 0, finishedEarlier: r.finishedEarlier ?? 0,
-                             lastSeen: r.state.isTerminal ? nil : lastSeen)
+        [Demo.inputRun(now: now), Demo.declaredRun(now: now), Demo.observedRun(now: now), Demo.finishedRun(now: now), Demo.failedRun(now: now)].map {
+            Demo.synced($0, mac: "Mac Studio", device: "studio", names: names, lastSeen: lastSeen, now: now)
         }
     }
 
@@ -45,7 +37,7 @@ import HeadroomPresent
         let page = RunsPresenter(now: now).page(local, remote: digests(), allRecent: true)
         let remote = Set((page.live + page.recent).map(\.id).filter { $0.hasPrefix("studio:") })
         #expect(remote.count == 5)
-        let l = regions { RunListRenderer.drawPage(page, showFinished: true, origin: .zero, width: 360, theme: .dark, ctx: $0, out: $1) }
+        let l = regions { height(on: $0, .dark, $1) { $0.runList(page, showFinished: true) } }
         #expect(l.measured == l.drawn)
         let opens = Set(l.regions.compactMap { if case .openRun(let id) = $0.action { id } else { nil } })
         #expect(opens.isSuperset(of: remote))
@@ -63,7 +55,7 @@ import HeadroomPresent
             #expect(card.actions == .none)
             for style in RunPageStyle.allCases {
                 for theme in [Theme.dark, .light] {
-                    let p = regions { RunPageRenderer.draw(card, style: style, origin: .zero, width: 360, theme: theme, ctx: $0, out: $1) }
+                    let p = regions { height(on: $0, theme, $1) { $0.runPage(card, style: style) } }
                     #expect(p.measured == p.drawn, "\(card.id) \(style)")
                     #expect(p.measured > 60, "\(card.id) \(style)")
                     #expect(!p.regions.contains { $0.action != .none }, "\(card.id) \(style)")

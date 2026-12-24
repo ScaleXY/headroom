@@ -1,8 +1,8 @@
 import AppKit
 import HeadroomCore
 import HeadroomKit
-import HeadroomPresent
 import HeadroomSync
+import Network
 import os
 
 /// Diagnostics: counts and timings only (no paths, tokens or account data).
@@ -48,32 +48,30 @@ final class AppModel {
     private var lastWrite: Task<Bool, Never>?
     private var watcher: LogWatcher?
     private let resolver = CLIResolver()
-    private var claude: ClaudeUsageClient!
-    private var codex: CodexAppServerClient!
+    private let refresher: ClaudeRefresher
+    private let claude: ClaudeUsageClient
+    private let codex: CodexAppServerClient
     private let gemini: GeminiUsageClient
     private var geminiPlan: GeminiPlan?
     private var readyToRead = false
-    private var refresher: ClaudeRefresher!
-    private let statusClient = StatusClient()
+    private let statusClient = StatusClient.live
     private var scheduler: AdaptiveScheduler
-    private let timer = SchedulerTimer()
+    /// Waits for the scheduler's next deadline.
+    private var alarm: Task<Void, Never>?
     private var minuteTimer: Timer?
-    private let reachability = NWPathReachability()
     private var refreshObserver: RefreshObserver?
     private var inFlight: Set<Provider> = []
     private var codexAccountKey: String?
-    private var pricing: PricingEngine
+    private(set) var pricingEngine: PricingEngine
     private var pricingOverrideStamp: Date?
-    private var lastSnapshotBody: Data?
-    private var observers: [NSObjectProtocol] = []
-    private let snapshotWriter = SnapshotWriter()
+    private var snapshotFile = FeedOutlet<Snapshot>(SnapshotFile.url, stamp: \.generatedAt)
     private let widgets = WidgetPublisher()
     /// iPhone & Watch sync (Settings → iPhone & Watch).
     let publisher = CloudPublisher()
     /// Which account each provider was signed in with, and since when.
     private(set) var timeline = AccountTimeline()
     /// Agent runs being tracked, most pressing first (empty while task tracking is off).
-    private(set) var taskRuns: [TaskRun] = []
+    var taskRuns: [TaskRun] { tasks?.runs ?? [] }
     private var tasks: TaskTracker?
     /// The limits and spend runs are read against, rebuilt with the snapshot.
     private(set) var limitInputs = TaskLimitInputs()
@@ -82,28 +80,23 @@ final class AppModel {
     init(settings: AppSettings) {
         self.settings = settings
         geminiPlan = settings.geminiPlan
-        let resolver = self.resolver
-        gemini = GeminiUsageClient { await resolver.path(for: .agy) }
         quietAfter = settings.runQuietAfter
         notifier = Notifier(settings: settings)
-        let persisted = PlistStore<PersistedState>.standard(named: "state.plist").load() ?? PersistedState()
+        let persisted = store.load() ?? PersistedState()
         history = persisted.history
         codexAccountKey = persisted.codexAccountKey
         timeline = persisted.accountTimeline ?? AccountTimeline()
-        for p in Provider.allCases {
-            faults[p] = FaultMachine(provider: p, lastGood: persisted.lastGood[p.rawValue])
-        }
-        faults[.gemini]?.updateLastGoodPlan(PlanCatalog.gemini(geminiPlan))
-        pricing = PricingEngine.standard()
+        pricingEngine = PricingEngine.standard()
         pricingOverrideStamp = Self.overrideStamp()
-        let engine = pricing
         // Empty until the first scan; the scan child loads `ingest.plist` itself (see `fullScan`).
-        ingestor = LogIngestor(pricer: Self.pricer(engine), state: nil)
+        ingestor = LogIngestor(pricer: Self.pricer(pricingEngine), state: nil)
         scheduler = AdaptiveScheduler(enabled: settings.enabledProviders, statusChecksEnabled: settings.statusChecks)
-
-        refresher = ClaudeRefresher(lastRun: persisted.claudeRefreshLastRun) { await resolver.path(for: .claude) }
-        claude = ClaudeUsageClient(refresher: refresher)
-        codex = CodexAppServerClient { await resolver.path(for: .codex) }
+        refresher = ClaudeRefresher(lastRun: persisted.claudeRefreshLastRun) { [resolver] in await resolver.path(for: .claude) }
+        claude = ClaudeUsageClient(refreshedBy: refresher)
+        codex = CodexAppServerClient { [resolver] in await resolver.path(for: .codex) }
+        gemini = GeminiUsageClient { [resolver] in await resolver.path(for: .agy) }
+        for p in Provider.allCases { faults[p] = FaultMachine(provider: p, lastGood: persisted.lastGood[p.rawValue]) }
+        faults[.gemini]?.updateLastGoodPlan(PlanCatalog.gemini(geminiPlan))
         notifier.openRun = { [weak self] id in
             // The tracker's runs, else the feed on disk (tracking may have been turned off since).
             let run = self?.taskRuns.first { $0.id == id } ?? TasksFile.read(from: TasksFile.url())?.run(id)
@@ -111,11 +104,8 @@ final class AppModel {
         }
     }
 
-    static func pricer(_ engine: PricingEngine) -> EventPricer {
-        { event in
-            let c = engine.price(event)
-            return EventPrice(cost: ClassCost(input: c.input, cacheWrite: c.cacheWrite, cacheRead: c.cacheRead, output: c.output), priced: c.priced)
-        }
+    nonisolated static func pricer(_ engine: PricingEngine) -> EventPricer {
+        { engine.price($0) }
     }
 
     private static func overrideStamp() -> Date? {
@@ -127,13 +117,17 @@ final class AppModel {
     func start() {
         saver = DebouncedSaver(delay: .seconds(300)) { [weak self] in await self?.save() }
         startObservers()
-        reachability.start { [weak self] satisfied in
-            Task { @MainActor in self?.pathChanged(satisfied) }
+        Task { [weak self] in
+            var online = true
+            for await path in NWPathMonitor() {
+                if path.status == .satisfied, !online { self?.pathSatisfied() }
+                online = path.status == .satisfied
+            }
         }
         refreshObserver = RefreshObserver { [weak self] in
             Task { @MainActor in self?.refreshNow() }
         }
-        publisher.onOtherMacsChange = { [weak self] in self?.onChange?() }
+        publisher.remote.onChange = { [weak self] in self?.onChange?() }
         Task {
             await applyCLIOverrides()
             if settings.needsGeminiSeed { settings.seedGemini(agyAvailable: await resolver.path(for: .agy) != nil) }
@@ -151,14 +145,11 @@ final class AppModel {
     /// "Show runs from your other Macs" are all on and sync is running.
     func remoteRuns(now: Date) -> [RunDigest] {
         guard settings.taskTracking, settings.syncEnabled, settings.showOtherMacsRuns, publisher.isRunning else { return [] }
-        return publisher.remoteRuns(now: now)
+        return publisher.remote.digests(now: now)
     }
 
     func applyCLIOverrides() async {
-        await resolver.setOverride(settings.cliPath("claude"), for: .claude)
-        await resolver.setOverride(settings.cliPath("codex"), for: .codex)
-        await resolver.setOverride(settings.cliPath("agy"), for: .agy)
-        await resolver.invalidate()
+        for tool in [CLITool.claude, .codex, .agy] { await resolver.setOverride(settings.cliPath(tool.rawValue), for: tool) }
     }
 
     func settingsChanged() {
@@ -170,7 +161,10 @@ final class AppModel {
         }
         scheduler.enabled = settings.enabledProviders
         scheduler.statusChecksEnabled = settings.statusChecks
-        if !settings.statusChecks { serviceStatus = [:]; for p in Provider.allCases { faults[p]?.applyStatus(nil) } }
+        if !settings.statusChecks {
+            serviceStatus = [:]
+            for p in Provider.allCases { faults[p]?.applyStatus(nil) }
+        }
         guard readyToRead else { return }
         Task {
             await applyCLIOverrides()
@@ -195,11 +189,9 @@ final class AppModel {
     private func updateTaskTracking() {
         if settings.taskTracking, tasks == nil {
             let t = TaskTracker(settings: settings, notifier: notifier) { [weak self] in self?.limitInputs ?? TaskLimitInputs() }
-            t.onChange = { [weak self, weak t] in
-                guard let self, let t else { return }
-                self.taskRuns = t.runs
-                self.onChange?()
-                self.publisher.update()
+            t.onChange = { [weak self] in
+                self?.onChange?()
+                self?.publisher.update()
             }
             tasks = t
             t.start()
@@ -218,9 +210,8 @@ final class AppModel {
         await absorbPassiveCodex()
         changed()
         await saver?.schedule()
-        let standardRoots = LogRoots.standard()
-        let roots = standardRoots.claude + standardRoots.codex
-        watcher = LogWatcher(roots: roots, latency: 3) { [weak self] paths, rescan in
+        let roots = LogRoots.standard()
+        watcher = LogWatcher(roots: roots.claude + roots.codex, latency: 3) { [weak self] paths, rescan in
             Task { @MainActor in await self?.logsChanged(paths: paths, rescan: rescan) }
         }
         _ = watcher?.start()
@@ -232,28 +223,22 @@ final class AppModel {
         let t0 = Date()
         defer { diag.notice("full scan \(Date().timeIntervalSince(t0), format: .fixed(precision: 2))s") }
         if firstScanDone { await saveIngest() } // hand the child our latest cursors
-        if Bundle.main.bundleURL.pathExtension == "app", let scanned = await ScanChild.scan(stateURL: ingestStore.url) {
-            ingestor = LogIngestor(pricer: Self.pricer(pricing), state: scanned)
+        let scanned = Bundle.main.bundleURL.pathExtension == "app" ? await ScanChild.scan(stateURL: ingestStore.url) : nil
+        if let state = scanned ?? (firstScanDone ? nil : ingestStore.load()) {
+            ingestor = LogIngestor(pricer: Self.pricer(pricingEngine), state: state)
             savedIngestRevision = nil
-        } else {
-            if !firstScanDone, let saved = ingestStore.load() {
-                ingestor = LogIngestor(pricer: Self.pricer(pricing), state: saved)
-                savedIngestRevision = nil
-            }
+        }
+        if scanned == nil {
             _ = await ingestor.scanAll()
             await saveIngest()
         }
         buckets = await ingestor.buckets()
-        await mapLedger()
+        // File-backed, the ledger's pages don't count toward the resident footprint.
+        await ingestor.exportState(mappingLedgerTo: ledgerURL)
+        Memory.relieve()
     }
 
     private var ledgerURL: URL { ingestStore.url.deletingLastPathComponent().appendingPathComponent("ledger.bin") }
-
-    /// Keeps the ledger file-backed so its pages don't count toward the resident footprint.
-    private func mapLedger() async {
-        await ingestor.mapLedger(file: ledgerURL)
-        Memory.relieve()
-    }
 
     /// Writes `ingest.plist` and `ledger.bin`, unless both already hold this ingestor's state:
     /// they are about 12 MB, and most saves come from limit reads that touch neither.
@@ -261,8 +246,7 @@ final class AppModel {
         let current = ingestor
         if let saved = savedIngestRevision, await current.persistRevision == saved { return }
         let (state, revision, mapped) = await current.exportState(mappingLedgerTo: ledgerURL)
-        let store = ingestStore
-        let written = await write { (try? store.save(state)) != nil }
+        let written = await write { [ingestStore] in (try? ingestStore.save(state)) != nil }
         Memory.relieve()
         if written, mapped, current === ingestor { savedIngestRevision = revision }
     }
@@ -270,9 +254,8 @@ final class AppModel {
     /// Runs a disk write off the main actor, after any earlier one, so an older state never
     /// lands over a newer one. Awaiting it means the file is on disk.
     private func write(_ body: @escaping @Sendable () -> Bool) async -> Bool {
-        let previous = lastWrite
-        let task = Task.detached(priority: .utility) { () -> Bool in
-            _ = await previous?.value
+        let task = Task.detached(priority: .utility) { [lastWrite] in
+            _ = await lastWrite?.value
             return body()
         }
         lastWrite = task
@@ -280,11 +263,12 @@ final class AppModel {
     }
 
     private func logsChanged(paths: [String], rescan: Bool) async {
-        if rescan { tasks?.rescan() } else { tasks?.transcriptsChanged(paths) }
         if rescan {
+            tasks?.rescan()
             diag.notice("watcher asked for a rescan (\(paths.count) paths)")
             await fullScan()
         } else {
+            tasks?.transcriptsChanged(paths)
             let report = await ingestor.ingest(paths: paths)
             diag.notice("ingest files=\(report.filesRead) bytes=\(report.bytesProcessed) events=\(report.eventsAdded) \(report.seconds, format: .fixed(precision: 3))s")
             guard report.eventsAdded > 0 else { return }
@@ -302,20 +286,18 @@ final class AppModel {
     /// Fresh `rate_limits` from an `openai`-provider Codex session update the Codex reading without a spawn.
     private func absorbPassiveCodex() async {
         guard settings.enabledProviders.contains(.codex),
-              let passive = await ingestor.passiveLimits(trustedOnly: true),
-              let reading = passive.reading(accountKey: codexAccountKey) else { return }
+              var reading = await ingestor.passiveLimits()?.reading(accountKey: codexAccountKey) else { return }
         let current = faults[.codex]?.lastGood
         guard reading.fetchedAt > (current?.fetchedAt ?? .distantPast) else { return }
-        var merged = reading
         // Keep the plan, credits and caps from the last full read for the same account.
         if let current, current.accountKey == reading.accountKey {
-            merged.accountEmail = current.accountEmail
-            merged.resetCredits = current.resetCredits
-            merged.resetCreditsAvailable = current.resetCreditsAvailable
-            if merged.plan == nil { merged.plan = current.plan }
-            merged.windows += current.modelCaps
+            reading.accountEmail = current.accountEmail
+            reading.resetCredits = current.resetCredits
+            reading.resetCreditsAvailable = current.resetCreditsAvailable
+            reading.plan = reading.plan ?? current.plan
+            reading.windows += current.modelCaps
         }
-        accept(merged, provider: .codex)
+        accept(reading)
         scheduler.passiveCodexReading(at: reading.fetchedAt)
     }
 
@@ -323,14 +305,10 @@ final class AppModel {
         let t0 = Date()
         defer { diag.notice("saved state \(Date().timeIntervalSince(t0), format: .fixed(precision: 2))s") }
         if firstScanDone { await saveIngest() }
-        var state = PersistedState()
-        state.history = history
-        for p in Provider.allCases { if let g = faults[p]?.lastGood { state.lastGood[p.rawValue] = g } }
-        state.claudeRefreshLastRun = await refresher.lastRunDate
-        state.codexAccountKey = codexAccountKey
-        state.accountTimeline = timeline
-        let (store, final) = (self.store, state)
-        _ = await write { (try? store.save(final)) != nil }
+        var state = PersistedState(history: history, codexAccountKey: codexAccountKey, accountTimeline: timeline)
+        for (p, machine) in faults { state.lastGood[p.rawValue] = machine.lastGood }
+        state.claudeRefreshLastRun = await refresher.lastRun
+        _ = await write { [store, state] in (try? store.save(state)) != nil }
         Memory.relieve()
     }
 
@@ -344,8 +322,7 @@ final class AppModel {
 
     private func tick() {
         guard readyToRead else { return }
-        let now = Date()
-        for action in scheduler.due(at: now) {
+        for action in scheduler.due(at: Date()) {
             switch action {
             case .readLimits(let p): read(p)
             case .checkStatus(let p): checkStatus(p)
@@ -355,11 +332,12 @@ final class AppModel {
     }
 
     private func armTimer() {
+        alarm?.cancel()
         let now = Date()
-        guard let next = scheduler.nextDeadline(at: now) else { timer.cancel(); return }
-        let delay = max(next.timeIntervalSince(now), 1)
-        timer.arm(at: now.addingTimeInterval(delay), leeway: scheduler.leeway(forDelay: delay), now: now) { [weak self] in
-            Task { @MainActor in self?.tick() }
+        guard let next = scheduler.nextDeadline(at: now) else { return }
+        let delay = max(next.timeIntervalSince(now), 1), leeway = scheduler.leeway(forDelay: delay)
+        alarm = Task { [weak self] in
+            if (try? await Task.sleep(for: .seconds(delay), tolerance: .seconds(leeway))) != nil { self?.tick() }
         }
     }
 
@@ -380,7 +358,7 @@ final class AppModel {
     private func finishRefreshWrite() {
         guard pendingRefreshWrite else { return }
         pendingRefreshWrite = false
-        lastSnapshotBody = nil
+        snapshotFile.forget()
         writeSnapshot()
     }
 
@@ -388,10 +366,9 @@ final class AppModel {
         scheduler.popoverOpened(at: Date())
         if Self.overrideStamp() != pricingOverrideStamp {
             pricingOverrideStamp = Self.overrideStamp()
-            pricing = PricingEngine.standard()
-            let engine = pricing
-            Task {
-                await ingestor.reprice(Self.pricer(engine))
+            pricingEngine = PricingEngine.standard()
+            Task { [pricingEngine] in
+                await ingestor.reprice(Self.pricer(pricingEngine))
                 buckets = await ingestor.buckets()
                 changed()
             }
@@ -403,16 +380,14 @@ final class AppModel {
         guard !inFlight.contains(p), settings.enabledProviders.contains(p) else { return }
         // Codex: a fresh passive reading from the logs skips the spawn.
         if p == .codex, scheduler.codexPassiveIsFresh(at: Date()) {
-            scheduler.recordLimitRead(p, at: Date(), succeeded: true, retryAt: nil)
-            return
+            return scheduler.recordLimitRead(p, at: Date(), succeeded: true, retryAt: nil)
         }
         inFlight.insert(p)
-        let popover = popoverOpen
-        Task {
+        Task { [popoverOpen] in
             let t0 = Date()
             var outcome: ProviderReadOutcome
             switch p {
-            case .claude: outcome = await claude.read(popoverOpen: popover)
+            case .claude: outcome = await claude.read(popoverOpen: popoverOpen)
             case .codex: outcome = await codex.read()
             case .gemini:
                 outcome = await gemini.read()
@@ -422,17 +397,17 @@ final class AppModel {
             diag.notice("read \(p.rawValue, privacy: .public) \(faultText, privacy: .public) \(Date().timeIntervalSince(t0), format: .fixed(precision: 2))s")
             inFlight.remove(p)
             let now = Date()
-            var machine = faults[p] ?? FaultMachine(provider: p)
-            machine.recordOutcome(outcome, at: now)
-            faults[p] = machine
-            if let reading = outcome.reading, outcome.fault == nil {
-                if p == .codex { codexAccountKey = reading.accountKey }
-                accept(reading, provider: p)
-            } else if let reading = outcome.reading {
-                history.record(settleUse(reading), now: now) // text fallback still extends the glide
+            faults[p]?.recordOutcome(outcome, at: now)
+            if let reading = outcome.reading {
+                if outcome.fault != nil {
+                    history.record(settleUse(reading), now: now) // text fallback still extends the glide
+                } else {
+                    if p == .codex { codexAccountKey = reading.accountKey }
+                    accept(reading)
+                }
             }
-            if outcome.fault != nil, settings.statusChecks { checkStatus(p) }
-            scheduler.recordLimitRead(p, at: now, succeeded: outcome.fault == nil, retryAt: machine.nextRetryAt)
+            if outcome.fault != nil { checkStatus(p) }
+            scheduler.recordLimitRead(p, at: now, succeeded: outcome.fault == nil, retryAt: faults[p]?.nextRetryAt)
             changed()
             if inFlight.isEmpty { finishRefreshWrite() }
             await saver?.schedule()
@@ -440,14 +415,12 @@ final class AppModel {
         }
     }
 
-    private func accept(_ raw: LimitReading, provider p: Provider) {
-        let reading = settleUse(raw)
-        var machine = faults[p] ?? FaultMachine(provider: p)
-        if reading.source == .passiveLog { machine.recordSuccess(reading) } else if machine.lastGood != reading { machine.recordSuccess(reading) }
-        faults[p] = machine
+    private func accept(_ raw: LimitReading) {
+        let reading = settleUse(raw), p = reading.provider
+        faults[p]?.recordSuccess(reading)
         history.record(reading, now: reading.fetchedAt)
-        updateTracker(p, reading: reading)
-        let key = reading.accountKey ?? PayloadBuilder.deviceScopedKey(p, deviceID: publisher.deviceID)
+        updateTrackers(reading)
+        let key = publisher.syncKey(p, reading.accountKey)
         if timeline.record(p, accountKey: key, at: reading.fetchedAt) { timeline.prune(before: Date().addingTimeInterval(-90 * 86400)) }
     }
 
@@ -463,8 +436,8 @@ final class AppModel {
         return settled
     }
 
-    private func updateTracker(_ p: Provider, reading: LimitReading) {
-        let key = HistoryStore.key(p, account: reading.accountKey)
+    private func updateTrackers(_ reading: LimitReading) {
+        let key = HistoryStore.key(reading.provider, account: reading.accountKey)
         guard var acct = history.accounts[key] else { return }
         let now = Date()
         func update(_ window: LimitWindow, _ current: PacingTracker?) -> PacingTracker {
@@ -473,9 +446,8 @@ final class AppModel {
             return tracker
         }
         if let headline = reading.headline, headline.resetsAt != nil { acct.tracker = update(headline, acct.tracker) }
-        var models: [String: PacingTracker] = [:]
-        for cap in reading.modelCaps where cap.resetsAt != nil { models[cap.id] = update(cap, acct.modelTrackers[cap.id]) }
-        acct.modelTrackers = models
+        acct.modelTrackers = reading.modelCaps.filter { $0.resetsAt != nil }
+            .reduce(into: [:]) { $0[$1.id] = update($1, acct.modelTrackers[$1.id]) }
         history.accounts[key] = acct
     }
 
@@ -492,28 +464,29 @@ final class AppModel {
         }
     }
 
-    private func pathChanged(_ satisfied: Bool) {
-        guard satisfied else { return }
-        let waiting = Set(Provider.allCases.filter { faults[$0]?.retryPolicy?.onPathSatisfied == true })
-        scheduler.pathSatisfied(retrying: waiting)
+    private func pathSatisfied() {
+        scheduler.pathSatisfied(retrying: Set(faults.filter { $0.value.retryPolicy?.onPathSatisfied == true }.keys))
         tick()
     }
 
     private func startObservers() {
-        let ws = NSWorkspace.shared.notificationCenter
-        observers.append(ws.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.scheduler.sleep(); self?.timer.cancel() }
-        })
-        observers.append(ws.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.scheduler.wake(at: Date()); self?.tick() }
-        })
-        let dn = DistributedNotificationCenter.default()
-        observers.append(dn.addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.scheduler.screenLocked(); self?.armTimer() }
-        })
-        observers.append(dn.addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.scheduler.screenUnlocked(at: Date()); self?.tick() }
-        })
+        let workspace = NSWorkspace.shared.notificationCenter, system = DistributedNotificationCenter.default()
+        workspace.observe(NSWorkspace.willSleepNotification) { [weak self] in
+            self?.scheduler.sleep()
+            self?.alarm?.cancel()
+        }
+        workspace.observe(NSWorkspace.didWakeNotification) { [weak self] in
+            self?.scheduler.wake(at: Date())
+            self?.tick()
+        }
+        system.observe(Notification.Name("com.apple.screenIsLocked")) { [weak self] in
+            self?.scheduler.screenLocked()
+            self?.armTimer()
+        }
+        system.observe(Notification.Name("com.apple.screenIsUnlocked")) { [weak self] in
+            self?.scheduler.screenUnlocked(at: Date())
+            self?.tick()
+        }
     }
 
     // MARK: Change propagation
@@ -534,23 +507,16 @@ final class AppModel {
 
     /// While a countdown is visible (session warning, blocked) or the popover is open, redraw once a minute.
     private func armMinuteTimer() {
-        let needs = popoverOpen || menuBarHasCountdown()
-        if needs, minuteTimer == nil {
-            let t = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    guard let self else { return }
-                    self.onChange?()
-                    self.writeSnapshot()
-                    self.notify()
-                    if !(self.popoverOpen || self.menuBarHasCountdown()) { self.minuteTimer?.invalidate(); self.minuteTimer = nil }
-                }
-            }
-            t.tolerance = 10
-            RunLoop.main.add(t, forMode: .common)
-            minuteTimer = t
-        } else if !needs {
+        guard popoverOpen || menuBarHasCountdown() else {
             minuteTimer?.invalidate()
             minuteTimer = nil
+            return
+        }
+        minuteTimer = minuteTimer ?? .onMain(every: 60, tolerance: 10) { [weak self] in
+            self?.onChange?()
+            self?.writeSnapshot()
+            self?.notify()
+            self?.armMinuteTimer()
         }
     }
 
@@ -567,42 +533,32 @@ final class AppModel {
     }
 
     func paceInput(_ p: Provider, includeSyncedWeekCost: Bool = false) -> PaceInput {
-        let machine = faults[p]
-        let reading = machine?.lastGood
-        var input = PaceInput(provider: p, reading: reading)
-        input.fault = machine?.fault
-        if let reading {
-            let acct = history.account(p, reading.accountKey)
-            if let acct {
-                input.samples = acct.windows.mapValues(\.samples)
-                if let session = acct.session { input.samples[LimitWindow.sessionID()] = session.samples }
-                // The session trail's last day, and every session in the week for the Limits lane.
-                let since = min(Date().addingTimeInterval(-(Presenter.sessionTrailHours + 5) * 3600), reading.headline?.windowStart ?? .distantFuture)
-                input.pastSessions = acct.finishedSessions(since: since, now: Date())
-            }
-            input.smoothedState = acct?.tracker?.shown
-            input.smoothedStates = acct?.shownStates ?? [:]
-            if let early = acct?.earlyResetAt, let start = reading.headline?.windowStart, early >= start { input.earlyResetAt = early }
-            if p != .gemini, let start = reading.headline?.windowStart {
-                let now = Date()
-                let local = buckets.totals(p, from: start, to: now).micros
-                let remote = includeSyncedWeekCost
-                    ? otherMacs?.micros(p, accountKey: publisher.syncKey(p, reading.accountKey), from: start, to: now) ?? 0
-                    : 0
-                input.weekCostMicros = local + remote
-            }
-        } else if input.fault == nil, !firstScanDone || inFlight.contains(p) {
-            input.fault = nil
-        }
+        var input = PaceInput(provider: p, reading: faults[p]?.lastGood)
+        input.fault = faults[p]?.fault
         input.planMonthlyOverride = settings.planPriceOverride(p)
         input.runSpend = runSpend(p)
+        guard let reading = input.reading else { return input }
+        let now = Date(), start = reading.headline?.windowStart
+        if let acct = history.account(p, reading.accountKey) {
+            input.samples = acct.windows.mapValues(\.samples)
+            if let session = acct.session { input.samples[LimitWindow.sessionID()] = session.samples }
+            // The session trail's last day, and every session in the week for the Limits lane.
+            let since = min(now.addingTimeInterval(-(Presenter.sessionTrailHours + 5) * 3600), start ?? .distantFuture)
+            input.pastSessions = acct.finishedSessions(since: since, now: now)
+            input.smoothedState = acct.tracker?.shown
+            input.smoothedStates = acct.shownStates
+            if let early = acct.earlyResetAt, let start, early >= start { input.earlyResetAt = early }
+        }
+        if p != .gemini, let start {
+            let key = publisher.syncKey(p, reading.accountKey)
+            let remote = includeSyncedWeekCost ? otherMacs?.micros(p, accountKey: key, from: start, to: now) : nil
+            input.weekCostMicros = buckets.totals(p, from: start, to: now).micros + (remote ?? 0)
+        }
         return input
     }
 
     func paceInputs(includeSyncedWeekCost: Bool = false) -> [PaceInput] {
-        Provider.allCases.filter { settings.enabledProviders.contains($0) }.map {
-            paceInput($0, includeSyncedWeekCost: includeSyncedWeekCost)
-        }
+        Provider.allCases.filter(settings.enabledProviders.contains).map { paceInput($0, includeSyncedWeekCost: includeSyncedWeekCost) }
     }
 
     /// The soonest upcoming 5-hour session reset among the enabled providers.
@@ -618,28 +574,27 @@ final class AppModel {
     var footer: FooterModel {
         if let scan = scanProgress { return FooterModel(text: scan, status: .stale) }
         let outages = serviceStatus.filter { settings.enabledProviders.contains($0.key) && $0.value.isOutage }
-        if let (p, s) = outages.sorted(by: { $0.key < $1.key }).first {
+        if let (p, s) = outages.min(by: { $0.key < $1.key }) {
             return FooterModel(text: s.description ?? "\(p.displayName) outage", status: .error)
         }
         return FooterModel(text: "All systems normal", status: .fresh)
     }
 
     private var otherMacs: OtherMacs? {
-        settings.syncEnabled && publisher.isRunning ? publisher.otherMacs : nil
+        settings.syncEnabled && publisher.isRunning ? publisher.remote.records : nil
     }
 
     func aggregates() -> [HourAggregate] {
         let local = buckets.allSlots.map { s in
-            HourAggregate(provider: s.key.provider, hour: Date(timeIntervalSince1970: Double(s.key.slot) * Double(UsageBuckets.slotSeconds)),
-                          model: s.model, project: s.project.isEmpty ? nil : s.project, tokens: s.totals.tokens,
-                          micros: s.totals.micros, priced: s.totals.unpricedTokens == 0,
-                          classMicros: ClassMicros(input: s.totals.cost.input, cacheWrite: s.totals.cost.cacheWrite,
-                                                    cacheRead: s.totals.cost.cacheRead, output: s.totals.cost.output))
+            let cost = s.totals.cost
+            return HourAggregate(
+                provider: s.key.provider, hour: Date(timeIntervalSince1970: Double(s.key.slot) * Double(UsageBuckets.slotSeconds)),
+                model: s.model, project: s.project.isEmpty ? nil : s.project, tokens: s.totals.tokens,
+                micros: s.totals.micros, priced: s.totals.unpricedTokens == 0,
+                classMicros: ClassMicros(input: cost.input, cacheWrite: cost.cacheWrite, cacheRead: cost.cacheRead, output: cost.output))
         }
         return local + (otherMacs?.aggregates ?? [])
     }
-
-    var pricingEngine: PricingEngine { pricing }
 
     // MARK: Snapshot
 
@@ -650,25 +605,12 @@ final class AppModel {
         widgets.update(WidgetFeedBuilder(now: Date()).build(model: self))
         publisher.update()
         let snapshot = SnapshotBuilder(now: Date()).build(model: self)
-        let old = limitInputs
         let runProviders = snapshot.providers.filter { $0.id != .gemini }
+        // The parts of a provider's snapshot a run's outlook depends on.
+        let moved = !limitInputs.providers.elementsEqual(runProviders) { $0.id == $1.id && $0.session == $1.session && $0.blocked == $1.blocked }
         limitInputs = TaskLimitInputs(providers: runProviders, spend: providerSpend(runProviders, now: snapshot.generatedAt))
-        let moved = old.providers.map(LimitKey.init) != limitInputs.providers.map(LimitKey.init)
-        var body = snapshot
-        body.generatedAt = .distantPast
-        let encoded = try? SnapshotFile.encoder().encode(body)
-        if let encoded, encoded == lastSnapshotBody { return moved }
-        lastSnapshotBody = encoded
-        _ = try? snapshotWriter.write(snapshot)
+        _ = try? snapshotFile.write(snapshot)
         return moved
-    }
-
-    /// The parts of a provider's snapshot a run's outlook depends on.
-    private struct LimitKey: Equatable {
-        var id: Provider
-        var session: SessionSnapshot?
-        var blocked: BlockedSnapshot?
-        init(_ s: ProviderSnapshot) { id = s.id; session = s.session; blocked = s.blocked }
     }
 
     /// What each provider is spending on this Mac: new tokens an hour over the last 45 to 60
@@ -678,15 +620,13 @@ final class AppModel {
         let start = Date(timeIntervalSince1970: (now.timeIntervalSince1970 / slot).rounded(.down) * slot - 3 * slot)
         let end = now.addingTimeInterval(slot) // through the slot in progress
         let hours = max(now.timeIntervalSince(start), 1800) / 3600
-        var out: [Provider: ProviderSpend] = [:]
-        for s in providers {
+        return Dictionary(uniqueKeysWithValues: providers.map { s in
             let recent = buckets.totals(s.id, from: start, to: end).tokens.fresh
             let window = s.session?.resetsAt.flatMap { reset in
                 reset > now ? buckets.totals(s.id, from: reset.addingTimeInterval(-5 * 3600), to: end).tokens.fresh : nil
             }
-            out[s.id] = ProviderSpend(tokensPerHour: Double(recent) / hours, windowTokens: window)
-        }
-        return out
+            return (s.id, ProviderSpend(tokensPerHour: Double(recent) / hours, windowTokens: window))
+        })
     }
 
     /// Each live run's share of what `p` is spending right now, for Pace's "What's spending it".
@@ -696,5 +636,25 @@ final class AppModel {
                   let share = o.share, share > 0 else { return nil }
             return RunSpend(title: RunsPresenter(now: r.updatedAt).label(r), share: share)
         }
+    }
+}
+
+extension NotificationCenter {
+    /// Runs `body` on the main actor each time `name` is posted, until the returned token is removed.
+    @discardableResult
+    func observe(_ name: Notification.Name, _ body: @escaping @MainActor () -> Void) -> NSObjectProtocol {
+        addObserver(forName: name, object: nil, queue: .main) { _ in MainActor.assumeIsolated(body) }
+    }
+}
+
+extension Timer {
+    /// A timer on the main run loop; unless `mode` says otherwise it keeps firing while a menu is open.
+    @MainActor
+    static func onMain(every interval: TimeInterval, repeats: Bool = true, tolerance: TimeInterval = 0, in mode: RunLoop.Mode = .common,
+                       _ body: @escaping @MainActor () -> Void) -> Timer {
+        let timer = Timer(timeInterval: interval, repeats: repeats) { _ in MainActor.assumeIsolated(body) }
+        timer.tolerance = tolerance
+        RunLoop.main.add(timer, forMode: mode)
+        return timer
     }
 }

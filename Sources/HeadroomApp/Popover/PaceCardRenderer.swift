@@ -1,612 +1,323 @@
 import AppKit
 import HeadroomKit
-import HeadroomPresent
 
-/// Draws one Pace card (PLAN §7, mockup "Pace, dark"). Returns the card height.
+/// The detailed 5-hour panel on its own (the welcome and the website show it).
 @MainActor
 enum PaceCardRenderer {
-    static let padTop: CGFloat = 13, padX: CGFloat = 14, padBottom: CGFloat = 12
-
-    @discardableResult
-    static func draw(_ m: PaceCardModel, origin: CGPoint, width: CGFloat, theme: Theme, ctx: CGContext?, out: RenderOutput? = nil) -> CGFloat {
-        let height = layout(m, origin: origin, width: width, theme: theme, ctx: nil, out: nil)
-        guard let ctx else { return height }
-        CardChrome.draw(CGRect(x: origin.x, y: origin.y, width: width, height: height), provider: m.provider, theme: theme, ctx: ctx,
-                        state: m.meter?.state ?? m.verdict?.state)
-        _ = layout(m, origin: origin, width: width, theme: theme, ctx: ctx, out: out)
-        return height
+    static func sessionModuleHeight(_ s: SessionModuleModel, width: CGFloat) -> CGFloat {
+        let c = Canvas(nil, .dark, w: width)
+        c.sessionModule(s, height: 0)
+        return c.y
     }
 
-    /// One pass that both measures (ctx == nil) and draws.
-    private static func layout(_ m: PaceCardModel, origin: CGPoint, width: CGFloat, theme: Theme, ctx: CGContext?, out: RenderOutput?) -> CGFloat {
-        let x0 = origin.x + padX, w = width - padX * 2
-        var y = origin.y + padTop
+    static func drawSessionModule(_ s: SessionModuleModel, rect: CGRect, theme: Theme, ctx: CGContext) {
+        Canvas(ctx, theme, x: rect.minX, y: rect.minY, w: rect.width).sessionModule(s, height: rect.height)
+    }
+}
 
-        // 1. Header: tile, name, plan pill, freshness.
-        if let ctx { drawHeader(m, x: x0, y: y, w: w, theme: theme, ctx: ctx, out: out) }
-        y += 28
-
-        // 2. Session banner (≥ 75% used) — directly under the header.
-        if let s = m.session {
-            y += 12
-            let h: CGFloat = 48
-            if let ctx { drawSessionBanner(s, rect: CGRect(x: x0, y: y, width: w, height: h), theme: theme, ctx: ctx) }
-            y += h
-        }
-
-        // What's spending the 5-hour window sits with the banner while the session warns.
-        let spendOnTop = m.session != nil
-        func spending() {
-            guard let sp = m.spending else { return }
-            y += 12
-            let h = spendHeight(sp, width: w)
-            if let ctx { drawSpend(sp, provider: m.provider, rect: CGRect(x: x0, y: y, width: w, height: h), theme: theme, ctx: ctx, out: out) }
-            y += h
-        }
-        if spendOnTop { spending() }
-
-        // Fault banner replaces the callout; shown high so the reason is never missed.
-        if let f = m.fault {
-            y += 12
-            let h = faultHeight(f, width: w)
-            if let ctx { drawFault(f, rect: CGRect(x: x0, y: y, width: w, height: h), theme: theme, ctx: ctx) }
-            y += h
-        }
-
-        // 3. The reservoir: what's left as a level, the number on it, and when it renews.
-        if let hero = m.hero {
-            y += 14
-            let rect = CGRect(x: x0, y: y, width: w, height: CGFloat(Reservoir.height))
-            if let ctx {
-                ReservoirRenderer.draw(hero, state: m.meter?.state ?? .onPace, filled: m.showsMeter, dim: m.meter?.opacity ?? 1,
-                                       rect: rect, theme: theme, ctx: ctx)
+extension Canvas {
+    /// One Pace card (PLAN §7, mockup "Pace, dark").
+    @discardableResult
+    func paceCard(_ m: PaceCardModel) -> CGFloat {
+        card(m.provider, state: m.meter?.state ?? m.verdict?.state) {
+            // 1. Header: tile, name, plan pill, freshness.
+            y += 13
+            paceHeader(m)
+            // 2. Session banner (≥ 75% used), directly under the header. What's spending the 5-hour window sits with
+            // it while the session warns.
+            if let session = m.session {
+                sessionBanner(session)
+                spending(m)
             }
-            out?.add(rect, tooltip: hero.tooltip)
-            y += rect.height
-        }
-
-        // 4. Every other limit, each a small reservoir of its own.
-        if !m.siblings.isEmpty {
-            y += 8
-            let h = SiblingRenderer.height(m.siblings.count)
-            if let ctx {
-                SiblingRenderer.draw(m.siblings, provider: m.provider, dim: m.fault == nil ? 1 : m.meter?.opacity ?? 1,
-                                     rect: CGRect(x: x0, y: y, width: w, height: h), theme: theme, ctx: ctx)
+            // Fault banner replaces the callout; shown high so the reason is never missed.
+            if let f = m.fault { fault(f) }
+            // 3. The reservoir: what's left as a level, the number on it, and when it renews.
+            if let hero = m.hero {
+                let rect = CGRect(x, y + 14, w, Reservoir.height)
+                reservoir(hero, state: m.meter?.state ?? .onPace, filled: m.showsMeter, dim: m.meter?.opacity ?? 1, rect: rect)
+                out?.add(rect, tooltip: hero.tooltip)
+                y = rect.maxY
             }
-            y += h
-        }
-        if let note = m.gapNote {
-            y += 7
-            if let ctx { Text(note, F.sf(11.5, 450), theme.muted).draw(x: x0 + 3, baseline: baseline(top: y, font: F.sf(11.5, 450), lineHeight: 14), in: ctx) }
-            y += 14
-        }
-
-        // 5. Keys, then one chart: the lead's glide with the lane under it on the same time axis.
-        if let g = m.glide, m.showsGlide {
-            if m.keys.isEmpty {
-                y += m.hero != nil ? 12 : 18
-            } else {
-                y += m.hero != nil ? 14 : 18
-                let h = keysHeight(m.keys, width: w)
-                if let ctx { drawKeys(m.keys, x: x0, y: y, w: w, theme: theme, ctx: ctx) }
-                y += h + 8
+            // 4. Every other limit, each a small reservoir of its own.
+            if !m.siblings.isEmpty {
+                let rect = CGRect(x, y + 8, w, Reservoir.Tile.height(count: m.siblings.count))
+                siblings(m.siblings, provider: m.provider, dim: m.fault == nil ? 1 : m.meter?.opacity ?? 1, rect: rect)
+                y = rect.maxY
             }
-            let h = GlideChartRenderer.height(width: w, lane: m.lane != nil)
-            if let ctx { GlideChartRenderer.draw(g, lane: m.lane, rect: CGRect(x: x0, y: y, width: w, height: h), theme: theme, ctx: ctx, out: out) }
-            y += h
-        }
-
-        // 6. Verdict.
-        if let v = m.verdict {
+            if let note = m.gapNote {
+                text(note, F.sf(11.5, 450), t.muted, x: x + 3, top: y + 7, line: 14)
+                y += 7 + 14
+            }
+            // 5. Keys, then one chart: the lead's glide with the lane under it on the same time axis.
+            if let g = m.glide, m.showsGlide {
+                y += m.hero == nil ? 18 : m.keys.isEmpty ? 12 : 14
+                if !m.keys.isEmpty { keys(m.keys) }
+                glide(g, lane: m.lane)
+            }
+            if let v = m.verdict { verdict(v) }
+            if m.session == nil { spending(m) }
+            // At most one callout.
+            if let c = m.callout, m.fault == nil {
+                y += 10
+                callout(c.text, tint: c.kind == .limitOut ? t.rose : t.azure, spark: c.kind == .earlyReset)
+            }
+            if !m.rows.isEmpty { detailRows(m.rows) }
             y += 12
-            y += drawVerdict(v, x: x0, y: y, w: w, theme: theme, ctx: ctx)
         }
-        if !spendOnTop { spending() }
-
-        // 7. Callout (at most one).
-        if let c = m.callout, m.fault == nil {
-            y += 10
-            let h = calloutHeight(c, width: w)
-            if let ctx { drawCallout(c, rect: CGRect(x: x0, y: y, width: w, height: h), theme: theme, ctx: ctx) }
-            y += h
-        }
-
-        // 8. Detail rows.
-        if !m.rows.isEmpty {
-            y += 12
-            let h = CGFloat(m.rows.count) * rowHeight
-            if let ctx { drawRows(m.rows, rect: CGRect(x: x0, y: y, width: w, height: h), theme: theme, ctx: ctx, out: out) }
-            y += h
-        }
-
-        y += padBottom
-        return y - origin.y
     }
 
     // MARK: Header
 
-    static func drawHeader(_ m: PaceCardModel, x: CGFloat, y: CGFloat, w: CGFloat, theme: Theme, ctx: CGContext, out: RenderOutput?) {
-        BrandMark.drawTile(m.provider, in: CGRect(x: x, y: y, width: 28, height: 28), theme: theme, ctx: ctx)
-        let mid = y + 14
-        let name = Text(m.provider.displayName, F.sf(15, 650), theme.ink, kern: -0.075)
-        name.draw(x: x + 28 + 9, capCenter: mid, in: ctx)
+    /// The provider's tile and name, 28 pt tall from `y`. Returns where the name ends.
+    @discardableResult
+    func providerTitle(_ p: Provider) -> CGFloat {
+        let name = Text(p.displayName, F.sf(15, 650), t.ink, kern: -0.075)
+        tile(p, in: CGRect(x, y, 28, 28))
+        draw(name, x: x + 37, mid: y + 14)
+        return x + 37 + name.width
+    }
+
+    /// The provider, its plan pill ("MAX", "PLUS"; spec §2 rule 2: text in the tone, a 10% tone fill
+    /// and a 0.5 pt inner stroke at 42%), and how fresh the reading is on the right.
+    func paceHeader(_ m: PaceCardModel) {
+        let edge = providerTitle(m.provider), mid = y + 14
         if let plan = m.plan {
-            drawPill(plan, provider: m.provider, x: x + 37 + name.width + 9, midY: mid, theme: theme, ctx: ctx)
+            let label = Text(plan, F.sf(9.5, 700), t.providerTone(m.provider), kern: 0.95), r = CGRect(edge + 9, mid - 8.2, label.width + 12 - 0.95, 16.4)
+            ctx?.box(r, 6, t.providerTone(m.provider, ProviderTone.pillFill), stroke: t.providerTone(m.provider, ProviderTone.pillStroke))
+            draw(label, x: r.minX + 6, mid: mid + 0.5)
         }
-        drawFreshness(m.freshness, right: x + w, midY: mid, theme: theme, ctx: ctx, out: out)
+        let fresh = Text(m.freshness.text, F.tab(11.5, 500), t.muted), dotX = right - fresh.width - 6 - 3
+        draw(fresh, x: right, mid: mid, align: .right)
+        dot(t.freshness(m.freshness.status), x: dotX, mid: mid)
+        out?.add(CGRect(dotX - 8, mid - 9, right - dotX + 8, 18), tooltip: m.freshness.tooltip)
+        y += 28
     }
 
-    /// The plan pill ("MAX", "PLUS"), spec §2 rule 2: text in the tone, a 10% tone fill and a
-    /// 0.5 pt inner stroke at 42%.
-    static func drawPill(_ text: String, provider: Provider, x: CGFloat, midY: CGFloat, theme: Theme, ctx: CGContext) {
-        let brand = Brand.of(provider)
-        let t = Text(text, F.sf(9.5, 700), brand.tone(theme), kern: 0.95)
-        let r = CGRect(x: x, y: midY - 8.2, width: t.width + 12 - 0.95, height: 16.4)
-        let shape = rounded(r, 6)
-        ctx.fill(shape, brand.tone(theme, ProviderTone.pillFill))
-        ctx.innerStroke(shape, brand.tone(theme, ProviderTone.pillStroke), width: 0.5)
-        t.draw(x: r.minX + 6, capCenter: r.midY + 0.5, in: ctx)
+    // MARK: Session
+
+    /// A box for a group of rows or a panel inside a card.
+    private func group(_ rect: CGRect) { ctx?.box(rect, 14, t.groupFill, stroke: t.groupBorder) }
+
+    /// The amber or rose a warning session is washed and edged in.
+    private func warning(_ level: SessionLevel) -> PacingColors { Theme.dark.pacing(level == .amber ? .tight : .veryTight) }
+
+    /// A warning session's box: its color fading to `low` towards `end`, inside an edge of it.
+    private func warningBox(_ rect: CGRect, _ radius: CGFloat, _ level: SessionLevel, low: CGFloat, to end: CGPoint) {
+        let c = warning(level)
+        ctx?.fillLinear(rounded(rect, radius), [c.bottom.fade(t.isDark ? 0.17 : 0.14), c.bottom.fade(low)], from: rect.origin, to: end)
+        ctx?.innerStroke(rounded(rect, radius), c.text.fade(t.isDark ? 0.30 : 0.45))
     }
 
-    static func drawFreshness(_ f: Freshness, right: CGFloat, midY: CGFloat, theme: Theme, ctx: CGContext, out: RenderOutput?) {
-        let t = Text(f.text, F.sf(11.5, 500, tabular: true), theme.muted)
-        t.draw(x: right, capCenter: midY, align: .right, in: ctx)
-        let color: NSColor = switch f.status {
-        case .fresh: theme.ok
-        case .stale: theme.stale
-        case .error: theme.error
-        }
-        let dotX = right - t.width - 6 - 3
-        drawStatusDot(center: CGPoint(x: dotX, y: midY), color: color, ctx: ctx)
-        out?.add(CGRect(x: dotX - 8, y: midY - 9, width: right - dotX + 8, height: 18), tooltip: f.tooltip)
+    /// The grammar the session's banner and its module share, in the 48 pt from the cursor: a ring of the window
+    /// used (a pause once it's blocked), the title over its subtitle, and the countdown over its caption. A narrow
+    /// card takes the titles with fewer words rather than collide with the countdown.
+    private func sessionHead(_ level: SessionLevel, used: Double, titles: [String], subtitles: [String], count: Text, caption: Text, left: CGFloat,
+                             right: CGFloat, ring: NSColor, track: NSColor, ink: NSColor) {
+        guard let ctx else { return }
+        let r = CGRect(left, y + 13, 22, 22), x = r.maxX + 10, titleFont = F.sf(12.5, 650), font = F.tab(12, 400)
+        Glyph.ring(in: r, fraction: level == .blocked ? 1 : used, color: ring, track: track, ctx: ctx)
+        if level == .blocked { Glyph.pause(in: CGRect(r.midX - 3.4, r.midY - 4, 6.8, 8), color: ring, ctx: ctx) }
+        text(Text.first(titles, font: titleFont, fitting: right - count.width - 10 - x), titleFont, ink, x: x, top: y + 9, line: 15)
+        text(Text.first(subtitles, font: font, fitting: right - caption.width - 10 - x), font, t.muted, x: x, top: y + 9 + 15 + 1, line: 14.4)
+        draw(count, x: right, baseline: y + 9 + 15, align: .right)
+        draw(caption, x: right + 0.765, baseline: y + 9 + 15 + 3 + 9.5, align: .right)
     }
 
-    // MARK: Session banner
+    fileprivate func sessionBanner(_ s: SessionBannerModel) {
+        y += 12
+        let rect = CGRect(x, y, w, 48), c = t.session(s.level)
+        warningBox(rect, 13, s.level, low: t.isDark ? 0.07 : 0.05, to: CGPoint(x: rect.maxX, y: rect.minY))
+        sessionHead(s.level, used: s.used, titles: [s.title], subtitles: [s.subtitle], count: Text(s.countdown, F.tab(17, 700), c),
+                    caption: Text(s.caption.uppercased(), F.sf(8.5, 650), c.fade(0.75), kern: 0.765), left: x + 9, right: right - 11,
+                    ring: c, track: c.fade(0.18), ink: c)
+        y += 48
+    }
 
-    static func drawSessionBanner(_ s: SessionBannerModel, rect: CGRect, theme: Theme, ctx: CGContext) {
-        let c = theme.session(s.level)
-        let base = s.level == .amber ? rgb(0xF4A51F) : rgb(0xEE3459)
-        let edge = s.level == .amber ? rgb(0xFFC248) : rgb(0xFF6982)
-        let shape = rounded(rect, 13)
-        ctx.fillLinear(shape, [base.fade(theme.isDark ? 0.17 : 0.14), base.fade(theme.isDark ? 0.07 : 0.05)],
-                       from: CGPoint(x: rect.minX, y: rect.midY), to: CGPoint(x: rect.maxX, y: rect.midY))
-        ctx.innerStroke(shape, edge.fade(theme.isDark ? 0.30 : 0.45), width: 1)
-        let ringRect = CGRect(x: rect.minX + 9, y: rect.midY - 11, width: 22, height: 22)
-        if s.level == .blocked {
-            Glyph.ring(in: ringRect, fraction: 1, color: c, track: c.fade(0.18), ctx: ctx)
-            Glyph.pause(in: CGRect(x: ringRect.midX - 3.4, y: ringRect.midY - 4, width: 6.8, height: 8), color: c, ctx: ctx)
+    /// The detailed 5-hour panel, `height` tall: the head, then the session's meter, timeline or glide, and where
+    /// it's heading as a toned dot and one plain sentence.
+    fileprivate func sessionModule(_ s: SessionModuleModel, height: CGFloat) {
+        let level = s.level >= .amber ? t.session(s.level) : nil, tone = t.pacing(s.tone).text, idle = s.outlook == .idle
+        let rect = CGRect(x, y, w, height), inner = w - 24
+        if level == nil {
+            group(rect)
         } else {
-            Glyph.ring(in: ringRect, fraction: CGFloat(s.used), color: c, track: c.fade(0.18), ctx: ctx)
+            warningBox(rect, 14, s.level, low: t.isDark ? 0.06 : 0.04, to: CGPoint(x: rect.maxX, y: rect.maxY))
         }
-        let tx = ringRect.maxX + 10
-        let title = Text(s.title, F.sf(12.5, 650), c)
-        title.draw(x: tx, baseline: baseline(top: rect.minY + 9, font: F.sf(12.5, 650), lineHeight: 15), in: ctx)
-        Text(s.subtitle, F.sf(12, 400, tabular: true), theme.muted)
-            .draw(x: tx, baseline: baseline(top: rect.minY + 9 + 15 + 1, font: F.sf(12), lineHeight: 14.4), in: ctx)
-        let right = rect.maxX - 11
-        Text(s.countdown, F.sf(17, 700, tabular: true), c).draw(x: right, baseline: rect.minY + 9 + 15, align: .right, in: ctx)
-        Text(s.caption.uppercased(), F.sf(8.5, 650), c.fade(0.75), kern: 0.765)
-            .draw(x: right + 0.765, baseline: rect.minY + 9 + 15 + 3 + 9.5, align: .right, in: ctx)
-    }
-
-    // MARK: Session module
-
-    static func sessionForecastBlock(_ s: SessionModuleModel, width: CGFloat, color: NSColor) -> TextBlock {
-        TextBlock(s.forecast, F.sf(12, 450), color, width: width - 24 - 13, lineHeight: 16)
-    }
-
-    /// Heights of the pieces between the module's header and its forecast.
-    private static func sessionBody(_ s: SessionModuleModel, width: CGFloat) -> (meter: CGFloat, timeline: CGFloat, glide: CGFloat) {
-        let meter: CGFloat = s.meter.map { 2 + MeterRenderer.height + ($0.caret == nil ? 0 : 4 + 15) } ?? 0
-        let timeline: CGFloat = s.meter == nil && s.glide == nil && s.outlook != .idle ? 6 + 6 + 5 + 10 : 0
-        let glide: CGFloat = s.glide == nil ? 0 : (s.meter == nil ? 4 : 8) + GlideChartRenderer.height(width: width - 24)
-        return (meter, timeline, glide)
-    }
-
-    static func sessionModuleHeight(_ s: SessionModuleModel, width: CGFloat) -> CGFloat {
-        let forecast = sessionForecastBlock(s, width: width, color: .black).height
-        let body = sessionBody(s, width: width)
-        return 48 + body.meter + body.timeline + body.glide + 9 + forecast + 12
-    }
-
-    static func drawSessionModule(_ s: SessionModuleModel, rect: CGRect, theme: Theme, ctx: CGContext) {
-        let warn = s.level >= .amber
-        let levelColor = theme.session(s.level)
-        let tone = theme.pacing(s.tone)
-        let shape = rounded(rect, 14)
-        if warn {
-            let base = s.level == .amber ? rgb(0xF4A51F) : rgb(0xEE3459)
-            let edge = s.level == .amber ? rgb(0xFFC248) : rgb(0xFF6982)
-            ctx.fillLinear(shape, [base.fade(theme.isDark ? 0.17 : 0.14), base.fade(theme.isDark ? 0.06 : 0.04)],
-                           from: CGPoint(x: rect.minX, y: rect.minY), to: CGPoint(x: rect.maxX, y: rect.maxY))
-            ctx.innerStroke(shape, edge.fade(theme.isDark ? 0.30 : 0.45), width: 1)
-        } else {
-            ctx.fill(shape, theme.groupFill)
-            ctx.innerStroke(shape, theme.groupBorder, width: 0.5)
-        }
-
-        // Ring, title and the countdown: the same grammar as the warning banner.
-        let ringColor = warn ? levelColor : (s.outlook == .idle ? theme.muted : tone.text)
-        let ringRect = CGRect(x: rect.minX + 11, y: rect.minY + 13, width: 22, height: 22)
-        let track = warn ? levelColor.fade(0.18) : (theme.isDark ? white(0.12) : black(0.09))
-        if s.level == .blocked {
-            Glyph.ring(in: ringRect, fraction: 1, color: levelColor, track: track, ctx: ctx)
-            Glyph.pause(in: CGRect(x: ringRect.midX - 3.4, y: ringRect.midY - 4, width: 6.8, height: 8), color: levelColor, ctx: ctx)
-        } else {
-            Glyph.ring(in: ringRect, fraction: CGFloat(s.used), color: ringColor, track: track, ctx: ctx)
-        }
-        let tx = ringRect.maxX + 10
-        let right = rect.maxX - 12
-        let countColor = warn ? levelColor : theme.ink
-        let count = Text(s.countdown, F.sf(17, 700, tabular: true), countColor, kern: -0.2)
-        count.draw(x: right, baseline: rect.minY + 9 + 15, align: .right, in: ctx)
-        let caption = Text(s.caption.uppercased(), F.sf(8.5, 650), (warn ? levelColor : theme.muted).fade(0.8), kern: 0.765)
-        caption.draw(x: right + 0.765, baseline: rect.minY + 9 + 15 + 3 + 9.5, align: .right, in: ctx)
-        // Narrow cards drop words rather than collide with the countdown.
-        let title = fit([s.title, s.title.replacingOccurrences(of: "5-hour session ", with: "Session ")], font: F.sf(12.5, 650),
-                        width: right - count.width - 10 - tx)
-        Text(title, F.sf(12.5, 650), warn ? levelColor : theme.ink)
-            .draw(x: tx, baseline: baseline(top: rect.minY + 9, font: F.sf(12.5, 650), lineHeight: 15), in: ctx)
-        let subtitle = fit([s.subtitle, s.subtitle.components(separatedBy: " · ").first ?? s.subtitle], font: F.sf(12, 400, tabular: true),
-                           width: right - caption.width - 10 - tx)
-        Text(subtitle, F.sf(12, 400, tabular: true), theme.muted)
-            .draw(x: tx, baseline: baseline(top: rect.minY + 9 + 15 + 1, font: F.sf(12), lineHeight: 14.4), in: ctx)
-
-        var y = rect.minY + 48
-        let body = sessionBody(s, width: rect.width)
-        let inner = CGRect(x: rect.minX + 12, y: y, width: rect.width - 24, height: 0)
+        sessionHead(s.level, used: s.used, titles: [s.title, s.title.replacingOccurrences(of: "5-hour session ", with: "Session ")],
+                    subtitles: [s.subtitle, s.subtitle.components(separatedBy: " · ")[0]],
+                    count: Text(s.countdown, F.tab(17, 700), level ?? t.ink, kern: -0.2),
+                    caption: Text(s.caption.uppercased(), F.sf(8.5, 650), (level ?? t.muted).fade(0.8), kern: 0.765), left: x + 11, right: right - 12,
+                    ring: level ?? (idle ? t.muted : tone), track: level?.fade(0.18) ?? t.tint(0.12, 0.09), ink: level ?? t.ink)
+        y += 48
         if let meter = s.meter {
             // The week's five cells, for the session.
-            y += 2
-            let track = CGRect(x: inner.minX, y: y, width: inner.width, height: MeterRenderer.height)
-            MeterRenderer.draw(meter, rect: track, theme: theme, ctx: ctx)
-            if let caret = meter.caret { MeterRenderer.drawCaret(at: caret, trackRect: track, top: track.maxY + 4, theme: theme, ctx: ctx) }
-            y += body.meter - 2
+            let track = CGRect(x + 12, y + 2, inner, MeterRenderer.height)
+            if let ctx { MeterRenderer.draw(meter, rect: track, theme: t, ctx: ctx) }
+            if let ctx, let caret = meter.caret { MeterRenderer.drawCaret(at: caret, trackRect: track, top: track.maxY + 4, theme: t, ctx: ctx) }
+            y = track.maxY + (meter.caret == nil ? 0 : 4 + 15)
+        } else if s.glide == nil, !idle {
+            sessionTimeline(s, CGRect(x + 12, y + 6, inner, 6))
+            y += 6 + 6 + 5 + 10
         }
-        if body.timeline > 0 {
-            y += 6
-            drawSessionTimeline(s, rect: CGRect(x: inner.minX, y: y, width: inner.width, height: 6), warn: warn, theme: theme, ctx: ctx)
-            y += 6 + 5 + 10
+        if let glide = s.glide {
+            y += s.meter == nil ? 4 : 8
+            self.glide(glide, inset: 12)
         }
-        if let g = s.glide {
-            y += body.glide - GlideChartRenderer.height(width: inner.width)
-            GlideChartRenderer.draw(g, rect: CGRect(x: inner.minX, y: y, width: inner.width, height: GlideChartRenderer.height(width: inner.width)),
-                                    theme: theme, ctx: ctx)
-            y += GlideChartRenderer.height(width: inner.width)
-        }
-
-        // Forecast: a toned dot and one plain sentence.
         y += 9
-        let block = sessionForecastBlock(s, width: rect.width, color: theme.ink.fade(0.86))
-        let dotColor = s.outlook == .idle ? theme.muted2 : (s.outlook == .blocked ? theme.rose : tone.text)
-        let dot = CGMutablePath()
-        dot.addEllipse(in: CGRect(x: rect.minX + 12, y: y + 8 - 3, width: 6, height: 6))
-        ctx.withState {
-            if s.outlook != .idle { ctx.setShadow(offset: .zero, blur: 6, color: dotColor.fade(0.8).cgColor) }
-            ctx.fill(dot, dotColor)
-        }
-        block.draw(x: rect.minX + 12 + 6 + 7, top: y, in: ctx)
-    }
-
-    /// The first candidate that fits `width`, else the last.
-    static func fit(_ candidates: [String], font: NSFont, width: CGFloat) -> String {
-        candidates.first { Text($0, font, .black).width <= width } ?? candidates.last ?? ""
+        let block = TextBlock(s.forecast, F.sf(12, 450), t.ink.fade(0.86), width: inner - 13, lineHeight: 16)
+        let color = idle ? t.muted2 : s.outlook == .blocked ? t.rose : tone
+        ctx?.fill(oval(CGRect(x + 12, y + 8 - 3, 6, 6)), color, shadow: idle ? nil : color.fade(0.8), blur: 6)
+        draw(block, x: x + 12 + 6 + 7, top: y)
+        y += block.height + 12
     }
 
     /// The 5 hours as a track: used so far, where the recent burn takes it by the reset, and now.
-    static func drawSessionTimeline(_ s: SessionModuleModel, rect: CGRect, warn: Bool, theme: Theme, ctx: CGContext) {
-        let track = rounded(rect, 3)
-        ctx.fill(track, theme.isDark ? black(0.32) : black(0.07))
-        if theme.isDark { ctx.innerStroke(track, white(0.05), width: 0.5) }
-        let colors: (top: NSColor, bottom: NSColor, glow: NSColor) = {
-            switch s.level {
-            case .amber: return (rgb(0xFFDA7A), rgb(0xF4A51F), rgb(0xF4A51F, 0.5))
-            case .rose, .blocked: return (rgb(0xFF8FA2), rgb(0xEE3459), rgb(0xEE3459, 0.55))
-            case .normal:
-                let p = theme.pacing(s.tone)
-                return (p.top, p.bottom, p.glow)
-            }
-        }()
-        let usedW = rect.width * CGFloat(min(max(s.used, 0), 1))
+    private func sessionTimeline(_ s: SessionModuleModel, _ rect: CGRect) {
+        guard let ctx else { return }
+        let colors = s.level == .normal ? t.pacing(s.tone) : warning(s.level), used = rect.width * min(max(s.used, 0), 1)
+        ctx.fill(rounded(rect, 3), black(t.isDark ? 0.32 : 0.07))
+        if t.isDark { ctx.innerStroke(rounded(rect, 3), white(0.05), width: 0.5) }
         if let p = s.projectedUsed, p > s.used + 0.005 {
-            let pr = CGRect(x: rect.minX + usedW - 3, y: rect.minY, width: rect.width * CGFloat(p - s.used) + 3, height: rect.height)
-            let shape = rounded(pr, 3)
-            ctx.fill(shape, colors.bottom.fade(theme.isDark ? 0.26 : 0.22))
             // Striped like a forecast, not a fact.
-            ctx.withState {
-                ctx.addPath(shape); ctx.clip()
-                var x = pr.minX - rect.height
-                while x < pr.maxX {
-                    let stripe = CGMutablePath()
-                    stripe.move(to: CGPoint(x: x, y: pr.maxY)); stripe.addLine(to: CGPoint(x: x + rect.height, y: pr.minY))
-                    ctx.stroke(stripe, colors.bottom.fade(0.45), width: 1.2)
-                    x += 4
-                }
-            }
+            let ahead = rounded(rect.part(used - 3, width: rect.width * (p - s.used) + 3), 3)
+            ctx.fill(ahead, colors.bottom.fade(t.isDark ? 0.26 : 0.22))
+            ctx.hatch(ahead, colors.bottom.fade(0.45), spacing: 4, width: 1.2)
         }
-        if usedW > 0.5 {
-            let fill = rounded(CGRect(x: rect.minX, y: rect.minY, width: max(usedW, rect.height), height: rect.height), 3)
+        if used > 0.5 {
+            let fill = rounded(rect.part(width: max(used, rect.height)), 3)
             ctx.glow(fill, color: colors.glow, blur: 7, base: colors.bottom)
             ctx.fillVertical(fill, colors.top, colors.bottom)
         }
         // Now: where even pace would have the fill.
-        let nx = rect.minX + rect.width * CGFloat(min(max(s.elapsed, 0), 1))
-        let tick = rounded(CGRect(x: nx - 1, y: rect.minY - 3, width: 2, height: rect.height + 6), 1)
-        ctx.withState {
-            ctx.setShadow(offset: .zero, blur: 2, color: (theme.isDark ? black(0.6) : white(0.9)).cgColor)
-            ctx.fill(tick, theme.ink.fade(0.9))
-        }
-        let labelY = rect.maxY + 5 + 5
-        let labelColor = theme.chartLabel
-        let font = F.sf(8.5, 600, tabular: true)
-        var leftEdge = rect.minX, rightEdge = rect.maxX
-        if let start = s.startLabel {
-            let t = Text(start, font, labelColor)
-            t.draw(x: rect.minX, capCenter: labelY, in: ctx)
-            leftEdge = rect.minX + t.width
-        }
-        if let end = s.endLabel {
-            let t = Text(end, font, labelColor)
-            t.draw(x: rect.maxX, capCenter: labelY, align: .right, in: ctx)
-            rightEdge = rect.maxX - t.width
-        }
-        let now = Text("NOW", F.sf(8, 700), theme.ink.fade(0.62), kern: 0.6)
-        if nx - now.width / 2 > leftEdge + 6, nx + now.width / 2 < rightEdge - 6 {
-            now.draw(x: nx + 0.3, capCenter: labelY, align: .center, in: ctx)
+        let now = rect.minX + rect.width * min(max(s.elapsed, 0), 1), mid = rect.maxY + 5 + 5
+        ctx.fill(rounded(CGRect(now - 1, rect.minY - 3, 2, rect.height + 6), 1), t.ink.fade(0.9), shadow: t.isDark ? black(0.6) : white(0.9), blur: 2)
+        let start = Text(s.startLabel ?? "", F.tab(8.5, 600), t.chartLabel), end = Text(s.endLabel ?? "", F.tab(8.5, 600), t.chartLabel)
+        draw(start, x: rect.minX, mid: mid)
+        draw(end, x: rect.maxX, mid: mid, align: .right)
+        let label = Text("NOW", F.sf(8, 700), t.ink.fade(0.62), kern: 0.6)
+        if now - label.width / 2 > rect.minX + start.width + 6, now + label.width / 2 < rect.maxX - end.width - 6 {
+            draw(label, x: now + 0.3, mid: mid, align: .center)
         }
     }
 
     // MARK: What's spending it
 
-    private static let spendLegendFont = F.sf(11.5, 500)
-    private static let spendPercentFont = F.sf(11.5, 600, tabular: true)
-    private static let spendLegendLine: CGFloat = 17
-    private static let spendLabelMax: CGFloat = 150
+    /// 12 pt under what's above, what's spending the 5-hour window: one slice per run, then the rest, as a bar with
+    /// hairline gaps, and its legend (a dot, the name and its share), wrapping as needed.
+    fileprivate func spending(_ m: PaceCardModel) {
+        guard let split = m.spending else { return }
+        let slices = split.slices, inner = w - 24, font = F.sf(11.5, 500)
+        let names = slices.map { Text(Text.shorten($0.label, font: font, width: 150, minimum: 2), font, $0.isOther ? t.muted : t.ink.fade(0.88)) }
+        let percents = slices.map { Text($0.percent, F.tab(11.5, 600), t.muted) }
+        let placed = flow(zip(names, percents).map { 7 + 5 + $0.width + 4 + $1.width }, gap: 12, width: inner)
+        let rect = CGRect(x, y + 12, w, 11 + 15 + 8 + 8 + 9 + CGFloat((placed.last?.line ?? 0) + 1) * 17 + 8)
+        y = rect.maxY
+        out?.add(rect, tooltip: "Share of what \(m.provider.displayName) is spending right now\n"
+            + slices.map { "\($0.label) · \($0.percent)" }.joined(separator: "\n"))
+        guard let ctx else { return }
+        group(rect)
+        let bar = CGRect(rect.minX + 12, rect.minY + 11 + 15 + 8, inner, 8), base = baseline(top: rect.minY + 11, font: F.sf(12.5, 650), lineHeight: 15)
+        text(split.title, F.sf(12.5, 650), x: bar.minX, baseline: base)
+        text("5-HOUR WINDOW · NOW", F.sf(8.5, 650), t.muted, x: bar.maxX + 0.765, baseline: base, .right, kern: 0.765)
 
-    /// Each slice's legend entry (label cut to fit, its width) laid out in lines across `width`.
-    private static func spendLegend(_ m: SpendSplitModel, width: CGFloat) -> [[(slice: Int, label: String, width: CGFloat)]] {
-        var lines: [[(Int, String, CGFloat)]] = [[]]
-        var used: CGFloat = 0
-        for (i, s) in m.slices.enumerated() {
-            var label = s.label
-            while Text(label, spendLegendFont, .black).width > spendLabelMax, label.count > 2 { label = String(label.dropLast(2)) + "…" }
-            let w = 7 + 5 + Text(label, spendLegendFont, .black).width + 4 + Text(s.percent, spendPercentFont, .black).width
-            if used > 0, used + 12 + w > width { lines.append([]); used = 0 }
-            used += (used > 0 ? 12 : 0) + w
-            lines[lines.count - 1].append((i, label, w))
-        }
-        return lines
-    }
-
-    static func spendHeight(_ m: SpendSplitModel, width: CGFloat) -> CGFloat {
-        11 + 15 + 8 + 8 + 9 + CGFloat(spendLegend(m, width: width - 24).count) * spendLegendLine + 8
-    }
-
-    /// The colors of the runs' slices: the provider's own family, then neutral for the rest.
-    private static func spendColor(_ slice: SpendSplitModel.Slice, index: Int, provider: Provider, theme: Theme) -> NSColor {
-        if slice.isOther { return theme.isDark ? white(0.22) : black(0.15) }
-        let b = Brand.of(provider)
-        let family = theme.isDark ? [b.light, b.base, b.deep.blended(withFraction: 0.25, of: .white) ?? b.deep] : [b.base, b.light, b.deep]
-        return family[index % family.count]
-    }
-
-    static func drawSpend(_ m: SpendSplitModel, provider: Provider, rect: CGRect, theme: Theme, ctx: CGContext, out: RenderOutput?) {
-        let shape = rounded(rect, 14)
-        ctx.fill(shape, theme.groupFill)
-        ctx.innerStroke(shape, theme.groupBorder, width: 0.5)
-        let x = rect.minX + 12, w = rect.width - 24
-        var y = rect.minY + 11
-        Text(m.title, F.sf(12.5, 650), theme.ink).draw(x: x, baseline: baseline(top: y, font: F.sf(12.5, 650), lineHeight: 15), in: ctx)
-        Text("5-HOUR WINDOW · NOW", F.sf(8.5, 650), theme.muted, kern: 0.765)
-            .draw(x: x + w + 0.765, baseline: baseline(top: y, font: F.sf(12.5, 650), lineHeight: 15), align: .right, in: ctx)
-        y += 15 + 8
-
-        // The bar: one slice per run, then the rest, with hairline gaps.
-        let bar = CGRect(x: x, y: y, width: w, height: 8)
-        let track = rounded(bar, 4)
-        ctx.fill(track, theme.isDark ? black(0.32) : black(0.07))
-        let gap: CGFloat = 2
-        let room = w - gap * CGFloat(max(0, m.slices.count - 1))
-        ctx.withState {
-            ctx.addPath(track); ctx.clip()
-            var sx = bar.minX
-            for (i, s) in m.slices.enumerated() {
-                let sw = i == m.slices.count - 1 ? bar.maxX - sx : max(3, room * CGFloat(s.share))
-                let color = spendColor(s, index: i, provider: provider, theme: theme)
-                let seg = CGRect(x: sx, y: bar.minY, width: max(0, sw), height: bar.height)
-                ctx.fillVertical(CGPath(rect: seg, transform: nil), color.blended(withFraction: 0.18, of: .white) ?? color, color)
-                sx += sw + gap
+        // The colors of the runs' slices: the provider's own family, then neutral for the rest.
+        let b = Brand.of(m.provider)
+        let family = t.isDark ? [b.light, b.base, b.deep.blended(withFraction: 0.25, of: .white) ?? b.deep] : [b.base, b.light, b.deep]
+        let colors = slices.enumerated().map { i, s in s.isOther ? t.tint(0.22, 0.15) : family[i % family.count] }
+        let room = inner - 2 * CGFloat(max(0, slices.count - 1))
+        ctx.fill(rounded(bar, 4), black(t.isDark ? 0.32 : 0.07))
+        ctx.clipped(to: rounded(bar, 4)) {
+            var left: CGFloat = 0
+            for (i, s) in slices.enumerated() {
+                let width = i == slices.count - 1 ? bar.width - left : max(3, room * s.share)
+                ctx.fillVertical(rectangle(bar.part(left, width: max(0, width))), colors[i].blended(withFraction: 0.18, of: .white) ?? colors[i], colors[i])
+                left += width + 2
             }
         }
-        y += 8 + 9
-
-        // The legend: a dot, the name and its share, wrapping as needed.
-        var tooltip: [String] = []
-        for line in spendLegend(m, width: w) {
-            var lx = x
-            let mid = y + spendLegendLine / 2
-            for (i, label, width) in line {
-                let s = m.slices[i]
-                let dot = CGMutablePath()
-                dot.addEllipse(in: CGRect(x: lx, y: mid - 3.5, width: 7, height: 7))
-                ctx.fill(dot, spendColor(s, index: i, provider: provider, theme: theme))
-                let name = Text(label, spendLegendFont, s.isOther ? theme.muted : theme.ink.fade(0.88))
-                name.draw(x: lx + 12, capCenter: mid, in: ctx)
-                Text(s.percent, spendPercentFont, theme.muted).draw(x: lx + 12 + name.width + 4, capCenter: mid, in: ctx)
-                lx += width + 12
-                tooltip.append("\(s.label) · \(s.percent)")
-            }
-            y += spendLegendLine
+        for (i, at) in placed.enumerated() {
+            let x = bar.minX + at.x, mid = bar.maxY + 9 + CGFloat(at.line) * 17 + 17 / 2
+            dot(x: x, mid: mid, d: 7, colors[i])
+            draw(names[i], x: x + 12, mid: mid)
+            draw(percents[i], x: x + 12 + names[i].width + 4, mid: mid)
         }
-        out?.add(rect, tooltip: "Share of what \(provider.displayName) is spending right now\n" + tooltip.joined(separator: "\n"))
     }
 
     // MARK: Keys
 
-    private static let keyFont = F.sf(10.5, 600)
-    private static let keyLine: CGFloat = 13, keyRowGap: CGFloat = 4, keyGap: CGFloat = 12, keyMarkGap: CGFloat = 6
-
-    private static func keyMarkWidth(_ mark: LimitsKey.Mark) -> CGFloat {
-        switch mark {
-        case .line, .ghost: 14
-        case .bar: 5
-        case .cross: 6
-        }
-    }
-
-    /// Each key's x offset and width, laid out in lines across `width`.
-    private static func keyLines(_ keys: [LimitsKey], width: CGFloat) -> [[(key: LimitsKey, index: Int, x: CGFloat, width: CGFloat)]] {
-        var lines: [[(LimitsKey, Int, CGFloat, CGFloat)]] = [[]]
-        var x: CGFloat = 0
-        for (i, k) in keys.enumerated() {
-            let kw = keyMarkWidth(k.mark) + keyMarkGap + Text(k.text, keyFont, .black, kern: 0.21).width
-            if x > 0, x + kw > width { lines.append([]); x = 0 }
-            lines[lines.count - 1].append((k, i, x, kw))
-            x += kw + keyGap
-        }
-        return lines
-    }
-
-    static func keysHeight(_ keys: [LimitsKey], width: CGFloat) -> CGFloat {
-        let n = CGFloat(keyLines(keys, width: width).count)
-        return n * keyLine + max(0, n - 1) * keyRowGap
-    }
-
-    /// "━ This week  ─ Fable  ▮ 5-hour sessions  × 1 limit hit": the first at full strength, the rest dimmed.
-    static func drawKeys(_ keys: [LimitsKey], x: CGFloat, y: CGFloat, w: CGFloat, theme: Theme, ctx: CGContext) {
-        for (row, line) in keyLines(keys, width: w).enumerated() {
-            let mid = y + CGFloat(row) * (keyLine + keyRowGap) + keyLine / 2
-            for (key, index, kx, _) in line {
-                ctx.withState {
-                    if index > 0 { ctx.setAlpha(0.62) }
-                    let mx = x + kx
-                    switch key.mark {
-                    case .line:
-                        ctx.fill(rounded(CGRect(x: mx, y: mid - 1, width: 14, height: 2), 1), theme.ink)
-                    case .ghost:
-                        ctx.fill(CGPath(rect: CGRect(x: mx, y: mid - 0.5, width: 14, height: 1), transform: nil), theme.ink.fade(0.7))
-                    case .bar:
-                        ctx.fill(GlideChartRenderer.topRounded(mx, mid - 4.5, 5, 9, 1.5), GlideChartRenderer.laneBarStrong(theme))
-                    case .cross:
-                        let p = CGMutablePath()
-                        p.move(to: CGPoint(x: mx + 0.6, y: mid - 2.4)); p.addLine(to: CGPoint(x: mx + 5.4, y: mid + 2.4))
-                        p.move(to: CGPoint(x: mx + 5.4, y: mid - 2.4)); p.addLine(to: CGPoint(x: mx + 0.6, y: mid + 2.4))
-                        ctx.stroke(p, theme.rose, width: 1.6, cap: .round)
-                    }
-                    Text(key.text, keyFont, theme.ink, kern: 0.21).draw(x: mx + keyMarkWidth(key.mark) + keyMarkGap, capCenter: mid, in: ctx)
+    /// "━ This week  ─ Fable  ▮ 5-hour sessions  × 1 limit hit", wrapping as needed, with 8 pt under: the first at full
+    /// strength, the rest dimmed.
+    fileprivate func keys(_ keys: [LimitsKey]) {
+        let marks = keys.map { key -> CGFloat in key.mark == .bar ? 5 : key.mark == .cross ? 6 : 14 }
+        let labels = keys.map { Text($0.text, F.sf(10.5, 600), t.ink, kern: 0.21) }
+        let placed = flow(zip(marks, labels).map { $0 + 6 + $1.width }, gap: 12, width: w), top = y
+        y += CGFloat(placed.last?.line ?? 0) * (13 + 4) + 13 + 8
+        for (i, at) in placed.enumerated() {
+            let x = self.x + at.x, mid = top + CGFloat(at.line) * (13 + 4) + 13 / 2
+            ctx?.withAlpha(i > 0 ? 0.62 : 1) {
+                switch keys[i].mark {
+                case .line: ctx?.fill(rounded(CGRect(x, mid - 1, 14, 2), 1), t.ink)
+                case .ghost: ctx?.fill(CGRect(x, mid - 0.5, 14, 1), t.ink.fade(0.7))
+                case .bar: ctx?.fill(GlideChartRenderer.topRounded(CGRect(x, mid - 4.5, 5, 9), 1.5), GlideChartRenderer.laneBarStrong(t))
+                case .cross: ctx?.stroke(cross(CGPoint(x: x + 3, y: mid), 2.4), t.rose, width: 1.6, cap: .round)
                 }
+                draw(labels[i], x: x + marks[i] + 6, mid: mid)
             }
         }
     }
 
-    // MARK: Verdict
+    // MARK: Verdict, fault, rows
 
-    static func drawVerdict(_ v: VerdictModel, x: CGFloat, y: CGFloat, w: CGFloat, theme: Theme, ctx: CGContext?) -> CGFloat {
-        let primary = TextBlock(v.primary, F.sf(14), theme.ink, width: w, lineHeight: 19.3, kern: -0.07)
-        let secondary = v.secondary.isEmpty ? nil : TextBlock(v.secondary, F.sf(12.5), theme.muted, width: w, lineHeight: 17.25)
-        if let ctx {
-            BadgeRenderer.draw(v.title, state: v.state, origin: CGPoint(x: x, y: y), theme: theme, ctx: ctx)
-            Text(v.multiple, F.mono(11, 600), theme.muted).draw(x: x + w, capCenter: y + 11.5, align: .right, in: ctx)
-            primary.draw(x: x, top: y + 23 + 8, in: ctx)
-            secondary?.draw(x: x, top: y + 23 + 8 + primary.height + 3, in: ctx)
-        }
-        return 23 + 8 + primary.height + (secondary.map { 3 + $0.height } ?? 0)
+    fileprivate func verdict(_ v: Verdict) {
+        y += 12
+        if let ctx { BadgeRenderer.draw(v.title, state: v.state, origin: CGPoint(x: x, y: y), theme: t, ctx: ctx) }
+        text(v.multipleText, F.mono(11, 600), t.muted, x: right, mid: y + 11.5, .right)
+        let primary = TextBlock(v.primary, F.sf(14), t.ink, width: w, lineHeight: 19.3, kern: -0.07)
+        let secondary = v.secondary.isEmpty ? nil : TextBlock(v.secondary, F.sf(12.5), t.muted, width: w, lineHeight: 17.25)
+        draw(primary, x: x, top: y + 23 + 8)
+        draw(secondary, x: x, top: y + 23 + 8 + primary.height + 3)
+        y += 23 + 8 + primary.height + (secondary.map { 3 + $0.height } ?? 0)
     }
 
-    // MARK: Callout
-
-    static func calloutHeight(_ c: CalloutModel, width: CGFloat) -> CGFloat {
-        let t = TextBlock(c.text, F.sf(12.5, 500), .black, width: width - 22 - 22 - 10, lineHeight: 16)
-        return max(38, t.height + 16)
+    fileprivate func fault(_ f: FaultBannerModel) {
+        let message = TextBlock(f.message, F.sf(12.5, 600), t.ink, width: w - 54, lineHeight: 16)
+        let rect = CGRect(x, y + 12, w, message.height + (f.detail == nil ? 0 : 16) + 18), icon = CGRect(rect.minX + 10, rect.minY + 9, 22, 22)
+        y = rect.maxY
+        ctx?.box(rect, 13, t.rose.fade(t.isDark ? 0.11 : 0.08), stroke: t.rose.fade(t.isDark ? 0.28 : 0.32), 1)
+        ctx?.fill(rounded(icon, 6.5), t.rose.fade(0.18))
+        if let ctx { Glyph.warning(in: icon.insetBy(dx: 4.5, dy: 4.5), fill: t.rose, ink: t.cardSolid, ctx: ctx) }
+        draw(message, x: icon.maxX + 10, top: rect.minY + 9 + 3)
+        text(f.detail ?? "", F.tab(11.5, 500), t.muted, x: icon.maxX + 10, top: rect.minY + 12 + message.height, line: 16)
     }
 
-    static func drawCallout(_ c: CalloutModel, rect: CGRect, theme: Theme, ctx: CGContext) {
-        let tint: NSColor = switch c.kind {
-        case .limitOut: theme.rose
-        case .earlyReset: theme.azure
-        }
-        let shape = rounded(rect, 12)
-        ctx.fill(shape, tint.fade(theme.isDark ? 0.10 : 0.08))
-        ctx.innerStroke(shape, tint.fade(theme.isDark ? 0.26 : 0.30), width: 0.5)
-        let icon = CGRect(x: rect.minX + 10, y: rect.midY - 11, width: 22, height: 22)
-        ctx.fill(rounded(icon, 6.5), tint.fade(0.18))
-        switch c.kind {
-        case .limitOut:
-            Glyph.warning(in: icon.insetBy(dx: 4.5, dy: 4.5), fill: tint, ink: theme.cardSolid, ctx: ctx)
-        case .earlyReset:
-            Glyph.spark(in: icon.insetBy(dx: 6, dy: 6), color: tint, ctx: ctx)
-        }
-        let t = TextBlock(c.text, F.sf(12.5, 500), theme.ink.fade(0.92), width: rect.width - 22 - 22 - 10, lineHeight: 16)
-        t.draw(x: icon.maxX + 10, top: rect.midY - t.height / 2, in: ctx)
-    }
-
-    // MARK: Fault
-
-    static func faultHeight(_ f: FaultBannerModel, width: CGFloat) -> CGFloat {
-        let t = TextBlock(f.message, F.sf(12.5, 600), .black, width: width - 54, lineHeight: 16)
-        return t.height + (f.detail == nil ? 0 : 16) + 18
-    }
-
-    static func drawFault(_ f: FaultBannerModel, rect: CGRect, theme: Theme, ctx: CGContext) {
-        let tint = theme.rose
-        let shape = rounded(rect, 13)
-        ctx.fill(shape, tint.fade(theme.isDark ? 0.11 : 0.08))
-        ctx.innerStroke(shape, tint.fade(theme.isDark ? 0.28 : 0.32), width: 1)
-        let icon = CGRect(x: rect.minX + 10, y: rect.minY + 9, width: 22, height: 22)
-        ctx.fill(rounded(icon, 6.5), tint.fade(0.18))
-        Glyph.warning(in: icon.insetBy(dx: 4.5, dy: 4.5), fill: tint, ink: theme.cardSolid, ctx: ctx)
-        let t = TextBlock(f.message, F.sf(12.5, 600), theme.ink, width: rect.width - 54, lineHeight: 16)
-        t.draw(x: icon.maxX + 10, top: rect.minY + 9 + 3, in: ctx)
-        if let d = f.detail {
-            Text(d, F.sf(11.5, 500, tabular: true), theme.muted)
-                .draw(x: icon.maxX + 10, baseline: baseline(top: rect.minY + 12 + t.height, font: F.sf(11.5, 500), lineHeight: 16), in: ctx)
-        }
-    }
-
-    // MARK: Detail rows
-
-    static let rowHeight: CGFloat = 38
-
-    static func drawRows(_ rows: [DetailRowModel], rect: CGRect, theme: Theme, ctx: CGContext, out: RenderOutput?) {
-        let shape = rounded(rect, 14)
-        ctx.fill(shape, theme.groupFill)
-        ctx.innerStroke(shape, theme.groupBorder, width: 0.5)
+    /// 12 pt under what's above, label · value rows in one group, each 38 pt behind its icon tile.
+    func detailRows(_ rows: [DetailRowModel]) {
+        let box = CGRect(x, y + 12, w, CGFloat(rows.count) * 38)
+        y = box.maxY
+        group(box)
         for (i, row) in rows.enumerated() {
-            let r = CGRect(x: rect.minX, y: rect.minY + CGFloat(i) * rowHeight, width: rect.width, height: rowHeight)
-            if i > 0 {
-                ctx.fill(CGPath(rect: CGRect(x: r.minX, y: r.minY, width: r.width, height: 0.5), transform: nil), theme.separator)
-            }
-            let icon = CGRect(x: r.minX + 10, y: r.midY - 11, width: 22, height: 22)
-            drawRowIcon(row.icon, highlight: row.highlight, rect: icon, theme: theme, ctx: ctx)
-            Text(row.label, F.sf(12.5), theme.muted).draw(x: icon.maxX + 10, capCenter: r.midY, in: ctx)
-            let right = r.maxX - 10
-            var vx = right
-            if let suffix = row.suffix {
-                let s = Text(suffix, F.sf(12.5, 500, tabular: true), theme.muted)
-                s.draw(x: right, capCenter: r.midY, align: .right, in: ctx)
-                vx = right - s.width - 5
-            }
-            let vColor = row.highlight ? theme.azureLight : theme.ink
-            Text(row.value, F.sf(12.5, 600, tabular: true), vColor).draw(x: vx, capCenter: r.midY, align: .right, in: ctx)
+            let r = box.part(0, CGFloat(i) * 38, height: 38), icon = r.icon(10, 22)
             if row.tooltip != nil { out?.add(r, tooltip: row.tooltip) }
-        }
-    }
-
-    static func drawRowIcon(_ icon: DetailRowModel.Icon, highlight: Bool, rect: CGRect, theme: Theme, ctx: CGContext) {
-        let tile = rounded(rect, 6.5)
-        switch icon {
-        case .ring(let used, let level):
-            ctx.fill(tile, theme.isDark ? white(0.07) : black(0.05))
-            let c = level == .normal ? theme.ink.fade(theme.isDark ? 0.93 : 0.8) : theme.session(level)
-            Glyph.ring(in: rect.insetBy(dx: 4, dy: 4), fraction: CGFloat(used), color: c, track: theme.isDark ? white(0.14) : black(0.12), ctx: ctx)
-        case .hourglass(let hot):
-            ctx.fill(tile, hot || highlight ? rgb(0x4A8EFF, 0.18) : (theme.isDark ? white(0.07) : black(0.05)))
-            let c = hot || highlight ? theme.azureLight : theme.muted
-            Glyph.hourglass(in: CGRect(x: rect.midX - 4.2, y: rect.midY - 6, width: 8.4, height: 12), color: c, ctx: ctx)
-        case .coin(let p):
-            let b = Brand.of(p)
-            ctx.fill(tile, b.base.fade(0.2))
-            Glyph.coin(in: CGRect(x: rect.midX - 6.5, y: rect.midY - 6.5, width: 13, height: 13), color: theme.isDark ? b.light : b.base, ctx: ctx)
+            guard let ctx else { continue }
+            if i > 0 { ctx.fill(r.part(height: 0.5), t.separator) }
+            func iconTile(_ color: NSColor? = nil) { ctx.fill(rounded(icon, 6.5), color ?? t.tint(0.07, 0.05)) }
+            switch row.icon {
+            case .ring(let used, let level):
+                iconTile()
+                Glyph.ring(in: icon.insetBy(dx: 4, dy: 4), fraction: used, color: level == .normal ? t.ink.fade(t.isDark ? 0.93 : 0.8) : t.session(level),
+                           track: t.tint(0.14, 0.12), ctx: ctx)
+            case .hourglass(let highlight):
+                let lit = highlight || row.highlight
+                iconTile(lit ? rgb(0x4A8EFF, 0.18) : nil)
+                Glyph.hourglass(in: icon.insetBy(dx: 6.8, dy: 5), color: lit ? t.azureLight : t.muted, ctx: ctx)
+            case .coin(let p):
+                let b = Brand.of(p)
+                iconTile(b.base.fade(0.2))
+                Glyph.coin(in: icon.insetBy(dx: 4.5, dy: 4.5), color: t.isDark ? b.light : b.base, ctx: ctx)
+            }
+            text(row.label, F.sf(12.5), t.muted, x: icon.maxX + 10, mid: r.midY)
+            let suffix = row.suffix.map { Text($0, F.tab(12.5, 500), t.muted) }
+            if let suffix { draw(suffix, x: r.maxX - 10, mid: r.midY, align: .right) }
+            text(row.value, F.tab(12.5, 600), row.highlight ? t.azureLight : t.ink, x: r.maxX - 10 - (suffix.map { $0.width + 5 } ?? 0), mid: r.midY, .right)
         }
     }
 }

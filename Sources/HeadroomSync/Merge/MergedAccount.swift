@@ -1,6 +1,5 @@
 import Foundation
 import HeadroomKit
-import HeadroomPresent
 
 /// One Mac that syncs, as readers show it.
 public struct DeviceInfo: Identifiable, Sendable, Hashable {
@@ -21,7 +20,7 @@ public struct DeviceInfo: Identifiable, Sendable, Hashable {
     public var isLaptop: Bool { name.localizedCaseInsensitiveContains("book") }
 
     /// Not heard from in the last 30 minutes.
-    public func isQuiet(now: Date) -> Bool { now.timeIntervalSince(lastSeenAt) > 30 * 60 }
+    public func isQuiet(now: Date) -> Bool { now.timeIntervalSince(lastSeenAt) > AccountReader.recentWindow }
 }
 
 /// One provider account, normalised across every Mac that reports it: the freshest reading, the
@@ -65,15 +64,15 @@ public struct MergedAccount: Identifiable, Sendable {
         var input = PaceInput(provider: provider, reading: reading)
         input.fault = fault
         guard let reading else { return input }
+        let start = reading.headline?.windowStart
         input.samples = history.windows.mapValues(\.samples)
         if let session = history.session { input.samples[LimitWindow.sessionID()] = session.samples }
         // The session trail's last day, and every session in the week for the Limits lane.
-        let since = min(now.addingTimeInterval(-(Presenter.sessionTrailHours + 5) * 3600), reading.headline?.windowStart ?? .distantFuture)
+        let since = min(now.addingTimeInterval(-(Presenter.sessionTrailHours + 5) * 3600), start ?? .distantFuture)
         input.pastSessions = history.finishedSessions(since: since, now: now)
-        input.smoothedState = projected ? nil : smoothedState
-        input.smoothedStates = projected ? [:] : smoothedStates
-        if let early = history.earlyResetAt, let start = reading.headline?.windowStart, early >= start { input.earlyResetAt = early }
-        if provider != .gemini, let start = reading.headline?.windowStart { input.weekCostMicros = micros(from: start, to: now) }
+        if !projected { (input.smoothedState, input.smoothedStates) = (smoothedState, smoothedStates) }
+        if let early = history.earlyResetAt, let start, early >= start { input.earlyResetAt = early }
+        if provider != .gemini, let start { input.weekCostMicros = micros(from: start, to: now) }
         input.planMonthlyOverride = planMonthlyOverride
         return input
     }
@@ -88,19 +87,17 @@ public struct MergedAccount: Identifiable, Sendable {
     public func bins(edges: [Date]) -> [HourTotal] {
         guard provider != .gemini, edges.count >= 2 else { return [] }
         let bounds = edges.map(ActivitySlot.slot(for:))
-        var out = [HourTotal](repeating: HourTotal(tokens: 0, dollars: 0), count: edges.count - 1)
-        var micros = [Int64](repeating: 0, count: edges.count - 1)
+        var sums = [(tokens: Int64, micros: Int64)](repeating: (0, 0), count: edges.count - 1)
         for s in activity where s.slot >= bounds.first! && s.slot < bounds.last! {
             var l = 0, r = bounds.count - 1
             while r - l > 1 {
                 let m = (l + r) / 2
                 if bounds[m] <= s.slot { l = m } else { r = m }
             }
-            out[l].tokens += s.tokens.total
-            micros[l] += s.micros
+            sums[l].tokens += s.tokens.total
+            sums[l].micros += s.micros
         }
-        for i in out.indices { out[i].dollars = Double(micros[i]) / 1_000_000 }
-        return out
+        return sums.map { HourTotal(tokens: $0.tokens, dollars: Double($0.micros) / 1_000_000) }
     }
 
     /// The Activity tab's input, in the shape the Mac's bucket store hands `ActivityPresenter`.
@@ -111,32 +108,23 @@ public struct MergedAccount: Identifiable, Sendable {
 
 extension ActivitySlot {
     public func aggregate(provider: Provider, mac: String? = nil) -> HourAggregate {
-        HourAggregate(provider: provider, hour: start, model: model, mac: mac, tokens: tokens, micros: micros,
-                      priced: unpricedTokens == 0,
-                      classMicros: ClassMicros(input: classMicros.count > 0 ? classMicros[0] : 0,
-                                               cacheWrite: classMicros.count > 1 ? classMicros[1] : 0,
-                                               cacheRead: classMicros.count > 2 ? classMicros[2] : 0,
-                                               output: classMicros.count > 3 ? classMicros[3] : 0))
+        func cost(_ i: Int) -> Int64 { i < classMicros.count ? classMicros[i] : 0 }
+        return HourAggregate(provider: provider, hour: start, model: model, mac: mac, tokens: tokens, micros: micros, priced: unpricedTokens == 0,
+                             classMicros: ClassMicros(input: cost(0), cacheWrite: cost(1), cacheRead: cost(2), output: cost(3)))
     }
 }
 
 /// Everything readers show, merged.
 public struct SyncSnapshot: Sendable {
     /// Active accounts first, then by provider, each provider's most recently updated first.
-    public var accounts: [MergedAccount]
-    public var devices: [DeviceInfo]
-    public var unreadable: Int
-    public var tooNew: Int
+    public var accounts: [MergedAccount] = []
+    public var devices: [DeviceInfo] = []
+    public var unreadable: Int = 0
+    public var tooNew: Int = 0
     /// The newest heartbeat from any Mac.
     public var lastHeard: Date?
     /// Agent runs from every Mac that syncs them, most pressing first (`RunMerge`).
-    public var runs: [RunDigest]
-
-    public init(accounts: [MergedAccount] = [], devices: [DeviceInfo] = [], unreadable: Int = 0, tooNew: Int = 0, lastHeard: Date? = nil,
-                runs: [RunDigest] = []) {
-        self.accounts = accounts; self.devices = devices; self.unreadable = unreadable; self.tooNew = tooNew; self.lastHeard = lastHeard
-        self.runs = runs
-    }
+    public var runs: [RunDigest] = []
 
     public func account(_ id: String) -> MergedAccount? { accounts.first { $0.id == id } }
     public func device(_ id: String) -> DeviceInfo? { devices.first { $0.id == id } }

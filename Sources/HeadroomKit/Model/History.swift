@@ -34,31 +34,28 @@ public struct HistoryStore: Codable, Sendable, Hashable {
         for window in reading.windows where window.kind != .session {
             guard let resetsAt = window.resetsAt else { continue }
             let isHeadline = window.id == reading.headline?.id
-            if var current = acct.windows[window.id] {
-                if resetsAt.timeIntervalSince(current.resetsAt) > 3600 {
-                    // The window rolled over. Early when it happened well before the old reset time.
-                    let early = now < current.resetsAt.addingTimeInterval(-3600)
-                    if isHeadline {
-                        acct.weeks.append(current.close(endedAt: early ? now : current.resetsAt, early: early,
-                                                        sessionHits: acct.sessionHitsThisWindow, plan: acct.planThisWindow ?? plan))
-                        if acct.weeks.count > Self.maxWeeks { acct.weeks.removeFirst(acct.weeks.count - Self.maxWeeks) }
-                        acct.sessionHitsThisWindow = 0
-                        acct.earlyResetAt = early ? now : nil
-                        acct.tracker = nil
-                        acct.planThisWindow = plan
-                    }
-                    current = WindowHistory(id: window.id, resetsAt: resetsAt, duration: window.effectiveDuration)
-                } else if abs(resetsAt.timeIntervalSince(current.resetsAt)) > 1 {
-                    current.resetsAt = resetsAt // jitter in the reported reset time
+            var current = acct.windows[window.id]
+            if let old = current, resetsAt.timeIntervalSince(old.resetsAt) > 3600 {
+                // The window rolled over. Early when it happened well before the old reset time.
+                let early = now < old.resetsAt.addingTimeInterval(-3600)
+                if isHeadline {
+                    acct.weeks.append(old.close(endedAt: early ? now : old.resetsAt, early: early,
+                                                sessionHits: acct.sessionHitsThisWindow, plan: acct.planThisWindow ?? plan))
+                    if acct.weeks.count > Self.maxWeeks { acct.weeks.removeFirst(acct.weeks.count - Self.maxWeeks) }
+                    acct.sessionHitsThisWindow = 0
+                    acct.earlyResetAt = early ? now : nil
+                    acct.tracker = nil
+                    acct.planThisWindow = plan
                 }
-                current.append(UsageSample(time: now, used: window.used))
-                acct.windows[window.id] = current
-            } else {
-                var fresh = WindowHistory(id: window.id, resetsAt: resetsAt, duration: window.effectiveDuration)
-                fresh.append(UsageSample(time: now, used: window.used))
-                acct.windows[window.id] = fresh
-                if isHeadline, acct.planThisWindow == nil { acct.planThisWindow = plan }
+                current = nil
+            } else if let old = current {
+                if abs(resetsAt.timeIntervalSince(old.resetsAt)) > 1 { current?.resetsAt = resetsAt } // jitter in the reported reset time
+            } else if isHeadline, acct.planThisWindow == nil {
+                acct.planThisWindow = plan
             }
+            var history = current ?? WindowHistory(id: window.id, resetsAt: resetsAt, duration: window.effectiveDuration)
+            history.append(UsageSample(time: now, used: window.used))
+            acct.windows[window.id] = history
         }
         // Drop windows the provider stopped reporting.
         let live = Set(reading.windows.map(\.id))
@@ -133,27 +130,26 @@ public struct AccountHistory: Codable, Sendable, Hashable {
 
     /// The smoothed state to show for each long window, by id.
     public var shownStates: [String: PacingState] {
-        var out: [String: PacingState] = [:]
-        if let headlineID, let shown = tracker?.shown { out[headlineID] = shown }
-        for (id, t) in modelTrackers { if let shown = t.shown { out[id] = shown } }
+        var out = modelTrackers.compactMapValues(\.shown)
+        if let headlineID, out[headlineID] == nil { out[headlineID] = tracker?.shown }
         return out
     }
 
     // State saved before sessions (and, later, model limits) were tracked lacks their keys.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        windows = try c.decode([String: WindowHistory].self, forKey: .windows)
-        weeks = try c.decode([WeekRecord].self, forKey: .weeks)
-        headlineID = try c.decodeIfPresent(String.self, forKey: .headlineID)
-        sessionHitsThisWindow = try c.decodeIfPresent(Int.self, forKey: .sessionHitsThisWindow) ?? 0
-        lastBlockedSessionReset = try c.decodeIfPresent(Date.self, forKey: .lastBlockedSessionReset)
-        earlyResetAt = try c.decodeIfPresent(Date.self, forKey: .earlyResetAt)
-        planThisWindow = try c.decodeIfPresent(String.self, forKey: .planThisWindow)
-        tracker = try c.decodeIfPresent(PacingTracker.self, forKey: .tracker)
-        modelTrackers = try c.decodeIfPresent([String: PacingTracker].self, forKey: .modelTrackers) ?? [:]
-        modelUse = try c.decodeIfPresent([String: LimitUse.Memory].self, forKey: .modelUse) ?? [:]
-        session = try c.decodeIfPresent(WindowHistory.self, forKey: .session)
-        sessions = try c.decodeIfPresent([SessionRecord].self, forKey: .sessions) ?? []
+        windows = try c.required(.windows)
+        weeks = try c.required(.weeks)
+        headlineID = try c.optional(.headlineID)
+        sessionHitsThisWindow = try c.optional(.sessionHitsThisWindow) ?? 0
+        lastBlockedSessionReset = try c.optional(.lastBlockedSessionReset)
+        earlyResetAt = try c.optional(.earlyResetAt)
+        planThisWindow = try c.optional(.planThisWindow)
+        tracker = try c.optional(.tracker)
+        modelTrackers = try c.optional(.modelTrackers) ?? [:]
+        modelUse = try c.optional(.modelUse) ?? [:]
+        session = try c.optional(.session)
+        sessions = try c.optional(.sessions) ?? []
     }
 
     /// Finished sessions that reset after `since`, including one that ran out but isn't closed yet, oldest first.
@@ -178,30 +174,23 @@ public struct SessionRecord: Codable, Sendable, Hashable {
     public var peakUsed: Double
     public var hitLimitAt: Date?
     /// True for the session still running (never stored).
-    public var inProgress: Bool
+    public var inProgress = false
     /// How the session filled up; kept for about a day (`HistoryStore.sessionTrailSpan`), empty after.
-    public var samples: [UsageSample]
-
-    public init(start: Date, resetsAt: Date, peakUsed: Double, hitLimitAt: Date?, inProgress: Bool = false, samples: [UsageSample] = []) {
-        self.start = start; self.resetsAt = resetsAt; self.peakUsed = peakUsed; self.hitLimitAt = hitLimitAt; self.inProgress = inProgress
-        self.samples = samples
-    }
-
-    // Sessions saved before samples were kept have no `samples` key.
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        start = try c.decode(Date.self, forKey: .start)
-        resetsAt = try c.decode(Date.self, forKey: .resetsAt)
-        peakUsed = try c.decode(Double.self, forKey: .peakUsed)
-        hitLimitAt = try c.decodeIfPresent(Date.self, forKey: .hitLimitAt)
-        inProgress = try c.decodeIfPresent(Bool.self, forKey: .inProgress) ?? false
-        samples = try c.decodeIfPresent([UsageSample].self, forKey: .samples) ?? []
-    }
+    public var samples: [UsageSample] = []
 
     public var hitLimit: Bool { hitLimitAt != nil || peakUsed >= 1 }
 
     /// How long before its reset the session ran out.
     public var cutShort: TimeInterval? { hitLimitAt.map { max(0, resetsAt.timeIntervalSince($0)) } }
+}
+
+extension SessionRecord {
+    // Sessions saved before samples were kept have no `samples` key.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(start: try c.required(.start), resetsAt: try c.required(.resetsAt), peakUsed: try c.required(.peakUsed),
+                  hitLimitAt: try c.optional(.hitLimitAt), inProgress: try c.optional(.inProgress) ?? false, samples: try c.optional(.samples) ?? [])
+    }
 }
 
 public struct WindowHistory: Codable, Sendable, Hashable {

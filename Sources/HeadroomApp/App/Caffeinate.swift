@@ -4,33 +4,17 @@ import Foundation
 enum AwakeMode: String, CaseIterable, Sendable {
     case display, idle, disk, system, user
 
-    var flag: String {
-        switch self {
-        case .display: "-d"
-        case .idle: "-i"
-        case .disk: "-m"
-        case .system: "-s"
-        case .user: "-u"
-        }
-    }
+    var flag: String { words.flag }
+    var title: String { words.title }
+    var help: String { words.help }
 
-    var title: String {
+    private var words: (flag: String, title: String, help: String) {
         switch self {
-        case .display: "Display sleep"
-        case .idle: "Idle sleep"
-        case .disk: "Disk sleep"
-        case .system: "System sleep (on power adapter)"
-        case .user: "Declare user active"
-        }
-    }
-
-    var help: String {
-        switch self {
-        case .display: "Keeps the display from sleeping."
-        case .idle: "Keeps the Mac from sleeping when idle. This is caffeinate's default."
-        case .disk: "Keeps the disk from idle sleeping."
-        case .system: "Keeps the Mac from sleeping at all. Only applies while on AC power."
-        case .user: "Turns the display on as if you'd touched the Mac, and keeps it from idle sleeping."
+        case .display: ("-d", "Display sleep", "Keeps the display from sleeping.")
+        case .idle: ("-i", "Idle sleep", "Keeps the Mac from sleeping when idle. This is caffeinate's default.")
+        case .disk: ("-m", "Disk sleep", "Keeps the disk from idle sleeping.")
+        case .system: ("-s", "System sleep (on power adapter)", "Keeps the Mac from sleeping at all. Only applies while on AC power.")
+        case .user: ("-u", "Declare user active", "Turns the display on as if you'd touched the Mac, and keeps it from idle sleeping.")
         }
     }
 }
@@ -65,14 +49,11 @@ enum AwakeDuration: Int, CaseIterable, Sendable {
 /// on is saved, so it comes back on at the next launch for whatever time is left.
 @MainActor
 final class Caffeinate {
-    static let executable = URL(fileURLWithPath: "/usr/bin/caffeinate")
-
     private let settings: AppSettings
     private var process: Process?
     private(set) var modes: Set<AwakeMode> = []
     /// When the current run ends on its own; nil while off or running indefinitely.
     private(set) var until: Date?
-    var onChange: (() -> Void)?
 
     var isOn: Bool { process != nil }
 
@@ -80,36 +61,25 @@ final class Caffeinate {
         self.settings = settings
     }
 
-    static func arguments(modes: Set<AwakeMode>, until: Date?, now: Date = Date(), pid: Int32 = getpid()) -> [String] {
-        var args = AwakeMode.allCases.filter(modes.contains).map(\.flag)
-        if let until { args += ["-t", String(max(1, Int(until.timeIntervalSince(now).rounded(.up))))] }
-        return args + ["-w", String(pid)]
-    }
-
     /// At launch: turns back on if it was on when Headroom last quit and its time hasn't run out.
-    func restore(now: Date = Date()) {
-        guard settings.awakeActive else { return }
-        let until = settings.awakeUntil
-        if let until, until <= now { settings.awakeActive = false; return }
-        start(modes: settings.awakeModes, until: until)
+    func restore() {
+        if settings.awakeActive { start(modes: settings.awakeModes, until: settings.awakeUntil) }
     }
 
     /// Starts (or restarts) with these assertions until `until` (nil = until turned off).
     func start(modes: Set<AwakeMode>, until: Date?) {
         end()
-        if let until, until <= Date() { saveOff(); onChange?(); return }
+        let left = until.map { $0.timeIntervalSinceNow }
+        if let left, left <= 0 { return save(on: false) }
         let process = Process()
-        process.executableURL = Self.executable
-        process.arguments = Self.arguments(modes: modes, until: until)
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/caffeinate")
+        process.arguments = AwakeMode.allCases.filter(modes.contains).map(\.flag)
+            + (left.map { ["-t", String(max(1, Int($0.rounded(.up))))] } ?? []) + ["-w", String(getpid())]
         process.terminationHandler = { [weak self] p in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     // Ran out (or was killed): off for good. A stop or restart has already let go of `p`.
-                    guard let self, self.process === p else { return }
-                    self.process = nil
-                    self.until = nil
-                    self.saveOff()
-                    self.onChange?()
+                    if let self, self.process === p { self.stop() }
                 }
             }
         }
@@ -118,21 +88,18 @@ final class Caffeinate {
             self.process = process
             self.modes = modes
             self.until = until
-            settings.awakeActive = true
-            settings.awakeUntil = until
+            save(on: true)
         } catch {
             diag.error("caffeinate failed to start")
-            saveOff()
+            save(on: false)
         }
-        onChange?()
     }
 
     /// Turned off by the user: stays off at the next launch.
     func stop() {
         guard isOn else { return }
         end()
-        saveOff()
-        onChange?()
+        save(on: false)
     }
 
     /// Quitting: ends caffeinate now but keeps it on for the next launch.
@@ -145,8 +112,8 @@ final class Caffeinate {
         if process.isRunning { process.terminate() }
     }
 
-    private func saveOff() {
-        settings.awakeActive = false
-        settings.awakeUntil = nil
+    private func save(on: Bool) {
+        settings.awakeActive = on
+        settings.awakeUntil = until
     }
 }

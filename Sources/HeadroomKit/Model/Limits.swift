@@ -96,9 +96,6 @@ public struct PlanInfo: Codable, Sendable, Hashable {
         self.isEnterprise = isEnterprise
         self.monthlyPriceUSD = monthlyPriceUSD
     }
-
-    /// Weekly share of the monthly price (12 months over 52 weeks).
-    public var weeklyPriceUSD: Double? { monthlyPriceUSD.map { $0 * 12 / 52 } }
 }
 
 public enum ReadingSource: String, Codable, Sendable, Hashable {

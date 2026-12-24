@@ -1,4 +1,5 @@
 import Foundation
+import HeadroomCore
 import HeadroomKit
 
 /// Folds the task event files of the last week into `tasks.json`, with long observed runs
@@ -14,28 +15,23 @@ actor TaskFeedWriter {
     /// Unfinished runs quiet for longer are left as last folded.
     static let liveWindow: TimeInterval = 86400
 
-    struct Cached {
-        var signature: [Double]
-        var run: TaskRun?
-        var newest: Double
-    }
-
-    let home: URL
+    private let home: URL
     private let now: @Sendable () -> Date
     private let pid: Int32
     /// False for a one-off scan while the app keeps the file.
     private let writes: Bool
-    private var cache: [String: Cached] = [:]
+    private var cache: [String: (files: Files, run: TaskRun?)] = [:]
     /// The events of the runs read last time: live ones, read again on every refresh.
     private var reader = TaskJournalReader()
-    private var lastBody: Data?
+    private var file: FeedOutlet<TasksFeed>
     private var lastRuns: [TaskRun]?
-    private var prunedAt: Date = .distantPast
+    private var prunedAt = Date.distantPast
     /// Folds done since launch, for tests and diagnostics.
     private(set) var folds = 0
 
     init(home: URL, pid: Int32 = getpid(), writes: Bool = true, now: @escaping @Sendable () -> Date = { Date() }) {
         self.home = home
+        file = FeedOutlet(TasksFile.url(home: home), mode: 0o600, stamp: \.generatedAt)
         self.pid = pid
         self.writes = writes
         self.now = now
@@ -60,25 +56,23 @@ actor TaskFeedWriter {
             prune(files, before: since)
         }
         cache = cache.filter { files[$0.key].map { $0.newest >= since } ?? false }
+        func fold(_ run: String, _ events: [TaskEvent], tokensPerEffortUnit: Double? = nil) {
+            cache[run]?.run = TaskFold.fold(events, now: now, staleAfter: staleAfter, tokensPerEffortUnit: tokensPerEffortUnit).first
+            folds += 1
+        }
 
         var events: [String: [TaskEvent]] = [:]
         for (run, f) in files where f.newest >= since {
             let c = cache[run]
             let live = c?.run.map { !$0.state.isTerminal && now.timeIntervalSince($0.updatedAt) < Self.liveWindow } ?? true
-            guard c?.signature != f.signature || live else { continue }
+            guard c?.files != f || live else { continue }
             events[run] = reader.read(run: run, home: home)
-            cache[run] = Cached(signature: f.signature, run: nil, newest: f.newest)
+            cache[run] = (f, nil)
         }
         reader.keep(only: Set(events.keys))
-        for (run, list) in events {
-            cache[run]?.run = TaskFold.fold(list, now: now, staleAfter: staleAfter).first
-            folds += 1
-        }
+        for (run, list) in events { fold(run, list) }
         if let tpu = TaskFold.tokensPerEffortUnit(cache.values.compactMap(\.run)) {
-            for (run, list) in events where cache[run]?.run.map({ !$0.state.isTerminal }) == true {
-                cache[run]?.run = TaskFold.fold(list, now: now, staleAfter: staleAfter, tokensPerEffortUnit: tpu).first
-                folds += 1
-            }
+            for (run, list) in events where cache[run]?.run?.state.isTerminal == false { fold(run, list, tokensPerEffortUnit: tpu) }
         }
         let runs = cache.values.compactMap(\.run).filter { !hidden.contains($0.id) && $0.updatedAt.timeIntervalSince1970 >= since }
             .map { TaskLimits.adjust(TaskCompaction.compact($0, now: now), providers: providers, spend: spend, now: now, calendar: calendar, locale: locale) }
@@ -86,42 +80,24 @@ actor TaskFeedWriter {
         return Result(runs: runs.sortedForDisplay(), wrote: writes && write(TasksFeed(generatedAt: now, writerPID: pid, runs: runs)))
     }
 
-    /// Writes atomically, and only when the content apart from `generated_at` differs from what's on disk.
+    /// Writes only when the content apart from `generated_at` differs from what's on disk.
     private func write(_ feed: TasksFeed) -> Bool {
         // Cheaper than encoding a large feed to find it's the same.
-        if lastBody != nil, feed.runs == lastRuns { return false }
-        var body = feed
-        body.generatedAt = .distantPast
-        guard let encoded = try? TasksFile.encoder().encode(body) else { return false }
-        let url = TasksFile.url(home: home)
-        if lastBody == nil, var onDisk = TasksFile.read(from: url) {
-            onDisk.generatedAt = .distantPast
-            lastBody = try? TasksFile.encoder().encode(onDisk)
-        }
-        guard encoded != lastBody, let data = try? TasksFile.encoder().encode(feed) else {
-            lastRuns = feed.runs
-            return false
-        }
-        let dir = url.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let tmp = dir.appendingPathComponent(".tasks.\(getpid()).tmp")
-        guard (try? data.write(to: tmp)) != nil else { return false }
-        chmod(tmp.path, 0o600)
-        guard rename(tmp.path, url.path) == 0 else {
-            try? FileManager.default.removeItem(at: tmp)
-            return false
-        }
-        lastBody = encoded
+        if feed.runs == lastRuns { return false }
+        // After a restart the file may already say this.
+        if lastRuns == nil { file.resume() }
+        guard let wrote = try? file.write(feed) else { return false }
         lastRuns = feed.runs
-        return true
+        return wrote
     }
 
-    struct Files {
+    /// Size and modification time of a run's journal, then of its observed file.
+    struct Files: Equatable {
         var signature: [Double] = [0, 0, 0, 0]
-        var newest: Double = 0
+        var newest: Double { max(signature[1], signature[3]) }
     }
 
-    /// Each run's event files: size and modification time of the journal, then the observed file.
+    /// Each run's event files.
     private func listing() -> [String: Files] {
         var out: [String: Files] = [:]
         for (i, stream) in TaskJournal.Stream.allCases.enumerated() {
@@ -130,13 +106,9 @@ actor TaskFeedWriter {
             for name in names where name.hasSuffix(".jsonl") {
                 var st = stat()
                 guard stat(dir.appendingPathComponent(name).path, &st) == 0 else { continue }
-                let m = Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1e9
-                let run = String(name.dropLast(6))
-                var f = out[run] ?? Files()
-                f.signature[i * 2] = Double(st.st_size)
-                f.signature[i * 2 + 1] = m
-                f.newest = max(f.newest, m)
-                out[run] = f
+                out[String(name.dropLast(6)), default: Files()].signature.replaceSubrange(i * 2...i * 2 + 1, with: [
+                    Double(st.st_size), Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1e9,
+                ])
             }
         }
         return out

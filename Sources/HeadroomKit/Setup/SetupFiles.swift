@@ -59,11 +59,7 @@ enum HookHeartbeat {
     static func read(store: URL) -> [String: Date] {
         guard let data = try? Data(contentsOf: url(store: store)),
               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return [:] }
-        var out: [String: Date] = [:]
-        for (k, v) in obj {
-            if let s = v as? String, let d = ISO8601DateFormatter.headroomEventDate(s) { out[k] = d }
-        }
-        return out
+        return obj.compactMapValues { ($0 as? String).flatMap(ISO8601DateFormatter.headroomEventDate) }
     }
 
     /// Skips the write when the last beat is under 5 seconds old: hooks fire in bursts.

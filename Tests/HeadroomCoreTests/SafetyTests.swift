@@ -12,28 +12,25 @@ import HeadroomKit
         #expect(CodexNotification.allCases.map(\.rawValue) == ["initialized"])
     }
 
+    private func request(_ method: CodexMethod) throws -> [String: Any] {
+        try #require(try JSONSerialization.jsonObject(with: CodexRequest.encode(method, id: 1)) as? [String: Any])
+    }
+
     @Test func encodedRequestsUseOnlyAllowlistedMethods() throws {
-        var methods = Set<String>()
-        for (i, m) in CodexMethod.allCases.enumerated() {
-            let obj = try #require(try JSONSerialization.jsonObject(with: CodexRequest.encode(m, id: i)) as? [String: Any])
-            methods.insert(obj["method"] as? String ?? "")
-            #expect(obj["jsonrpc"] == nil)
-        }
-        #expect(methods == ["initialize", "account/read", "account/rateLimits/read"])
+        let requests = try CodexMethod.allCases.map(request)
+        #expect(requests.allSatisfy { $0["jsonrpc"] == nil })
+        #expect(Set(requests.map { $0["method"] as? String }) == ["initialize", "account/read", "account/rateLimits/read"])
     }
 
     @Test func accountReadNeverAsksForATokenRefresh() throws {
-        let obj = try #require(try JSONSerialization.jsonObject(with: CodexRequest.encode(.accountRead, id: 2)) as? [String: Any])
-        let params = try #require(obj["params"] as? [String: Any])
+        let params = try #require(try request(.accountRead)["params"] as? [String: Any])
         #expect(params["refreshToken"] as? Bool == false)
         #expect(params.keys.sorted() == ["refreshToken"])
     }
 
     @Test func rateLimitsReadNeverOptsIntoLunaReserve() throws {
-        let raw = String(decoding: CodexRequest.encode(.rateLimitsRead, id: 3), as: UTF8.self)
-        #expect(!raw.contains("supportsLunaReserve"))
-        let obj = try #require(try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any])
-        #expect((obj["params"] as? [String: Any])?.keys.sorted() == ["excludeResetCreditDetails"])
+        #expect(!String(decoding: CodexRequest.encode(.rateLimitsRead, id: 3), as: UTF8.self).contains("supportsLunaReserve"))
+        #expect((try request(.rateLimitsRead)["params"] as? [String: Any])?.keys.sorted() == ["excludeResetCreditDetails"])
     }
 
     @Test func fullExchangeSendsNothingElse() async {
@@ -98,35 +95,32 @@ import HeadroomKit
 
     @Test func hostAllowlist() {
         #expect(HostAllowlist.hosts == ["api.anthropic.com", "status.claude.com", "status.openai.com"])
-        #expect(HostAllowlist.isAllowed(URL(string: "https://api.anthropic.com/api/oauth/usage")))
-        #expect(HostAllowlist.isAllowed(URL(string: "https://status.openai.com/api/v2/summary.json")))
-        #expect(!HostAllowlist.isAllowed(URL(string: "http://api.anthropic.com/api/oauth/usage")))
-        #expect(!HostAllowlist.isAllowed(URL(string: "https://api.openai.com/v1/responses")))
-        #expect(!HostAllowlist.isAllowed(URL(string: "https://api.anthropic.com.evil.example/")))
-        #expect(!HostAllowlist.isAllowed(URL(string: "https://chatgpt.com/backend-api/")))
+        for (url, allowed) in [
+            ("https://api.anthropic.com/api/oauth/usage", true), ("https://status.openai.com/api/v2/summary.json", true),
+            ("http://api.anthropic.com/api/oauth/usage", false), ("https://api.openai.com/v1/responses", false),
+            ("https://api.anthropic.com.evil.example/", false), ("https://chatgpt.com/backend-api/", false),
+        ] {
+            #expect(HostAllowlist.isAllowed(URL(string: url)) == allowed, "\(url)")
+        }
     }
 
     @Test func realTransportRefusesOtherHostsBeforeSending() async {
-        let transport = URLSessionTransport()
-        await #expect(throws: HTTPTransportError.hostNotAllowed("example.com")) {
-            _ = try await transport.get(URL(string: "https://example.com/")!, headers: [:], timeout: 1)
-        }
-        await #expect(throws: HTTPTransportError.hostNotAllowed("api.openai.com")) {
-            _ = try await transport.get(URL(string: "https://api.openai.com/v1/messages")!, headers: [:], timeout: 1)
+        for (host, path) in [("example.com", "/"), ("api.openai.com", "/v1/messages")] {
+            await #expect(throws: HTTPTransportError.hostNotAllowed(host)) {
+                _ = try await URLSessionTransport().get(URL(string: "https://" + host + path)!, headers: [:], timeout: 1)
+            }
         }
     }
 
     @Test func redirectsOffTheAllowlistAreRefused() async throws {
-        let delegate = AllowlistDelegate()
-        let session = URLSession(configuration: .ephemeral)
-        let task = session.dataTask(with: URL(string: "https://api.anthropic.com/")!)
-        let response = try #require(HTTPURLResponse(url: URL(string: "https://api.anthropic.com/")!, statusCode: 302, httpVersion: nil, headerFields: nil))
-        let off = await delegate.urlSession(session, task: task, willPerformHTTPRedirection: response,
-                                            newRequest: URLRequest(url: URL(string: "https://tracker.example/x")!))
-        #expect(off == nil)
-        let on = await delegate.urlSession(session, task: task, willPerformHTTPRedirection: response,
-                                           newRequest: URLRequest(url: URL(string: "https://status.claude.com/x")!))
-        #expect(on != nil)
+        let delegate = AllowlistDelegate(), session = URLSession(configuration: .ephemeral), from = URL(string: "https://api.anthropic.com/")!
+        let task = session.dataTask(with: from)
+        let response = try #require(HTTPURLResponse(url: from, statusCode: 302, httpVersion: nil, headerFields: nil))
+        func redirect(to url: String) async -> URLRequest? {
+            await delegate.urlSession(session, task: task, willPerformHTTPRedirection: response, newRequest: URLRequest(url: URL(string: url)!))
+        }
+        #expect(await redirect(to: "https://tracker.example/x") == nil)
+        #expect(await redirect(to: "https://status.claude.com/x") != nil)
         task.cancel()
         session.invalidateAndCancel()
     }

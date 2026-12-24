@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 @testable import HeadroomApp
-import HeadroomKit
+@testable import HeadroomKit
 
 @Suite struct RunActionsTests {
     let session = "2f6c1a3e-8d1b-4c55-9a43-0e6f4b9d7a21"

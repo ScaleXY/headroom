@@ -9,135 +9,54 @@ public struct Verdict: Codable, Sendable, Hashable {
     public var multipleText: String
     public var primary: String
     public var secondary: String
-
-    public init(state: PacingState, title: String, multipleText: String, primary: String, secondary: String) {
-        self.state = state
-        self.title = title
-        self.multipleText = multipleText
-        self.primary = primary
-        self.secondary = secondary
-    }
 }
 
 public enum VerdictWriter {
     /// Builds the verdict. Pass `state` to describe a tracker-smoothed state; it defaults to the analysis.
-    public static func verdict(
-        for a: PacingAnalysis,
-        window: LimitWindow,
-        now: Date,
-        calendar: Calendar,
-        locale: Locale,
-        state: PacingState? = nil
-    ) -> Verdict {
+    public static func verdict(for a: PacingAnalysis, window: LimitWindow, now: Date, calendar: Calendar, locale: Locale,
+                               state: PacingState? = nil) -> Verdict {
         let state = state ?? a.state
         let period = a.isMonthly ? "month" : "week"
-        let chip = multipleText(a.multiple)
-
-        if a.rule == .exhausted {
-            return Verdict(
-                state: .veryTight,
-                title: "Limit reached",
-                multipleText: chip,
-                primary: (a.isMonthly ? "Monthly" : "Weekly") + " limit reached.",
-                secondary: "Back " + TimeFormat.dayAndClock(a.resetsAt, now: now, calendar: calendar, locale: locale) + "."
-            )
+        func say(_ primary: String, _ secondary: String, state: PacingState = state, title: String? = nil) -> Verdict {
+            Verdict(state: state, title: title ?? state.title, multipleText: multipleText(a.multiple), primary: primary, secondary: secondary)
         }
-
+        if a.rule == .exhausted {
+            return say((a.isMonthly ? "Monthly" : "Weekly") + " limit reached.",
+                       "Back " + TimeFormat.dayAndClock(a.resetsAt, now: now, calendar: calendar, locale: locale) + ".", state: .veryTight, title: "Limit reached")
+        }
         let renewDay = reachPhrase(a.resetsAt, now: now, calendar: calendar, locale: locale)
-
+        let weekday = { TimeFormat.weekdayOrDay($0, now: now, calendar: calendar, locale: locale) }
+        let dayTime = { TimeFormat.shortDayTime($0, now: now, calendar: calendar, locale: locale) }
         // A heavy stretch right now runs out well before the 24-hour average says: lead with it,
         // as the glide does, and give the longer view underneath.
         if let runOut = a.recentRunOut {
-            let early = a.resetsAt.timeIntervalSince(runOut)
-            let longer: String
-            if let dayRunOut = a.projectedRunOut, dayRunOut < a.resetsAt {
-                longer = "At today's rate it lasts to " + TimeFormat.weekdayOrDay(dayRunOut, now: now, calendar: calendar, locale: locale) + "."
-            } else {
-                longer = "At today's rate it lasts to \(renewDay)."
-            }
-            return Verdict(
-                state: state,
-                title: state.title,
-                multipleText: chip,
-                primary: "At this rate you run out " + TimeFormat.shortDayTime(runOut, now: now, calendar: calendar, locale: locale) + ", \(TimeFormat.spokenSpan(early)) early.",
-                secondary: longer
-            )
+            let lasts = a.projectedRunOut.flatMap { $0 < a.resetsAt ? weekday($0) : nil } ?? renewDay
+            return say("At this rate you run out \(dayTime(runOut)), \(TimeFormat.spokenSpan(a.resetsAt.timeIntervalSince(runOut))) early.",
+                       "At today's rate it lasts to \(lasts).")
         }
-
+        let early = a.resetsAt.timeIntervalSince(a.evenRunOut)
         switch state {
         case .plenty:
-            let primary = "Spend it before it renews " + TimeFormat.relative(a.resetsAt, now: now, calendar: calendar, locale: locale) + "."
-            let secondary: String
-            if let unused = a.projectedUnusedAtReset {
-                secondary = "At today's rate, \(percent(unused)) renews unused."
-            } else {
-                secondary = "\(percent(a.remaining)) left with \(TimeFormat.spokenSpan(a.timeLeft)) to go."
-            }
-            return Verdict(state: state, title: state.title, multipleText: chip, primary: primary, secondary: secondary)
-
+            return say("Spend it before it renews " + TimeFormat.relative(a.resetsAt, now: now, calendar: calendar, locale: locale) + ".",
+                       a.projectedUnusedAtReset.map { "At today's rate, \(percent($0)) renews unused." }
+                           ?? "\(percent(a.remaining)) left with \(TimeFormat.spokenSpan(a.timeLeft)) to go.")
         case .onPace:
-            return Verdict(
-                state: state,
-                title: state.title,
-                multipleText: chip,
-                primary: "Roughly on track for the \(period).",
-                secondary: "At this rate it lasts to renewal."
-            )
-
-        case .tight:
-            // A held state can outlive its numbers: only a run-out that comes before renewal is "early".
-            if (a.rule == .projection || a.rawState < .tight), let runOut = a.projectedRunOut, runOut < a.resetsAt,
-               let burn = a.burnPerHour, burn > 0 {
-                let early = a.resetsAt.timeIntervalSince(runOut)
-                let ease = easeOff(required: a.requiredBurnPerHour, current: burn)
-                return Verdict(
-                    state: state,
-                    title: state.title,
-                    multipleText: chip,
-                    primary: "Runs out " + TimeFormat.weekdayOrDay(runOut, now: now, calendar: calendar, locale: locale) + " at today's rate.",
-                    secondary: "\(TimeFormat.spokenSpan(early)) early · ease off ~\(ease)% to reach \(renewDay)."
-                )
-            }
-            let early = a.resetsAt.timeIntervalSince(a.evenRunOut)
-            // S is ∞ in the last hour: there's no percent to ease off by.
-            guard early > 0, a.multiple.isFinite else {
-                return Verdict(
-                    state: state,
-                    title: state.title,
-                    multipleText: chip,
-                    primary: "Just off track for the \(period).",
-                    secondary: "Ease off a little to reach \(renewDay)."
-                )
-            }
-            let ease = max(5, roundToFive((1 - a.multiple) * 100))
-            return Verdict(
-                state: state,
-                title: state.title,
-                multipleText: chip,
-                primary: "An even rate runs out " + TimeFormat.shortDayTime(a.evenRunOut, now: now, calendar: calendar, locale: locale) + ", \(TimeFormat.spokenSpan(early)) early.",
-                secondary: "Ease off about \(ease)% to reach \(renewDay)."
-            )
-
-        case .veryTight:
-            let early = a.resetsAt.timeIntervalSince(a.evenRunOut)
+            return say("Roughly on track for the \(period).", "At this rate it lasts to renewal.")
+        // A held state can outlive its numbers: only a run-out that comes before renewal is "early".
+        case .tight where a.rule == .projection || a.rawState < .tight:
+            guard let runOut = a.projectedRunOut, runOut < a.resetsAt, let burn = a.burnPerHour, burn > 0 else { fallthrough }
+            let ease = easeOff(required: a.requiredBurnPerHour, current: burn)
+            return say("Runs out \(weekday(runOut)) at today's rate.",
+                       "\(TimeFormat.spokenSpan(a.resetsAt.timeIntervalSince(runOut))) early · ease off ~\(ease)% to reach \(renewDay).")
+        case .tight, .veryTight:
             // The state last shown for a reading that has since gone stale: S has recovered past 1,
             // or is ∞ (last hour, renewal passed), and would trap as a percent.
-            guard early > 0, a.multiple.isFinite else {
-                return Verdict(
-                    state: state,
-                    title: state.title,
-                    multipleText: chip,
-                    primary: "Just off track for the \(period).",
-                    secondary: "Ease off a little to reach \(renewDay)."
-                )
+            guard early > 0, a.multiple.isFinite else { return say("Just off track for the \(period).", "Ease off a little to reach \(renewDay).") }
+            let span = "\(dayTime(a.evenRunOut)), \(TimeFormat.spokenSpan(early)) early."
+            if state == .tight {
+                return say("An even rate runs out " + span, "Ease off about \(max(5, roundToFive((1 - a.multiple) * 100)))% to reach \(renewDay).")
             }
-            return Verdict(
-                state: state,
-                title: state.title,
-                multipleText: chip,
-                primary: "At an even rate you run out " + TimeFormat.shortDayTime(a.evenRunOut, now: now, calendar: calendar, locale: locale) + ", \(TimeFormat.spokenSpan(early)) early.",
-                secondary: "Slow to about \(fractionPhrase(a.multiple)) your usual rate."
-            )
+            return say("At an even rate you run out " + span, "Slow to about \(fractionPhrase(a.multiple)) your usual rate.")
         }
     }
 

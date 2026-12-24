@@ -1,165 +1,110 @@
 import AppKit
 import HeadroomKit
-import HeadroomPresent
 
 /// Past weeks (redesign §5): each renewal week as a little level meter of 8 cells, lit for the
 /// share used, in the provider's tone. A week that ran out is rose; this week is dimmer with a
 /// dashed outline, and its projection is outlined above it.
-@MainActor
-enum PastWeeksRenderer {
-    static let sectionHeaderHeight: CGFloat = 30
-    static let cells = 8
-
-    static func drawSectionHeader(x: CGFloat, y: CGFloat, width: CGFloat, theme: Theme, ctx: CGContext) {
-        let mid = y + 14
-        Text("Past weeks", F.sf(15, 650), theme.ink, kern: -0.15).draw(x: x + 3, capCenter: mid, in: ctx)
-        Text("used by each renewal", F.sf(11.5, 500), theme.muted).draw(x: x + width - 3, capCenter: mid, align: .right, in: ctx)
-    }
-
-    /// Lit cells for a share used: rounded, at least one for any real use, all of them when it ran out.
-    static func litCells(used: Double, ranOut: Bool, cells n: Int = cells) -> Int {
-        if ranOut { return n }
-        let u = min(max(used, 0), 1)
-        return min(n, max(Int((u * Double(n)).rounded()), u >= 0.03 ? 1 : 0))
-    }
-
-    static func chipColor(_ dot: PastWeeksModel.ChipDot, theme: Theme) -> NSColor {
-        switch dot {
-        case .rose: theme.rose
-        case .azure: theme.azure
-        case .spark: rgb(0x8CC2FF)
-        case .amber: theme.amber
-        case .muted: theme.ink.fade(0.4)
+extension Canvas {
+    /// The section: its title, a card per provider, and a legend once there are weeks to read.
+    func pastWeeks(_ weeks: [PastWeeksModel]) {
+        sectionTitle("Past weeks", right: "used by each renewal", F.sf(11.5, 500))
+        column(weeks, \.provider) { m in
+            card(m.provider) {
+                y += 13
+                header(m)
+                if m.collecting { collecting() } else { columns(m) }
+                y += 12
+            }
         }
+        if weeks.contains(where: { !$0.collecting }) { legend() }
     }
 
-    @discardableResult
-    static func draw(_ m: PastWeeksModel, origin: CGPoint, width: CGFloat, theme: Theme, ctx: CGContext?, out: RenderOutput? = nil) -> CGFloat {
-        let h: CGFloat = m.collecting ? 13 + 20 + 12 + 40 + 12 : 13 + 20 + 12 + 84 + 6 + 12 + 12
-        guard let ctx else { return h }
-        CardChrome.draw(CGRect(x: origin.x, y: origin.y, width: width, height: h), provider: m.provider, theme: theme, ctx: ctx)
-        let x0 = origin.x + 14, w = width - 28
-        var y = origin.y + 13
-        BrandMark.drawTile(m.provider, in: CGRect(x: x0, y: y, width: 20, height: 20), theme: theme, ctx: ctx)
-        let name = Text(m.provider.displayName, F.sf(14, 650), theme.ink, kern: -0.07)
-        name.draw(x: x0 + 20 + 8, capCenter: y + 10, in: ctx)
-        // Chips, right-aligned; the leftmost ones give way when they don't fit beside the name.
-        var cx = x0 + w
-        let minX = x0 + 20 + 8 + name.width + 10
+    private func legend() {
+        let r = take(48), color = t.hex(0xF4F4F6, 0x1C1C1E).alpha(t.isDark ? 0.48 : 0.5)
+        var left = x + 3, mid = r.minY + 21
+        func item(_ width: CGFloat, _ label: String, _ icon: (CGRect) -> Void) {
+            let label = Text(label, F.sf(11, 500), color), step = width + 5 + label.width
+            if left + step > right - 3 { (left, mid) = (x + 3, mid + 18) }
+            icon(CGRect(left, mid - 3, width, 6))
+            draw(label, x: left + width + 5, mid: mid)
+            left += step + 12
+        }
+        item(6.8, "hit 5-hour limit") { pause(color, in: $0.insetBy(dx: 0, dy: -1)) }
+        item(9, "early reset") { spark($0.insetBy(dx: 0, dy: -1.5)) }
+        item(12, "ran out (hours early)") { ctx?.fill(rounded($0, 2), t.rose) }
+        item(12, "projected") { projected($0, 0.4) }
+    }
+
+    /// The marker for an early reset.
+    private func spark(_ rect: CGRect) { glyph(.spark, rgb(0x8CC2FF), in: rect) }
+
+    /// The dashed outline of a cell that isn't used yet, just inside `cell`.
+    private func projected(_ cell: CGRect, _ ink: CGFloat) {
+        ctx?.stroke(rounded(cell.insetBy(dx: 0.4, dy: 0.4), 1.8), t.ink.fade(ink), width: 0.8, dash: [2, 1.5])
+    }
+
+    /// The provider's tile and name, with the chips right-aligned: the leftmost ones give way when they don't fit
+    /// beside the name. 12 pt under it.
+    private func header(_ m: PastWeeksModel) {
+        let r = take(20), name = Text(m.provider.displayName, F.sf(14, 650), t.ink, kern: -0.07)
+        tile(m.provider, in: r.part(width: 20))
+        draw(name, x: x + 28, mid: r.midY)
+        let dots: [PastWeeksModel.ChipDot: NSColor] = [.rose: t.rose, .azure: t.azure, .amber: t.amber, .muted: t.ink.fade(0.4)]
+        var edge = right
         for chip in m.chips.reversed() {
-            let t = Text(chip.text, F.sf(10.5, 600, tabular: true), theme.ink)
-            let cw = 7 + 5 + 5 + t.width + 7
-            guard cx - cw >= minX else { break }
-            let r = CGRect(x: cx - cw, y: y + 10 - 9, width: cw, height: 18)
-            ctx.fill(rounded(r, 7), theme.chipFill)
-            let dot = CGRect(x: r.minX + 7, y: r.midY - 2.5, width: 5, height: 5)
-            if chip.color == .spark {
-                Glyph.spark(in: dot.insetBy(dx: -1.5, dy: -1.5), color: chipColor(.spark, theme: theme), ctx: ctx)
-            } else {
-                let p = CGMutablePath(); p.addEllipse(in: dot); ctx.fill(p, chipColor(chip.color, theme: theme))
-            }
-            t.draw(x: dot.maxX + 5, capCenter: r.midY, in: ctx)
-            cx = r.minX - 5
+            let label = Text(chip.text, F.tab(10.5, 600), t.ink), width = label.width + 24, box = CGRect(edge - width, r.midY - 9, width, 18)
+            guard box.minX >= x + 38 + name.width else { break }
+            ctx?.fill(rounded(box, 7), t.chipFill)
+            if let color = dots[chip.color] { dot(x: box.minX + 7, mid: r.midY, d: 5, color) } else { spark(CGRect(box.minX + 5.5, r.midY - 4, 8, 8)) }
+            draw(label, x: box.minX + 17, mid: r.midY)
+            edge = box.minX - 5
         }
-        y += 20 + 12
-
-        if m.collecting {
-            let r = CGRect(x: x0, y: y, width: w, height: 40)
-            ctx.fill(rounded(r, 10), theme.tileFill)
-            Glyph.hourglass(in: CGRect(x: r.minX + 12, y: r.midY - 7, width: 9.8, height: 14), color: theme.muted, ctx: ctx)
-            Text("Collecting history", F.sf(12.5, 600), theme.ink).draw(x: r.minX + 32, baseline: r.minY + 17, in: ctx)
-            Text("Past weeks fill in from install. Two renewals needed.", F.sf(11, 400), theme.muted).draw(x: r.minX + 32, baseline: r.minY + 31, in: ctx)
-            return h
-        }
-
-        let n = max(m.weeks.count, 1)
-        let dividers = m.planChange == nil ? 0 : 1
-        let gap: CGFloat = 10
-        let colW = (w - gap * CGFloat(n - 1 + dividers) - CGFloat(dividers)) / CGFloat(n)
-        let colsTop = y, colTop = y + 20, colH: CGFloat = 64
-        let cellGap: CGFloat = 2
-        let cellH = (colH - cellGap * CGFloat(cells - 1)) / CGFloat(cells)
-        let unlit = theme.ink.fade(0.06)
-        var x = x0
-        var centers: [CGFloat] = []
-        for (i, week) in m.weeks.enumerated() {
-            let r = CGRect(x: x, y: colTop, width: colW, height: colH)
-            let ranOut = week.used >= 1 || week.ranOutHoursEarly != nil
-            let lit = litCells(used: week.used, ranOut: ranOut)
-            let projected = week.isCurrent ? max(lit, litCells(used: week.projected ?? week.used, ranOut: false)) : lit
-            let litColor = ranOut ? theme.rose : theme.providerTone(m.provider, CGFloat(week.isCurrent ? ProviderTone.pastWeekCurrent : ProviderTone.pastWeek))
-            for c in 0..<cells {
-                let cell = CGRect(x: r.minX, y: r.maxY - CGFloat(c + 1) * cellH - CGFloat(c) * cellGap, width: r.width, height: cellH)
-                let shape = rounded(cell, 2)
-                if c < lit {
-                    ctx.fill(shape, litColor)
-                    if week.isCurrent { ctx.stroke(rounded(cell.insetBy(dx: 0.4, dy: 0.4), 1.8), theme.ink.fade(0.6), width: 0.8, dash: [2, 1.5]) }
-                } else if c < projected {
-                    ctx.fill(shape, unlit)
-                    ctx.stroke(rounded(cell.insetBy(dx: 0.4, dy: 0.4), 1.8), theme.ink.fade(0.32), width: 0.8, dash: [2, 1.5])
-                } else {
-                    ctx.fill(shape, unlit)
-                }
-            }
-            if week.isCurrent {
-                Text("NOW", F.sf(9, 700), theme.muted, kern: 0.54).draw(x: r.midX + 0.27, baseline: colTop - 7, align: .center, in: ctx)
-            } else if let early = week.ranOutHoursEarly {
-                Text("−\(early)H", F.sf(9, 750), theme.rose, kern: 0.54).draw(x: r.midX + 0.27, baseline: colTop - 7, align: .center, in: ctx)
-            }
-            out?.add(CGRect(x: r.minX, y: colsTop, width: r.width, height: 84 + 18), tooltip: week.caption, action: .openWeek(m.provider, i))
-            centers.append(r.midX)
-            x += colW + gap
-            if let change = m.planChange, change.after == i {
-                let lx = x - gap / 2 - 0.5 + 2
-                ctx.fillLinear(CGPath(rect: CGRect(x: lx - 3, y: colsTop, width: 1, height: 84), transform: nil),
-                               [theme.isDark ? white(0.4) : black(0.3), theme.isDark ? white(0.05) : black(0.03)],
-                               from: CGPoint(x: lx, y: colsTop), to: CGPoint(x: lx, y: colsTop + 84))
-                Text(change.pill, F.sf(8.5, 700), theme.ink.fade(0.6), kern: 0.68).draw(x: lx + 2, baseline: colsTop + 7, in: ctx)
-                x += 1
-            }
-        }
-
-        // Markers under each week: ‖ 5-hour hits, ✦ early resets.
-        let my = colTop + colH + 6 + 6
-        for (i, week) in m.weeks.enumerated() {
-            var parts: [(CGFloat, (CGFloat) -> Void)] = []
-            if week.sessionHits > 0 {
-                let count = week.sessionHits > 1 ? Text("\(week.sessionHits)", F.sf(9, 650), theme.muted) : nil
-                parts.append((6.8 + (count.map { $0.width + 2 } ?? 0), { px in
-                    Glyph.pause(in: CGRect(x: px, y: my - 4, width: 6.8, height: 8), color: theme.muted, ctx: ctx)
-                    count?.draw(x: px + 6.8 + 2, capCenter: my, in: ctx)
-                }))
-            }
-            if week.earlyResets > 0 {
-                parts.append((9, { px in Glyph.spark(in: CGRect(x: px, y: my - 4.5, width: 9, height: 9), color: rgb(0x8CC2FF), ctx: ctx) }))
-            }
-            let total = parts.reduce(0) { $0 + $1.0 } + CGFloat(max(parts.count - 1, 0)) * 2
-            var px = centers[i] - total / 2
-            for part in parts { part.1(px); px += part.0 + 2 }
-        }
-        return h
+        y += 12
     }
 
-    static let legendHeight: CGFloat = 48
+    private func collecting() {
+        let r = take(40)
+        ctx?.fill(rounded(r, 10), t.tileFill)
+        glyph(.hourglass, t.muted, in: CGRect(x + 12, r.midY - 7, 9.8, 14))
+        text("Collecting history", F.sf(12.5, 600), x: x + 32, baseline: r.minY + 17)
+        text("Past weeks fill in from install. Two renewals needed.", F.sf(11, 400), t.muted, x: x + 32, baseline: r.minY + 31)
+    }
 
-    static func drawLegend(x: CGFloat, y: CGFloat, width: CGFloat, theme: Theme, ctx: CGContext) {
-        let color = theme.isDark ? rgb(0xF4F4F6, 0.48) : rgb(0x1C1C1E, 0.5)
-        let font = F.sf(11, 500)
-        var cx = x + 3, cy = y + 14 + 7
-        func item(_ iconW: CGFloat, _ label: String, _ icon: (CGFloat, CGFloat) -> Void) {
-            let t = Text(label, font, color)
-            if cx + iconW + 5 + t.width > x + width - 3 { cx = x + 3; cy += 18 }
-            icon(cx, cy)
-            t.draw(x: cx + iconW + 5, capCenter: cy, in: ctx)
-            cx += iconW + 5 + t.width + 12
-        }
-        item(6.8, "hit 5-hour limit") { px, py in Glyph.pause(in: CGRect(x: px, y: py - 4, width: 6.8, height: 8), color: color, ctx: ctx) }
-        item(9, "early reset") { px, py in Glyph.spark(in: CGRect(x: px, y: py - 4.5, width: 9, height: 9), color: rgb(0x8CC2FF), ctx: ctx) }
-        item(12, "ran out (hours early)") { px, py in
-            ctx.fill(rounded(CGRect(x: px, y: py - 3, width: 12, height: 6), 2), theme.rose)
-        }
-        item(12, "projected") { px, py in
-            ctx.stroke(rounded(CGRect(x: px + 0.4, y: py - 2.6, width: 11.2, height: 5.2), 1.8), theme.ink.fade(0.4), width: 0.8, dash: [2, 1.5])
+    /// A column of cells per week under its "NOW" or "−3H", a divider where the plan changed, and under each week
+    /// its markers: ‖ 5-hour hits, ✦ early resets.
+    private func columns(_ m: PastWeeksModel) {
+        let area = take(84), marks = take(12, gap: 6).midY, divider: CGFloat = m.planChange == nil ? 0 : 1, n = CGFloat(max(m.weeks.count, 1))
+        let width = (w - 10 * (n - 1 + divider) - divider) / n
+        var left = x
+        for (i, week) in m.weeks.enumerated() {
+            let r = CGRect(left, area.minY + 20, width, 64), ranOut = week.used >= 1 || week.ranOutHoursEarly != nil
+            out?.add(CGRect(left, area.minY, width, 102), tooltip: week.caption, action: .openWeek(m.provider, i))
+            left += width + 10
+            if let change = m.planChange, change.after == i {
+                let line = CGRect(left - 6.5, area.minY, 1, 84)
+                ctx?.fillVertical(rectangle(line), t.tint(0.4, 0.3), t.tint(0.05, 0.03))
+                text(change.pill, F.sf(8.5, 700), t.ink.fade(0.6), x: left - 1.5, baseline: area.minY + 7, kern: 0.68)
+                left += 1
+            }
+            /// Lit cells for a share used: rounded, at least one for any real use, all of them when it ran out.
+            func cells(_ used: Double, ranOut: Bool) -> Int { ranOut ? 8 : max(Int((min(max(used, 0), 1) * 8).rounded()), used >= 0.03 ? 1 : 0) }
+            let lit = cells(week.used, ranOut: ranOut), ahead = week.isCurrent ? cells(week.projected ?? week.used, ranOut: false) : lit
+            let color = ranOut ? t.rose : t.providerTone(m.provider, week.isCurrent ? ProviderTone.pastWeekCurrent : ProviderTone.pastWeek)
+            for c in 0..<8 {
+                let cell = CGRect(r.minX, r.maxY - CGFloat(c) * 8.25 - 6.25, width, 6.25)
+                ctx?.fill(rounded(cell, 2), c < lit ? color : t.ink.fade(0.06))
+                if c < lit ? week.isCurrent : c < ahead { projected(cell, c < lit ? 0.6 : 0.32) }
+            }
+            let early = week.ranOutHoursEarly.map { "−\($0)H" }
+            text(week.isCurrent ? "NOW" : early, F.sf(9, week.isCurrent ? 700 : 750), week.isCurrent ? t.muted : t.rose, x: r.midX + 0.27,
+                 baseline: r.minY - 7, .center, kern: 0.54)
+            // The week's markers, centered as one.
+            let count = Text(week.sessionHits > 1 ? "\(week.sessionHits)" : "", F.sf(9, 650), t.muted), hit = week.sessionHits > 0, reset = week.earlyResets > 0
+            let hits = hit ? 6.8 + (week.sessionHits > 1 ? count.width + 2 : 0) : 0
+            let mark = r.midX - (hits + (reset ? 9 : 0) + (hit && reset ? 2 : 0)) / 2
+            if hit { pause(t.muted, in: CGRect(mark, marks - 4, 6.8, 8)) }
+            draw(count, x: mark + 8.8, mid: marks)
+            if reset { spark(CGRect(mark + (hit ? hits + 2 : 0), marks - 4.5, 9, 9)) }
         }
     }
 }

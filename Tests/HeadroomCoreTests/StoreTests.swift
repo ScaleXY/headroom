@@ -3,15 +3,28 @@ import HeadroomKit
 import Testing
 @testable import HeadroomCore
 
+extension LedgerCodec {
+    static func encode(_ entries: [Contribution]) -> Data { encode(ContributionTable(entries)) }
+    static func decode(_ data: Data) -> [Contribution] { decodeTable(data).values }
+}
+
+extension ContributionTable {
+    var values: [Contribution] {
+        var all: [Contribution] = []
+        forEach { all.append($0) }
+        return all
+    }
+}
+
 @Suite("Store")
 struct StoreTests {
     @Test func ledgerCodecRoundTrips() {
         let entries = [
             Contribution(keyHash: 1, provider: .claude, slot: 100, model: 2, project: 3, file: 4, timestamp: 1.5,
                          tokens: TokenCounts(newInput: 1, cacheWrite5m: 2, cacheWrite1h: 3, cacheRead: 4, output: 5),
-                         speed: .fast, cost: ClassCost(input: 6, cacheWrite: 7, cacheRead: 8, output: 9), priced: true),
+                         speed: .fast, cost: Cost(input: 6, cacheWrite: 7, cacheRead: 8, output: 9, priced: true)),
             Contribution(keyHash: .max, provider: .codex, slot: -1, model: 0, project: 0, file: 0, timestamp: 0,
-                         tokens: .zero, speed: .ultrafast, cost: .zero, priced: false),
+                         tokens: .zero, speed: .ultrafast, cost: .unpriced),
         ]
         let decoded = LedgerCodec.decode(LedgerCodec.encode(entries))
         #expect(Set(decoded) == Set(entries))
@@ -20,7 +33,7 @@ struct StoreTests {
 
     @Test func ledgerSkipsGeminiContributions() {
         let c = Contribution(keyHash: 1, provider: .gemini, slot: 0, model: 0, project: 0, file: 0, timestamp: 0,
-                             tokens: .zero, speed: .standard, cost: .zero, priced: false)
+                             tokens: .zero, speed: .standard, cost: .unpriced)
         #expect(LedgerCodec.decode(LedgerCodec.encode([c])).isEmpty)
         var table = ContributionTable([c])
         table[c.keyHash] = c
@@ -123,7 +136,7 @@ struct StoreTests {
             let c = Contribution(keyHash: UInt64(i) &* 0x9E37_79B9_7F4A_7C15, provider: i % 2 == 0 ? .claude : .codex,
                                  slot: Int32(i), model: UInt16(i % 7), project: UInt16(i % 3), file: UInt32(i % 11),
                                  timestamp: 1_790_000_000 + Double(i), tokens: TokenCounts(newInput: Int64(i), cacheWrite5m: 2, cacheWrite1h: 3, cacheRead: 40_000, output: 7),
-                                 speed: i % 5 == 0 ? .fast : .standard, cost: ClassCost(input: 10, cacheWrite: 20, cacheRead: 30, output: Int64(i)), priced: i % 4 != 0)
+                                 speed: i % 5 == 0 ? .fast : .standard, cost: Cost(input: 10, cacheWrite: 20, cacheRead: 30, output: Int64(i), priced: i % 4 != 0))
             table[c.keyHash] = c
         }
         let decoded = LedgerCodec.decodeTable(LedgerCodec.encode(table))
@@ -140,7 +153,7 @@ struct StoreTests {
     func contribution(_ i: Int, output: Int64 = 7) -> Contribution {
         Contribution(keyHash: UInt64(i) &* 0x9E37_79B9_7F4A_7C15, provider: .claude, slot: Int32(i), model: 0, project: 0, file: 0,
                      timestamp: 1_790_000_000 + Double(i), tokens: TokenCounts(newInput: Int64(i), output: output),
-                     speed: .standard, cost: ClassCost(input: 1, output: 2), priced: true)
+                     speed: .standard, cost: Cost(input: 1, output: 2, priced: true))
     }
 
     @Test func mappedTableBehavesLikeTheInMemoryOne() throws {
@@ -155,7 +168,7 @@ struct StoreTests {
         #expect(mapped[a.keyHash] == a)
         mapped[b.keyHash] = b; table[b.keyHash] = b
         mapped[c.keyHash] = c; table[c.keyHash] = c
-        _ = mapped.removeValue(forKey: contribution(20).keyHash); _ = table.removeValue(forKey: contribution(20).keyHash)
+        mapped[contribution(20).keyHash] = nil; table[contribution(20).keyHash] = nil
         #expect(mapped[b.keyHash] == b)
         #expect(mapped[contribution(20).keyHash] == nil)
         #expect(mapped.count == table.count)

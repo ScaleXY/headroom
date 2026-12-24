@@ -1,7 +1,6 @@
 import Foundation
 import Testing
-import HeadroomKit
-import HeadroomPresent
+@testable import HeadroomKit
 @testable import HeadroomSync
 
 private let now = Date(timeIntervalSince1970: 1_800_000_000)
@@ -159,9 +158,9 @@ private struct DevicePayloadBeforeRuns: Decodable {
         let s = try #require(RunSummaryBuilder.summaries([r], includeNames: true, now: now)?.first)
         let back = try PayloadCodec.decode(DevicePayload.self, from: PayloadCodec.encode(device([s])))
         let rows = try #require(back.runs?.first?.rows)
-        #expect(rows.contains { $0.a != nil })
+        #expect(rows.contains { $0.startedAt != nil })
         // Finished rows say when they ended; open ones how far along they are.
-        #expect(rows.allSatisfy { $0.state.isTerminal || $0.p != nil })
+        #expect(rows.allSatisfy { $0.state.isTerminal || $0.estimate != nil })
         // Without names no rows, and so no times, leave the Mac.
         #expect(RunSummaryBuilder.summaries([r], includeNames: false, now: now)?.first?.rows == nil)
     }
@@ -171,7 +170,7 @@ private struct DevicePayloadBeforeRuns: Decodable {
         let r = TaskRun(id: "big", title: "Big plan", startedAt: now.addingTimeInterval(-3600), updatedAt: now, state: .running,
                         hasDeclaredTasks: true, nodes: nodes)
         let s = try #require(RunSummaryBuilder.summaries([r], includeNames: true, now: now)?.first)
-        #expect(s.rows?.count == RunSummaryBuilder.maxRows)
+        #expect(s.rows?.count == RunsPresenter.syncedRows)
         #expect(s.moreRows == 15)
         #expect(s.finishedRows == 5)
         #expect(s.counts == RunCounts(running: 45, done: 5))

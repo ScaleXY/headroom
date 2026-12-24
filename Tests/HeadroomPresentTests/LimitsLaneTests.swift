@@ -1,7 +1,6 @@
 import Foundation
 import Testing
-import HeadroomKit
-@testable import HeadroomPresent
+@testable import HeadroomKit
 
 /// The Limits card's one chart: the lane under the week, and its keys.
 @MainActor @Suite struct LimitsLaneTests {
