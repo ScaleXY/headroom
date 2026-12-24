@@ -343,7 +343,7 @@ extension RunCardModel {
     /// What VoiceOver reads for a line: its name, state, how far along, and the pause.
     fileprivate var spoken: String {
         [title, stateText, hero.map { "\($0.number)\($0.unit) \($0.label)" }, live ? hero?.sideCaption : nil,
-         page?.limit.map { "pauses \($0.pause) at the 5-hour limit" }].compactMap { $0 }.joined(separator: ", ")
+         page?.limit?.spoken].compactMap { $0 }.joined(separator: ", ")
     }
 }
 

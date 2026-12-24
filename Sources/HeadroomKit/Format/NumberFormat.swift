@@ -1,5 +1,10 @@
 import Foundation
 
+extension Double {
+    /// Kept to 0…1.
+    public var unit: Double { min(max(self, 0), 1) }
+}
+
 /// Token, money, multiple and percent strings used across the app, the CLI and shares.
 /// Locale-independent on purpose: the same numbers appear in text shares and status lines.
 public enum NumberFormat {

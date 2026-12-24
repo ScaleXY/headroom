@@ -52,7 +52,7 @@ extension RunsPresenter {
     }
 
     /// A share held to 0…1 and rounded, so it doesn't take more bytes than it's worth.
-    private static func share(_ x: Double, places: Double) -> Double { (min(max(x, 0), 1) * places).rounded() / places }
+    private static func share(_ x: Double, places: Double) -> Double { (x.unit * places).rounded() / places }
 
     /// The task map: counted leaves in plan order, each as wide as its share (its effort when the
     /// fold gave no shares), neighbours merged when there are more than fit.
