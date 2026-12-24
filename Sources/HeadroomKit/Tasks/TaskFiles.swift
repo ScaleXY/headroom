@@ -77,7 +77,9 @@ public enum TaskJournal {
         let drop = TaskCompaction.droppableActivity(journal: read(run: run, stream: .journal, home: home),
                                                     observed: lines.map { try? d.decode(TaskEvent.self, from: Data($0)) })
         guard !drop.isEmpty else { return 0 }
-        let out = Data(lines.indices.lazy.filter { !drop.contains($0) }.map { lines[$0] }.joined(separator: [0x0A]))
+        // Each line keeps its own newline: with the last one gone, the next append still starts a line.
+        var out = Data(capacity: data.count)
+        for (i, line) in lines.enumerated() where !drop.contains(i) { out += i < lines.count - 1 ? line + [0x0A] : line }
         let tmp = file.deletingLastPathComponent().appendingPathComponent(".\(run).jsonl.compact-\(getpid())")
         guard FileManager.default.createFile(atPath: tmp.path, contents: out, attributes: [.posixPermissions: 0o600]),
               rename(tmp.path, file.path) == 0 else {

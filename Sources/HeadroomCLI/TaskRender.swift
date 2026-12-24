@@ -11,18 +11,10 @@ extension TaskRun {
     var waitWord: String { (waitReason ?? .dependency).rawValue }
     func name(orElse other: String, limit: Int = TaskText.titleLimit) -> String { (bestTitle ?? project ?? other).shown(limit) }
 
-    /// The run's state in the CLI's lowercase, with the app's words (`RunWords`) for your turn,
-    /// left and closed.
+    /// The run's state in the CLI's lowercase, with the app's words for your turn, left and closed.
     var stateWord: String {
-        if abandoned { return RunWords.closed.lowercased() }
-        switch state {
-        case .waiting: return needsInput ? "needs input" : "waiting on \(waitWord)"
-        case .stopped where left:
-            let word = RunWords.left(at: hasDeclaredTasks ? Int((max(progress.done, progress.estimate) * 100 + 1e-9).rounded(.down)) : nil).lowercased()
-            return mustHavesDone ? word + " · " + RunWords.mustHavesDone : word
-        case .stopped: return RunWords.yourTurn.lowercased()
-        default: return state.rawValue
-        }
+        if abandoned || state == .stopped { return RunsPresenter(now: updatedAt).stateText(self).lowercased() }
+        return state != .waiting ? state.rawValue : needsInput ? "needs input" : "waiting on \(waitWord)"
     }
 
     /// One line for `wait --run`: title, state, percent.

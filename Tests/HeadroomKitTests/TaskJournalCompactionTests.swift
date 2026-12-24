@@ -126,4 +126,52 @@ import Testing
         let drop = TaskCompaction.droppableActivity(journal: [], observed: long.events)
         #expect(!drop.isEmpty && long.fold(6 * 3600) == TL(events: long.events.indices.filter { !drop.contains($0) }.map { long.events[$0] }).fold(6 * 3600))
     }
+
+    /// What a session does after its end stays line by line, until it is seen starting again.
+    @Test func activityAfterAnEndStays() {
+        func dropped(reopened: Bool) -> [Double] {
+            var tl = TL()
+            tl.session(0, 3600, every: 30)
+            tl.at(3601, .end)
+            if reopened { tl.at(3602, .attempt(.init(key: "session:1", kind: .session))) }
+            for s in stride(from: 3630.0, through: 8 * 3600, by: 30) { tl.at(s, .activity(attempt: "session:1", at: nil, tokens: nil)) }
+            return TaskCompaction.droppableActivity(journal: [], observed: tl.events).map { tl.events[$0].at.timeIntervalSince(TL.t(0)) }
+        }
+        #expect(dropped(reopened: false).allSatisfy { $0 < 3600 } && !dropped(reopened: false).isEmpty)
+        #expect(dropped(reopened: true).contains { $0 > 3700 })
+    }
+    /// Activity may come without a token total: the last total before a task closes stays, or its
+    /// tokens would go to the task started next.
+    @Test func aTotalFollowedByNoneStays() {
+        var tl = TL()
+        tl.session(0, 60, every: 30)
+        tl.add(0, "a"); tl.add(0, "b")
+        tl.at(1, .start(task: "a"))
+        for (s, tokens) in [(30.0, 1000), (60, 2000), (90, nil), (120, nil), (150, 5000), (180, nil)] as [(Double, Int64?)] {
+            tl.at(s, .activity(attempt: "session:1", at: nil, tokens: tokens))
+        }
+        tl.at(185, .done(task: "a", evidence: nil)); tl.at(186, .start(task: "b"))
+        tl.at(210, .activity(attempt: "session:1", at: nil, tokens: 9000))
+        tl.at(8 * 3600, .done(task: "b", evidence: nil))
+        let drop = TaskCompaction.droppableActivity(journal: [], observed: tl.events)
+        let kept = TL(events: tl.events.indices.filter { !drop.contains($0) }.map { tl.events[$0] })
+        #expect(!drop.isEmpty && kept.fold(8 * 3600) == tl.fold(8 * 3600))
+    }
+
+    /// A crash can leave the last line without its newline: what's appended next still starts a line.
+    @Test func compactingLeavesTheFileReadyForTheNextLine() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("headroom-compact-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        var tl = TL()
+        tl.session(0, 8 * 3600, every: 30)
+        // The file's last line is old activity, and unterminated.
+        let late = tl.events.remove(at: tl.events.count / 4)
+        try TaskJournal.append(tl.events + [late], stream: .observed, home: home)
+        let file = TaskJournal.url(run: late.run, stream: .observed, home: home)
+        try Data(contentsOf: file).dropLast().write(to: file)
+        #expect(TaskJournal.compactObserved(run: late.run, home: home) > 0)
+        let before = TaskJournal.read(run: late.run, home: home).count
+        try TaskJournal.append([late], stream: .observed, home: home)
+        #expect(TaskJournal.read(run: late.run, home: home).count == before + 1)
+    }
 }

@@ -22,21 +22,8 @@ enum ThreadLink {
     /// journal hasn't recorded it last. None outside T3 Code, without reading anything.
     static func update(run: String, home: URL, environment: [String: String], at: Date, source: TaskSource) -> [TaskEvent] {
         guard let link = current(environment: environment) else { return [] }
-        // Only `run.meta` lines carry links: the rest needn't be decoded to find the last.
-        let journal = (try? Data(contentsOf: TaskJournal.url(run: run, stream: .journal, home: home))) ?? Data()
-        let meta = Data("run.meta".utf8)
-        let metas = journal.split(separator: 0x0A).filter { $0.range(of: meta) != nil }.flatMap { TaskJournal.decode(Data($0)) }
-        guard recorded(metas) != link else { return [] }
+        guard Place(run: run, home: home).link != link else { return [] }
         return [TaskEvent(at: at, run: run, source: source, op: .meta(title: nil, project: nil, harness: nil, link: link))]
-    }
-
-    /// The latest link a run's metadata recorded.
-    static func recorded(_ events: [TaskEvent]) -> String? {
-        var link: String?
-        for e in events {
-            if case .meta(_, _, _, _, _, _, _, _, let l) = e.op, let l { link = l }
-        }
-        return link
     }
 
     /// An id fit for a path segment: ASCII letters and digits, `-` and `_`, at most 128.

@@ -159,7 +159,7 @@ private func row(_ card: RunCardModel, _ run: RunDigest, _ presenter: RunsPresen
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             Text(card.title).font(.footnote.semibold).lineLimit(2).wraps()
             Spacer(minLength: 2)
-            Text(card.declared ? card.headline : presenter.shortFigure(run)).set(.footnote.semibold.digits, card.live ? .white : p.muted)
+            Text(presenter.shortFigure(run)).set(.footnote.semibold.digits, card.live ? .white : p.muted)
         }
         meter(card, 4, bar: 4, plain: true)
         // Agents counted with no plan: Pace's five cells, as far along as they've got.

@@ -249,7 +249,7 @@ private extension RunCardModel {
     /// What the row says, in words, on hover and to VoiceOver.
     var tooltip: String {
         let parts = [title, line.key.isEmpty ? stateText : line.key, line.detail, phase == .settled ? nil : hero?.label, live ? hero?.sideCaption : nil,
-                     page?.limit.map { "pauses \($0.pause) at the 5-hour limit" }, mac.map { "on \($0)" }, subtitle]
+                     page?.limit?.spoken, mac.map { "on \($0)" }, subtitle]
         return parts.compactMap(\.self).joined(separator: " · ")
     }
 }

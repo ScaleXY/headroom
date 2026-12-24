@@ -72,8 +72,6 @@ public func Each<T, Row: View>(_ items: some Sequence<T>, @ViewBuilder row: @esc
 }
 
 extension Double {
-    /// Kept to 0…1.
-    public var unit: Double { min(max(self, 0), 1) }
     /// "62%".
     public var percent: String { "\(Int((max(0, self) * 100).rounded()))%" }
 }

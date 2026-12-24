@@ -111,7 +111,7 @@ enum RenderCommand {
                 if s.name == "settled" { shot("runs-settled-open", page.runs(s, showFinished: true)) }
                 // Each run's own page, in each style (Lanes only while live).
                 for (i, r) in s.runs.filter({ !$0.hidden }).enumerated() {
-                    for style in RunPageStyle.allCases where style == .briefing || !RunsPresenter.isFinished(r) {
+                    for style in RunPageStyle.allCases where style == .briefing || !r.isSettled {
                         shot("runpage-\(s.name)-\(i + 1)-\(style.title.lowercased())", page.runs(s, run: r.id, style: style))
                     }
                 }

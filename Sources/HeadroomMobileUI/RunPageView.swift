@@ -78,7 +78,7 @@ struct RunPageView: View {
                         // The percent with its counts beside it, and the must-haves on the right.
                         Line(8) {
                             figure(hero, 28, unit: 14, tracking: -0.8, spacing: 1)
-                            Text(counts(hero)).line(.footnote.digits, p.muted)
+                            Text(hero.counts).line(.footnote.digits, p.muted)
                             Spacer(minLength: 4)
                             if let must = page.facts.first(where: \.mustHave) { value(must).fixedSize().accessibilityLabel("Must-haves \(must.value)") }
                         }
@@ -106,7 +106,7 @@ struct RunPageView: View {
                         if !page.facts.isEmpty {
                             page.facts.enumerated().reduce(Text("")) { line, f in
                                 line + Text(f.offset > 0 ? " · " : "").foregroundStyle(p.muted2)
-                                    + p.said(f.element.value, f.element.label == "Tokens" ? " tokens" : "", p.ink(0.9))
+                                    + p.said(f.element.value, f.element.around.after, p.ink(0.9))
                             }
                             .font(.footnote.digits)
                         }
@@ -164,7 +164,7 @@ struct RunPageView: View {
         HStack(spacing: 12) {
             Column(4) {
                 figure(hero, heroSize, unit: heroSize * 0.42, tracking: -1.5, spacing: 2).contentTransition(.numericText())
-                Text(counts(hero)).set(.footnote.digits, p.muted).lineLimit(2)
+                Text(hero.counts).set(.footnote.digits, p.muted).lineLimit(2)
             }
             Spacer(minLength: 8)
             if !facts.isEmpty {
@@ -188,11 +188,6 @@ struct RunPageView: View {
             Text(hero.unit).set(unit, .semibold, p.ink(0.85))
         }
         .fixedSize()
-    }
-
-    /// "5 of 10 tasks": the hero's label without "· 3 running", which the status line already says.
-    private func counts(_ hero: RunHeroModel) -> String {
-        hero.label.components(separatedBy: " · ").filter { !$0.hasSuffix(" running") }.joined(separator: " · ")
     }
 
     private func value(_ f: RunFactModel) -> some View {
@@ -220,14 +215,14 @@ struct RunPageView: View {
 
     /// Where a finished run's time went: working, waiting on you, waiting on a limit, idle.
     private func timeSplit(_ time: TaskTimeSplit) -> some View {
-        let parts = [("working", time.working, p.ink(0.72)), ("waiting on you", time.waitingInput, p.rose), ("on a limit", time.waitingLimit, p.amber),
-                     ("idle", time.idle, p.muted2)].filter { $0.1 >= 30 }
+        let parts = time.parts
+        func color(_ tone: RunTone) -> Color { tone == .neutral ? p.ink(0.72) : tone == .quiet ? p.muted2 : tone == .warn ? p.amber : p.rose }
         return Column(6) {
             GeometryReader { g in
                 HStack(spacing: 2) {
                     Each(parts) { _, part in
-                        RoundedRectangle(cornerRadius: 2).fill(part.2)
-                            .frame(width: max(3, (g.size.width - CGFloat(parts.count - 1) * 2) * part.1 / time.total))
+                        RoundedRectangle(cornerRadius: 2).fill(color(part.tone))
+                            .frame(width: max(3, (g.size.width - CGFloat(parts.count - 1) * 2) * part.seconds / time.total))
                     }
                 }
             }
@@ -235,8 +230,8 @@ struct RunPageView: View {
             FlowRow(spacing: 10) {
                 Each(parts) { _, part in
                     HStack(spacing: 4) {
-                        Circle().fill(part.2).square(6)
-                        Text("\(part.0) \(RunsPresenter.duration(part.1))").set(.caption2.digits, p.muted)
+                        Circle().fill(color(part.tone)).square(6)
+                        Text("\(part.said) \(RunsPresenter.duration(part.seconds))").set(.caption2.digits, p.muted)
                     }
                 }
             }
@@ -319,7 +314,7 @@ private struct RunLanesChart: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(spoken)
             legend
-            if lanes.moreLanes > 0 { Text("+ \(lanes.moreLanes) more task\(lanes.moreLanes == 1 ? "" : "s") in the list below").set(.footnote, p.muted) }
+            if let more = lanes.moreText { Text(more).set(.footnote, p.muted) }
         }
     }
 
@@ -351,20 +346,15 @@ private struct RunLanesChart: View {
     /// hours where they fit.
     private func ticks(_ ctx: inout GraphicsContext, _ size: CGSize) {
         let mid = size.height / 2
-        var taken: [ClosedRange<CGFloat>] = [], said: Set<String> = []
-        for kind in [RunLanesModel.Tick.Kind.now, .limit, .finish, .start, .plain] {
-            for t in lanes.ticks where t.kind == kind && !(kind == .plain && said.contains(t.label)) {
-                let x = t.at.unit * size.width, now = kind == .now, hour = kind == .plain || kind == .start
-                let label = ctx.resolve(now ? Text("NOW").tracking(0.7).set(9.5, .heavy, p.cardSolid)
-                    : Text(t.label).set(.number(10, hour ? .semibold : .bold), kind == .limit ? p.amber : hour ? p.muted2 : p.ink(0.85)))
-                let w = label.measure(in: size).width + (now ? 11 : 0), apart: CGFloat = now ? 4 : 3
-                let tries = kind == .start ? [0] : (now || hour ? [x - w / 2] : [x - w / 2, x - 1, x - w + 1]).map { min(max($0, 0), size.width - w) }
-                guard let left = tries.first(where: { l in !taken.contains { $0.overlaps((l - 3)...(l + w + 3)) } }) else { continue }
-                taken.append((left - apart)...(left + w + apart))
-                said.insert(t.label)
-                if now { ctx.fill(Path(roundedRect: CGRect(left, mid - 8, w, 16), cornerRadius: 8), p.ink(0.92)) }
-                ctx.draw(label, at: CGPoint(left + w / 2, mid))
-            }
+        let axis = lanes.axis(size.width) { t in
+            let now = t.kind == .now, minor = t.kind == .plain || t.kind == .start
+            let label = ctx.resolve(now ? Text(t.label).tracking(0.7).set(9.5, .heavy, p.cardSolid)
+                : Text(t.label).set(.number(10, minor ? .semibold : .bold), t.kind == .limit ? p.amber : minor ? p.muted2 : p.ink(0.85)))
+            return (label, label.measure(in: size).width + (now ? 11 : 0))
+        }
+        for (tick, label, left, w) in axis {
+            if tick.kind == .now { ctx.fill(Path(roundedRect: CGRect(left, mid - 8, w, 16), cornerRadius: 8), p.ink(0.92)) }
+            ctx.draw(label, at: CGPoint(left + w / 2, mid))
         }
     }
 
@@ -442,8 +432,7 @@ private struct RunLanesChart: View {
     }
 
     private var legend: some View {
-        func fact(_ label: String) -> String? { page.facts.first { $0.label == label }?.value }
-        return FlowRow(spacing: 14, lineSpacing: 4) {
+        FlowRow(spacing: 14, lineSpacing: 4) {
             if let limit = page.limit {
                 HStack(spacing: 5) {
                     Image(systemName: "pause.fill").font(.fixed(9, .bold))
@@ -451,11 +440,8 @@ private struct RunLanesChart: View {
                 }
                 .foregroundStyle(p.amber)
             }
-            Group {
-                if let done = fact("Done") { p.said(done, before: "Done ") } else if let working = fact("Working") { p.said(working, " working") }
-                if let tokens = fact("Tokens") { p.said(tokens, " tokens") }
-            }
-            .font(.caption.digits)
+            ForEach(page.facts.filter { !$0.mustHave }, id: \.self) { p.said($0.value, $0.around.after, before: $0.around.before) }
+                .font(.caption.digits)
         }
     }
 

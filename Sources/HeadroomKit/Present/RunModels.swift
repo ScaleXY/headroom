@@ -62,6 +62,16 @@ public struct RunReceiptModel: Sendable, Hashable {
     public var footnote: String?
 }
 
+extension TaskTimeSplit {
+    /// Where the time went, in words, long and short: only the parts worth a mark. Working is quiet, since a finished run
+    /// isn't progress.
+    public var parts: [(word: String, said: String, seconds: Double, tone: RunTone)] {
+        let all: [(String, String, Double, RunTone)] = [("Working", "working", working, .neutral), ("On you", "waiting on you", waitingInput, .alert),
+                                                        ("Limit", "on a limit", waitingLimit, .warn), ("Idle", "idle", idle, .quiet)]
+        return all.filter { $0.2 >= 30 }
+    }
+}
+
 /// What a person can do with a run from its card. The Mac acts on these; the phone shows none.
 public struct RunActionSet: Sendable, Hashable {
     /// Bring the app hosting the session forward (the run knows its host or folder).
@@ -91,8 +101,6 @@ public struct RunRowModel: Sendable, Hashable, Identifiable {
     public var kind: Kind = .task
     public var glyph: RunGlyph
     public var tone: RunTone
-    /// Levels to indent; a page groups its rows under their parents' names instead, so 0.
-    public var depth: Int = 0
     public var title: String
     /// "critical" or "optional".
     public var marker: String?
@@ -127,6 +135,9 @@ public struct RunHeroModel: Sendable, Hashable {
     public var hourglass: Bool = false
     /// How far along, 0…1, for a meter when there's no task map to draw.
     public var fraction: Double = 0
+
+    /// "5 of 10 tasks": the label without "· 3 running", which a page's status line already says.
+    public var counts: String { label.components(separatedBy: " · ").filter { !$0.hasSuffix(" running") }.joined(separator: " · ") }
 }
 
 /// Under the meter: the state badge with a figure on its right, then a plain sentence and a
@@ -261,6 +272,9 @@ public struct RunLimitModel: Sendable, Hashable {
     public var finish: String?
     /// The full forecast, for a tooltip.
     public var note: String?
+
+    /// What a run's line says of it to a reader who can't see it.
+    public var spoken: String { "pauses \(pause) at the 5-hour limit" }
 }
 
 /// A label and its figure on the run page: "Done" "~11:45 AM", "Must-haves" "2 of 3".
@@ -269,6 +283,11 @@ public struct RunFactModel: Sendable, Hashable {
     public var value: String
     /// Drawn with the must-have diamond.
     public var mustHave: Bool = false
+
+    /// The words around the figure in a sentence: "Done ~11:45 AM", "44m working", "598K tokens".
+    public var around: (before: String, after: String) {
+        (label == "Done" ? "Done " : "", ["Working", "Tokens"].contains(label) ? " " + label.lowercased() : "")
+    }
 }
 
 /// Open tasks under the parent they belong to ("Port the checkout endpoints › Rewrite the routes").
@@ -303,7 +322,6 @@ public struct RunLanesModel: Sendable, Hashable {
         /// Fractions 0…1 of the chart's width.
         public var start: Double
         public var end: Double
-        public init(kind: BarKind, start: Double, end: Double) { self.kind = kind; self.start = start; self.end = end }
     }
 
     public struct Lane: Sendable, Hashable, Identifiable {
@@ -342,6 +360,27 @@ public struct RunLanesModel: Sendable, Hashable {
     public var ticks: [Tick]
     /// Open lanes past the ones drawn.
     public var moreLanes: Int
+
+    /// "+ 3 more tasks in the list below", when some aren't drawn.
+    public var moreText: String? { moreLanes > 0 ? "+ \(RunWords.count(moreLanes, "more task")) in the list below" : nil }
+
+    /// The ticks whose labels fit on an axis `width` wide, each with its left edge: now, then the limit, the finish, the
+    /// start and the hours. `label` lays one out and says how wide it is.
+    public func axis<Label>(_ width: Double, label: (Tick) -> (Label, width: Double)) -> [(tick: Tick, label: Label, x: Double, width: Double)] {
+        var taken: [ClosedRange<Double>] = [], said: Set<String> = []
+        return [Tick.Kind.now, .limit, .finish, .start, .plain].flatMap { kind in ticks.filter { $0.kind == kind } }.compactMap { tick in
+            // An hour that would repeat a label already on the axis (a span of days) says nothing new.
+            if tick.kind == .plain, said.contains(tick.label) { return nil }
+            let (label, w) = label(tick), at = tick.at.unit * width, room: Double = tick.kind == .now ? 4 : 3
+            // Centred on its line; an important one slides to either side of it before giving way.
+            let tries = tick.kind == .start ? [0] : [at - w / 2] + ([.limit, .finish].contains(tick.kind) ? [at - 1, at - w + 1] : [])
+            guard let x = tries.map({ min(max($0, 0), width - w) }).first(where: { x in !taken.contains { $0.overlaps((x - 3)...(x + w + 3)) } })
+            else { return nil }
+            taken.append((x - room)...(x + w + room))
+            said.insert(tick.label)
+            return (tick, label, x, w)
+        }
+    }
 
     /// The finished lane marks where each task ended up to this many tasks; past it, the dots blur.
     public static let dotCap = 24
@@ -446,7 +485,6 @@ public struct RunDaySection: Sendable, Hashable, Identifiable {
     public var shortLine: String?
     public var runs: Int
     public var worked: Double
-    public var cost: Double?
     public var outcomes: RunOutcomes
 }
 

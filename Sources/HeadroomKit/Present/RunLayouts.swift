@@ -265,7 +265,7 @@ extension RunView {
         // Room past the last thing drawn, so now (or the resume) never sits on the edge.
         let last = max(nowAt, finish ?? nowAt, pause?.to ?? nowAt)
         let end = last.addingTimeInterval(max(last.timeIntervalSince(start) * (finish == nil ? 0.14 : 0.04), 60)), span = end.timeIntervalSince(start)
-        func at(_ d: Date) -> Double { min(max(d.timeIntervalSince(start) / span, 0), 1) }
+        func at(_ d: Date) -> Double { (d.timeIntervalSince(start) / span).unit }
         func clock(_ d: Date) -> String { p.clock(d).replacingOccurrences(of: " AM", with: "").replacingOccurrences(of: " PM", with: "") }
         let nowF = at(nowAt), forecastEnd = finish.map(at) ?? nowF, band = pause.map { at($0.from)...at($0.to) }
 

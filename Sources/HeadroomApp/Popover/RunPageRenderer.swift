@@ -45,7 +45,7 @@ extension Canvas {
         if !page.facts.isEmpty {
             // "56m · 598K tokens · ~$3.83".
             let word = F.sf(12, 500)
-            let parts = page.facts.map { [Text($0.value, F.tab(12, 650), t.ink.fade(0.9)), Text($0.label == "Tokens" ? " tokens" : "", word, t.muted)] }
+            let parts = page.facts.map { [Text($0.value, F.tab(12, 650), t.ink.fade(0.9)), Text($0.around.after, word, t.muted)] }
             draw(Text(Array(parts.joined(separator: [Text(" · ", word, t.muted2)]))), x: x, mid: take(16, gap: 5).midY)
         }
         if m.actions.resume, m.actions.openSession || m.actions.close {
@@ -115,12 +115,7 @@ extension Canvas {
             mid += 16.5
         }
         let room = facts.isEmpty ? w : column - x - (labels.map(\.width).max() ?? 0) - 14
-        text(countsOnly(h.label), F.tab(11.5, 500), t.muted, x: x, mid: r.minY + 48, fit: max(room, 60))
-    }
-
-    /// "5 of 10 tasks": the hero's label without "· 3 running", which the status line already says.
-    private func countsOnly(_ label: String) -> String {
-        label.components(separatedBy: " · ").filter { !$0.hasSuffix(" running") }.joined(separator: " · ")
+        text(h.counts, F.tab(11.5, 500), t.muted, x: x, mid: r.minY + 48, fit: max(room, 60))
     }
 
     /// 12 pt under what's above: the task map with a diamond under each must-have; a plain bar without a map.
@@ -157,12 +152,9 @@ extension Canvas {
     /// words as its tooltip. Working is the pacing azure's quiet cousin (graphite, since a finished run isn't
     /// progress), waiting on you rose, on a limit amber, idle faint; only the parts worth a mark.
     private func split(_ s: TaskTimeSplit, open: String?) {
-        let all: [(word: String, said: String, seconds: Double, color: NSColor)] = [
-            ("Working", "working", s.working, t.ink.fade(t.isDark ? 0.62 : 0.55)), ("On you", "waiting on you", s.waitingInput, t.rose),
-            ("Limit", "on a limit", s.waitingLimit, t.amber), ("Idle", "idle", s.idle, t.faint),
-        ]
-        let parts = all.filter { $0.seconds >= 30 }
+        let parts = s.parts
         guard s.total >= 60, !parts.isEmpty else { return }
+        func color(_ tone: RunTone) -> NSColor { tone == .neutral ? t.ink.fade(t.isDark ? 0.62 : 0.55) : tone == .quiet ? t.faint : t.run(tone) }
         let mid = take(15, gap: 12).midY, bar = take(4, gap: 6)
         out?.add(bar.insetBy(dx: 0, dy: -5), tooltip: parts.map { "\($0.said) \(RunsPresenter.duration($0.seconds))" }.joined(separator: " · "))
         var edge = right, left = x
@@ -170,7 +162,7 @@ extension Canvas {
         for p in parts {
             let label = Text([Text(p.word + " ", F.sf(11, 600), t.ink.fade(0.8)), Text(RunsPresenter.duration(p.seconds), F.tab(11, 500), t.muted)])
             guard left + 10 + label.width <= edge else { break }
-            dot(x: left, mid: mid, d: 6, p.color)
+            dot(x: left, mid: mid, d: 6, color(p.tone))
             draw(label, x: left + 10, mid: mid)
             left += 22 + label.width
         }
@@ -179,7 +171,7 @@ extension Canvas {
             var left: CGFloat = 0
             for p in parts {
                 let width = max(3, avail * CGFloat(p.seconds / total))
-                ctx?.fill(bar.part(left, width: width), p.color)
+                ctx?.fill(bar.part(left, width: width), color(p.tone))
                 left += width + 2
             }
         }
@@ -227,7 +219,7 @@ extension Canvas {
             diamond(x: edge, mid: mid)
             edge -= 17
         }
-        text(countsOnly(hero.label), F.tab(11.5, 500), t.muted, x: left, mid: mid + 1, fit: edge - left)
+        text(hero.counts, F.tab(11.5, 500), t.muted, x: left, mid: mid + 1, fit: edge - left)
     }
 
     /// The chart, 14 pt under what's above: times along the top with now as a playhead; a lane per open task with its mark,
@@ -239,7 +231,7 @@ extension Canvas {
         let chart = CGRect(x, axis.maxY + 1, w, body.height + 3)
         guard let ctx else { return }
         let dark = t.isDark
-        func at(_ f: Double) -> CGFloat { x + CGFloat(min(max(f, 0), 1)) * w }
+        func at(_ f: Double) -> CGFloat { x + f.unit * w }
 
         // Each lane's labels, laid out first so lines through the chart can step around them.
         let rows = l.lanes.enumerated().map { i, lane in
@@ -316,7 +308,7 @@ extension Canvas {
             if dark { ctx.setShadow(offset: .zero, blur: 5, color: white(0.4).cgColor) }
             down(now, from: chart.minY - 1, t.ink.fade(0.9), width: 1.5, cap: .round)
         }
-        ticks(l.ticks, in: axis)
+        ticks(l, in: axis)
     }
 
     private func laneBar(_ kind: RunLanesModel.BarKind, _ r: CGRect) {
@@ -344,36 +336,27 @@ extension Canvas {
 
     /// The axis along the top: now as a filled tag, then the limit, the finish, the start and the
     /// hours where they fit. Each important one keeps a mark even when its label gives way.
-    private func ticks(_ ticks: [RunLanesModel.Tick], in axis: CGRect) {
-        let order: [RunLanesModel.Tick.Kind] = [.now, .limit, .finish, .start, .plain]
-        var taken: [ClosedRange<CGFloat>] = [], said: Set<String> = []
-        for tick in order.flatMap({ kind in ticks.filter { $0.kind == kind } }) {
-            let now = tick.kind == .now, plain = tick.kind == .plain, start = tick.kind == .start
-            // An hour that would repeat a label already on the axis (a span of days) says nothing new.
-            if plain, said.contains(tick.label) { continue }
-            let color = now ? t.cardSolid : tick.kind == .limit ? t.amber : tick.kind == .finish ? t.ink.fade(0.85) : t.muted2
-            let label = Text(tick.label, now ? F.sf(9, 750) : F.tab(9.5, plain || start ? 600 : 700), color, kern: now ? 0.7 : 0.2)
-            let width = label.width + (now ? 10 : 0), room: CGFloat = now ? 4 : 3, at = x + CGFloat(min(max(tick.at, 0), 1)) * w
-            // Centred on its line; an important one slides to either side of it before giving way.
-            let tries = start ? [x] : plain || now ? [at - width / 2] : [at - width / 2, at - 1, at - width + 1]
-            let free = tries.map { min(max($0, x), right - width) }.first { left in !taken.contains { $0.overlaps((left - 3)...(left + width + 3)) } }
-            guard let left = free else { continue }
-            taken.append((left - room)...(left + width + room))
-            said.insert(tick.label)
-            if now { ctx?.fill(rounded(CGRect(left, axis.midY - 7.5, width, 15), 7.5), t.ink.fade(0.92)) }
-            draw(label, x: left + (now ? 5 : 0), mid: axis.midY)
+    private func ticks(_ l: RunLanesModel, in r: CGRect) {
+        let axis = l.axis(w) { tick in
+            let now = tick.kind == .now, minor = tick.kind == .plain || tick.kind == .start
+            let color = now ? t.cardSolid : tick.kind == .limit ? t.amber : minor ? t.muted2 : t.ink.fade(0.85)
+            let label = Text(tick.label, now ? F.sf(9, 750) : F.tab(9.5, minor ? 600 : 700), color, kern: now ? 0.7 : 0.2)
+            return (label, label.width + (now ? 10 : 0))
+        }
+        for (tick, label, left, width) in axis {
+            let now = tick.kind == .now
+            if now { ctx?.fill(rounded(CGRect(x + left, r.midY - 7.5, width, 15), 7.5), t.ink.fade(0.92)) }
+            draw(label, x: x + left + (now ? 5 : 0), mid: r.midY)
         }
     }
 
     /// What the chart says in words, wrapped, and how many lanes it left out.
     private func legend(_ l: RunLanesModel, _ page: RunPageModel) {
-        func fact(_ label: String, _ before: String, _ after: String) -> Text? {
-            page.facts.first { $0.label == label }.map { fact in
-                Text([Text(before, F.sf(11.5, 500), t.muted), Text(fact.value, F.tab(11.5, 650), t.ink), Text(after, F.sf(11.5, 500), t.muted)])
-            }
+        let font = F.sf(11.5, 500), limit = page.limit.map { Text("Pauses \($0.pause)–\($0.resume) at the 5-hour limit", F.tab(11.5, 600), t.amber) }
+        let facts = page.facts.filter { !$0.mustHave }.map { f in
+            Text([Text(f.around.before, font, t.muted), Text(f.value, F.tab(11.5, 650), t.ink), Text(f.around.after, font, t.muted)])
         }
-        let limit = page.limit.map { Text("Pauses \($0.pause)–\($0.resume) at the 5-hour limit", F.tab(11.5, 600), t.amber) }
-        let items = [limit, fact("Done", "Done ", "") ?? fact("Working", "", " working"), fact("Tokens", "", " tokens")].compactMap(\.self)
+        let items = [limit].compactMap(\.self) + facts
         /// The limit's has the pause bars before it.
         func mark(_ i: Int) -> CGFloat { i == 0 && limit != nil ? 15 : 0 }
         let placed = flow(items.enumerated().map { $1.width + mark($0) }, gap: 14, width: w)
@@ -385,8 +368,6 @@ extension Canvas {
                 draw(items[i], x: x + at.x + mark(i), mid: mid)
             }
         }
-        if l.moreLanes > 0 {
-            text("+ \(l.moreLanes) more task\(l.moreLanes == 1 ? "" : "s") in the list below", F.sf(11.5, 500), t.muted, x: x, mid: take(18).minY + 10)
-        }
+        if let more = l.moreText { text(more, font, t.muted, x: x, mid: take(18).minY + 10) }
     }
 }

@@ -195,7 +195,7 @@ extension Canvas {
 
     /// Done solid, in flight a lighter wash of the same blue, not started the empty track.
     private func progressBar(_ p: TaskProgress, _ r: CGRect) {
-        let track = rounded(r, r.height / 2), colors = t.pacing(.plenty), share = min(max(p.done, 0), 1), done = r.width * share
+        let track = rounded(r, r.height / 2), colors = t.pacing(.plenty), share = p.done.unit, done = r.width * share
         let flight = r.width * min(max(p.inFlight, 0), 1 - share)
         ctx?.fill(track, t.meterTrack)
         if t.isDark { ctx?.innerStroke(track, t.meterTrackBorder, width: 0.5) }

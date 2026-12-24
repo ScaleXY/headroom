@@ -454,11 +454,11 @@ public actor TaskObserver {
 
     // MARK: Writing events
 
-    /// Marks a session or attempt for the next write. A bound child's changes are its delegate's.
+    /// Marks a session or attempt for the next write. A bound child's changes are its delegate's
+    /// (looked up once per write: every line read comes here).
     func touch(_ key: String) {
         changed = true
-        touched.insert(key)
-        if let delegate = ObserverState.session(key).flatMap({ state.sessions[$0]?.boundTo }) { touched.insert(delegate) }
+        if touched.insert(key).inserted, let delegate = ObserverState.session(key).flatMap({ state.sessions[$0]?.boundTo }) { touched.insert(delegate) }
     }
 
     /// When an attempt last moved, its tokens, and how it ended (nil while active). A delegate's

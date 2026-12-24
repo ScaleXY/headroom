@@ -72,33 +72,26 @@ public struct RecentRunsModel: Sendable, Hashable {
     public static let title = "Recent runs"
 }
 
+public typealias RecentRunsPresenter = RunsPresenter
+
 /// The Activity tab's list of finished runs, newest first.
-public struct RecentRunsPresenter: Sendable {
-    public var now: Date
-    public var calendar: Calendar
-    public var locale: Locale
-    public var pricing: PricingEngine?
-
-    public static let cap = 6
-
-    public init(now: Date, calendar: Calendar = Display.calendar, locale: Locale = Display.locale, pricing: PricingEngine? = nil) {
-        self.now = now; self.calendar = calendar; self.locale = locale; self.pricing = pricing
-    }
+extension RunsPresenter {
+    static let receiptCap = 6
 
     /// Nil when there's nothing to list.
     public func model(_ records: [RunRecord]) -> RecentRunsModel? {
         let shown = records.filter { !$0.hidden }.sorted { ($0.endedAt, $1.id) > ($1.endedAt, $0.id) }
         guard !shown.isEmpty else { return nil }
         let costs = shown.compactMap(micros)
-        let summary = dotted(RunWords.runs(shown.count), RunsPresenter.duration(shown.reduce(0) { $0 + $1.worked }),
+        let summary = dotted(RunWords.runs(shown.count), Self.duration(shown.reduce(0) { $0 + $1.worked }),
                              costs.isEmpty ? nil : NumberFormat.dollars(micros: costs.reduce(0, +)))
-        let rows = shown.prefix(Self.cap).map(row)
+        let rows = shown.prefix(Self.receiptCap).map(row)
         return RecentRunsModel(rows: rows, more: shown.count - rows.count, summary: summary ?? "")
     }
 
-    private func micros(_ r: RunRecord) -> Int64? { pricing.flatMap { RunsPresenter.cost(r.tokensByModel, pricing: $0)?.micros } }
+    private func micros(_ r: RunRecord) -> Int64? { pricing.flatMap { Self.cost(r.tokensByModel, pricing: $0)?.micros } }
 
-    func row(_ r: RunRecord) -> RecentRunRow {
+    private func row(_ r: RunRecord) -> RecentRunRow {
         let (glyph, tone): (RunGlyph, RunTone) = switch r.state {
         case _ where r.abandoned: (.skipped, .quiet)
         case .done: (.done, .neutral)
@@ -106,15 +99,15 @@ public struct RecentRunsPresenter: Sendable {
         case .failed: (.failed, .alert)
         default: (.left, .neutral)
         }
-        return RecentRunRow(id: r.id, title: r.title, when: when(r.endedAt), duration: RunsPresenter.duration(r.worked),
+        return RecentRunRow(id: r.id, title: r.title, when: when(r.endedAt), duration: Self.duration(r.worked),
                             cost: micros(r).map { NumberFormat.dollars(micros: $0, style: .precise) }, glyph: glyph, tone: tone,
                             outcome: RunWords.state(r.state, waitReason: nil, abandoned: r.abandoned, left: r.left ?? (r.state == .stopped),
                                                     percent: r.percent))
     }
 
     /// "today 2:10 PM", "yesterday 9 PM", "Tue 4 PM", then "Nov 2".
-    func when(_ d: Date) -> String {
-        let time = TimeFormat.shortClock(d, calendar: calendar, locale: locale)
+    private func when(_ d: Date) -> String {
+        let time = shortClock(d)
         let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: d), to: calendar.startOfDay(for: now)).day ?? 0
         switch days {
         case ...0: return "today " + time
