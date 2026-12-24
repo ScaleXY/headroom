@@ -21,9 +21,11 @@ public struct WidgetFeed: Codable, Sendable, Hashable {
     /// The entry for one account (`WidgetProvider.key`).
     public func account(_ key: String) -> WidgetProvider? { providers.first { $0.key == key } }
 
-    /// The provider a one-provider widget shows: the one that needs watching most.
+    /// The provider a one-provider widget shows: the one that needs watching most, an account no
+    /// Mac is signed in to only when there's no other.
     public var focus: WidgetProvider? {
-        providers.filter { $0.week != nil || $0.session != nil }.max { $0.urgency < $1.urgency } ?? providers.first
+        let read = providers.filter { $0.week != nil || $0.session != nil }
+        return (read.filter { $0.isActive != false }.max { $0.urgency < $1.urgency }) ?? read.max { $0.urgency < $1.urgency } ?? providers.first
     }
 
     // MARK: File
@@ -110,6 +112,9 @@ public struct WidgetProvider: Codable, Sendable, Hashable {
     public var sourceDevice: String? = nil
     /// Signed in on some Mac, or read in the last week.
     public var isActive: Bool? = nil
+    /// When the Macs signed in to this account were last heard from. `WidgetFeed.generatedAt` is any
+    /// Mac's, which says nothing about an account only another one reads.
+    public var heardAt: Date? = nil
     /// Cost of each of the last 24 hours, oldest first.
     public var hourlyCostUSD: [Double]? = nil
     /// Tokens in each of the last 168 hours, oldest first.

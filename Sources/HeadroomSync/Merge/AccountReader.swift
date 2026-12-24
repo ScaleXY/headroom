@@ -16,7 +16,8 @@ public struct AccountReader: Sendable {
     public init(now: Date) { self.now = now }
 
     public func read(_ records: SyncRecords) -> SyncSnapshot {
-        let devices = Self.collapse(records.devices), live = Self.collapse(records.live), activity = Self.collapse(records.activity)
+        let live = Self.collapse(records.live), activity = Self.collapse(records.activity)
+        let devices = Self.heard(Self.collapse(records.devices), live, activity)
         let deviceByID = Dictionary(uniqueKeysWithValues: devices.map { ($0.deviceID, $0) })
 
         // Every account-scoped record by provider account.
@@ -64,12 +65,19 @@ public struct AccountReader: Sendable {
         var history = Self.mergeHistory(live, chosen: chosen, g.archives.map(\.payload))
         let rolled = chosen?.payload.reading.map { Self.rollOver($0, history: &history, now: now) }
 
+        let signedIn = devices.values.filter { $0.payload.currentAccounts[provider.rawValue] == accountKey }
+        // A Mac with nothing new to say about an account leaves its record alone, so its heartbeat
+        // vouches for the accounts it's signed in to.
+        let heardAt = Dictionary(signedIn.map { ($0.deviceID, $0.lastSeenAt) }, uniquingKeysWith: max)
         // A fault shows on the account only when every Mac heard from lately has one (or nothing read).
-        let recent = live.filter { now.timeIntervalSince($0.updatedAt) <= Self.recentWindow }
+        let recent = live.filter { now.timeIntervalSince(max($0.updatedAt, heardAt[$0.deviceID] ?? .distantPast)) <= Self.recentWindow }
         let faulty = rolled == nil ? live : recent.allSatisfy { $0.payload.fault != nil } ? recent : []
         let readAt = rolled?.reading.fetchedAt ?? .distantPast
-        let signedIn = devices.values.contains { $0.payload.currentAccounts[provider.rawValue] == accountKey }
         let macs = Set(live.map(\.deviceID) + g.archives.map(\.deviceID) + g.activity.map(\.deviceID))
+        // Every Mac that reported it has since turned the provider off (one that doesn't say hasn't).
+        let turnedOff = !live.isEmpty && live.allSatisfy { e in
+            devices[e.deviceID].map { !$0.payload.enabledProviders.isEmpty && !$0.payload.enabledProviders.contains(provider) } ?? false
+        }
 
         return MergedAccount(
             id: id, provider: provider, accountKey: accountKey, email: Self.newest(live, \.email), label: "", shortLabel: "",
@@ -79,8 +87,21 @@ public struct AccountReader: Sendable {
             deviceFaults: Dictionary(live.compactMap { e in e.payload.fault.map { (e.deviceID, $0) } }, uniquingKeysWith: { $1 }),
             smoothedState: chosen?.payload.shownState, smoothedStates: chosen?.payload.shownStates ?? [:], policy: device?.policy ?? .standard,
             planMonthlyOverride: device?.planPriceOverrides[provider.rawValue], outage: device?.outages[provider.rawValue],
-            isActive: signedIn || now.timeIntervalSince(readAt) < Self.inactiveAfter,
-            updatedAt: ([readAt] + live.map(\.updatedAt) + g.archives.map(\.updatedAt)).max() ?? .distantPast)
+            isActive: !signedIn.isEmpty || (!turnedOff && now.timeIntervalSince(readAt) < Self.inactiveAfter),
+            updatedAt: ([readAt] + (live.isEmpty ? g.activity.map(\.updatedAt) : live.map(\.updatedAt)) + g.archives.map(\.updatedAt)).max() ?? .distantPast,
+            heardAt: heardAt.values.max() ?? live.map(\.updatedAt).max())
+    }
+
+    /// Each Mac, last seen when it last wrote anything: its own record moves only every ten minutes
+    /// or so, a reading at most a minute after it changes. One asleep or quit stays as it said.
+    private static func heard(_ devices: [DeviceEnvelope], _ live: [Envelope<AccountLivePayload>],
+                              _ activity: [Envelope<ActivityDayPayload>]) -> [DeviceEnvelope] {
+        let wrote = Dictionary(live.map { ($0.deviceID, $0.updatedAt) } + activity.map { ($0.deviceID, $0.updatedAt) }, uniquingKeysWith: max)
+        return devices.map { d in
+            var d = d
+            if d.payload.state == .awake, let at = wrote[d.deviceID] { d.lastSeenAt = max(d.lastSeenAt, at) }
+            return d
+        }
     }
 
     /// The last thing any Mac said about `field`.
@@ -206,8 +227,8 @@ public struct AccountReader: Sendable {
         for i in r.windows.indices where r.windows[i].kind != .session {
             guard let resetsAt = r.windows[i].resetsAt, resetsAt.addingTimeInterval(120) < now else { continue }
             let length = r.windows[i].effectiveDuration
-            var next = resetsAt
-            while next <= now { next = next.addingTimeInterval(length) }
+            // Whole windows since, in one step: a payload could claim any length and any date.
+            let next = resetsAt.addingTimeInterval(((now.timeIntervalSince(resetsAt) / length).rounded(.down) + 1) * length)
             r.windows[i].used = 0
             r.windows[i].resetsAt = next
             history.windows[r.windows[i].id] = WindowHistory(id: r.windows[i].id, resetsAt: next, duration: length)

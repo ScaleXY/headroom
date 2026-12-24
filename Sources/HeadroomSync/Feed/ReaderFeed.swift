@@ -15,6 +15,7 @@ public enum ReaderFeed {
             let hourly = a.bins(edges: edges), outages = a.outage.map { [a.provider: $0] } ?? [:]
             var p = builder.build([a.paceInput(now: now)], presenter: presenter, hourly: { _ in hourly }, outages: outages).providers[0]
             (p.account, p.email, p.shortLabel, p.sourceDevice, p.isActive) = (a.id, a.email, a.shortLabel, a.sourceDevice, a.isActive)
+            p.heardAt = a.heardAt
             p.hourlyCostUSD = hourly.map { cents($0.dollars) }
             p.hourly7d = a.bins(edges: week).map(\.tokens)
             p.topModels = topModels(a, since: now.addingTimeInterval(-7 * 86400), now: now)
