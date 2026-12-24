@@ -5,6 +5,7 @@ import HeadroomCore
 import HeadroomKit
 import HeadroomSync
 import os
+import SwiftData
 
 private let syncLog = Logger(subsystem: "com.scalexy.headroom", category: "sync")
 
@@ -32,7 +33,6 @@ final class CloudPublisher {
     /// Called when `status` changes (Settings shows it).
     var onStatus: (() -> Void)?
 
-    static let liveInterval: TimeInterval = 60
     static let activityInterval: TimeInterval = 300
     static let heartbeatInterval: TimeInterval = 600
     /// Activity kept in iCloud; the Activity tab's month view needs 30 days.
@@ -40,8 +40,24 @@ final class CloudPublisher {
     /// Accounts this Mac hasn't reported for this long are removed.
     static let staleAfter: TimeInterval = 90 * 86400
 
+    /// What it reaches outside itself for, so tests can stand in for iCloud.
+    struct Environment {
+        var check: () async -> SyncCapability.Unavailable? = SyncCapability.check
+        var open: () throws -> ModelContainer = {
+            let url = PlistStore<Int>.standardDirectory().appendingPathComponent("Sync/Headroom.store")
+            return try SyncContainer.make(.file(url), cloudKit: true)
+        }
+        /// How long the first import gets before anything is written, so a reinstalled Mac updates its old records instead of copying them.
+        var settle = Duration.seconds(20)
+        /// How often readings go out while no color changes.
+        var liveInterval: TimeInterval = 60
+    }
+
     let deviceID = DeviceIdentity.deviceID
+    private let environment: Environment
     private var store: SyncStore?
+    /// It knows what this Mac already has in iCloud. Until then nothing is written: every record would look new and go out again.
+    private var isSeeded = false
     private weak var model: AppModel?
     /// Record key → the payload bytes last written.
     private var published: [String: Data] = [:]
@@ -55,7 +71,9 @@ final class CloudPublisher {
     private var runGate = RunPublishGate()
     /// The `activeAt` last sent (see `activeAt(runs:now:)`).
     private var lastActiveAt: Date?
-    private var pending: Task<Void, Never>?
+    /// The next flush, and when it's due.
+    private var pending: (task: Task<Void, Never>, due: Date)?
+    private var isFlushing = false
     private var dedupeTask: Task<Void, Never>?
     private var heartbeat: Timer?
     private var observers: [NSObjectProtocol] = []
@@ -64,20 +82,21 @@ final class CloudPublisher {
 
     var isRunning: Bool { store != nil }
 
+    init(environment: Environment = Environment()) { self.environment = environment }
+
     // MARK: Lifecycle
 
     func start(model: AppModel) async {
         guard !isRunning else { return }
         self.model = model
         status = .starting
-        if let reason = await SyncCapability.check() {
+        if let reason = await environment.check() {
             status = .unavailable(reason)
             return
         }
         let opened: SyncStore
         do {
-            let url = PlistStore<Int>.standardDirectory().appendingPathComponent("Sync/Headroom.store")
-            opened = SyncStore(container: try SyncContainer.make(.file(url), cloudKit: true))
+            opened = SyncStore(container: try environment.open())
         } catch {
             syncLog.error("sync store failed to open: \(String(describing: error), privacy: .public)")
             status = .failed("Couldn't open the sync store.")
@@ -88,17 +107,18 @@ final class CloudPublisher {
         // The other Macs can show from what's already imported, before the seed.
         remote.start(store: opened)
         if model.settings.syncSince == nil { model.settings.syncSince = Date() }
-        // Give the first import a moment, so a reinstalled Mac updates its old records instead of copying them.
-        try? await Task.sleep(for: .seconds(20))
+        try? await Task.sleep(for: environment.settle)
         guard let store else { return }
         try? await store.dedupe(deviceID: deviceID)
         await seed(from: store)
+        isSeeded = true
         await flush(force: true)
     }
 
     func stop() {
         store = nil
-        pending?.cancel(); pending = nil
+        isSeeded = false
+        pending?.task.cancel(); pending = nil
         dedupeTask?.cancel(); dedupeTask = nil
         heartbeat?.invalidate(); heartbeat = nil
         for o in observers { NotificationCenter.default.removeObserver(o); NSWorkspace.shared.notificationCenter.removeObserver(o) }
@@ -113,15 +133,22 @@ final class CloudPublisher {
 
     /// Something changed on the Mac: publish soon (coalesced).
     func update() {
-        if isRunning { flush(after: 2) }
+        if isSeeded { flush(within: 2) }
     }
 
-    private func flush(after seconds: TimeInterval) {
-        guard pending == nil else { return }
-        pending = Task { [weak self] in
+    /// Publishes in `seconds`, or when the flush already due comes sooner: a change never waits out
+    /// the minutes left for something held back, and a stream of changes never puts a flush off.
+    private func flush(within seconds: TimeInterval) {
+        let due = Date().addingTimeInterval(seconds)
+        if let pending {
+            guard due < pending.due else { return }
+            pending.task.cancel()
+        }
+        let task = Task { [weak self] in
             try? await Task.sleep(for: .seconds(seconds))
             if !Task.isCancelled { await self?.flush(force: false) }
         }
+        pending = (task, due)
     }
 
     /// Writes "quitting" so readers stop expecting this Mac. Best effort: the export may not finish.
@@ -134,7 +161,7 @@ final class CloudPublisher {
     /// Deletes every record this Mac wrote, then stops.
     func removeFromICloud() async {
         guard let store else { stop(); return }
-        pending?.cancel()
+        pending?.task.cancel()
         do {
             try await store.removeAll(deviceID: deviceID)
             // Mirroring exports in the background; give it a moment before the container goes away.
@@ -181,6 +208,7 @@ final class CloudPublisher {
         guard let records = try? await store.records() else { return }
         if let mine = records.devices.filter({ $0.deviceID == deviceID }).max(by: { $0.updatedAt < $1.updatedAt }) {
             runGate.seed(mine.payload.runs, at: mine.updatedAt)
+            published["device"] = try? PayloadCodec.encode(mine.payload)
         }
         func remember<Payload: Encodable>(_ kind: String, _ records: [Envelope<Payload>]) {
             for e in records where e.deviceID == deviceID { published[key(kind, e.provider, e.accountKey, e.day)] = try? PayloadCodec.encode(e.payload) }
@@ -194,13 +222,18 @@ final class CloudPublisher {
 
     private func flush(force: Bool) async {
         pending = nil
-        guard let store, let model else { return }
+        guard isSeeded, let store, let model else { return }
+        // One at a time: two at once could leave the older of two readings in the record.
+        guard !isFlushing else { return flush(within: 2) }
+        isFlushing = true
+        defer { isFlushing = false }
         let now = Date()
         /// The payload's bytes, when they aren't what was last written under `key`.
         func unpublished(_ payload: some Encodable, _ key: String) -> Data? {
             (try? PayloadCodec.encode(payload)).flatMap { $0 == published[key] ? nil : $0 }
         }
         // Held back until their interval is up; each wakes the flush at its own due time.
+        let liveDue = force || now.timeIntervalSince(lastLiveWrite) >= environment.liveInterval
         var liveDeferred = false
         var activityDeferred = false
         let runsRetry = await writeDevice(force: force)
@@ -211,7 +244,7 @@ final class CloudPublisher {
                 // Accounts no longer signed in here are written once (backfill), then left as they were.
                 if !item.current, published[key] != nil { continue }
                 let urgent = looks[key] != item.look
-                if !force, !urgent, now.timeIntervalSince(lastLiveWrite) < Self.liveInterval { liveDeferred = true; continue }
+                if !liveDue, !urgent { liveDeferred = true; continue }
                 try await store.upsertLive(deviceID: deviceID, provider: item.provider, accountKey: item.accountKey, payload: item.payload, now: now)
                 published[key] = data
                 looks[key] = item.look
@@ -250,19 +283,19 @@ final class CloudPublisher {
             syncLog.error("publish failed: \(String(describing: error), privacy: .public)")
             status = .failed("Couldn't save to iCloud. Headroom will try again.")
         }
-        let wakes = [liveDeferred ? max(5, Self.liveInterval - now.timeIntervalSince(lastLiveWrite)) : nil,
+        let wakes = [liveDeferred ? max(5, environment.liveInterval - now.timeIntervalSince(lastLiveWrite)) : nil,
                      activityDeferred ? max(5, Self.activityInterval - now.timeIntervalSince(lastActivityWrite)) : nil,
                      runsRetry.map { max(5, $0) },
                      // While a run waits on input, keep saying you're here, so phones keep holding their alert.
                      lastActiveAt == nil ? nil : 60]
-        if let wait = wakes.compactMap(\.self).min() { flush(after: wait) }
+        if let wait = wakes.compactMap(\.self).min() { flush(within: wait) }
     }
 
     /// Writes the device record when it changed, else touches the heartbeat when due. Returns how
     /// long until held-back run changes may go out, when some are waiting.
     @discardableResult
     private func writeDevice(force: Bool) async -> TimeInterval? {
-        guard let store, let model else { return nil }
+        guard isSeeded, let store, let model else { return nil }
         let now = Date()
         var payload = devicePayload(model)
         let s = model.settings

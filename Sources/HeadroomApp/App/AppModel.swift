@@ -27,8 +27,8 @@ struct PersistedState: Codable, Sendable {
 final class AppModel {
     let settings: AppSettings
     private let notifier: Notifier
-    private(set) var history = HistoryStore()
-    private(set) var faults: [Provider: FaultMachine] = [:]
+    var history = HistoryStore()
+    var faults: [Provider: FaultMachine] = [:]
     private(set) var buckets = UsageBuckets()
     private(set) var serviceStatus: [Provider: ServiceStatus] = [:]
     private(set) var firstScanDone = false
