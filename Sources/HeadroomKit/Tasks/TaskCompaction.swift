@@ -37,7 +37,8 @@ extension TaskCompaction {
     /// `TaskFold.workingGap` joins up), session tokens (handed out when anything else happens) and
     /// waits cleared by the first activity after them. So within a stretch of one attempt's
     /// activity with nothing between but other attempts' activity, a line can go when its
-    /// neighbours are within the gap of each other: the first and last stay, every other kind of
+    /// neighbours are within the gap of each other and the next one's total covers its own (a line
+    /// may carry none): the first and last stay, every other kind of
     /// event, the end of a wait's grace and an attempt's first activity break the stretch, and
     /// nothing goes from the last `TaskFold.recentLookback` plus an hour, which the recent token
     /// rate reads sample by sample.
@@ -49,7 +50,7 @@ extension TaskCompaction {
         let cutoff = last.event.at.addingTimeInterval(-(TaskFold.recentLookback + 3600))
 
         var drop: Set<Int> = []
-        var stretches: [String: [(at: Date, line: Int?)]] = [:]
+        var stretches: [String: [(at: Date, tokens: Int64, line: Int?)]] = [:]
         var deadlines: [Date] = []
         // The fold itself, to know which attempts are open. An end closes the session's own too, which the fold leaves
         // open, until that starts again.
@@ -59,14 +60,18 @@ extension TaskCompaction {
             for seq in stretches.values where seq.count > 2 {
                 var kept = seq[0].at
                 for (a, next) in zip(seq.dropFirst(), seq.dropFirst(2)) {
-                    if let line = a.line, next.at < cutoff, next.at.timeIntervalSince(kept) <= TaskFold.workingGap { drop.insert(line) } else { kept = a.at }
+                    if let line = a.line, next.at < cutoff, next.tokens >= a.tokens, next.at.timeIntervalSince(kept) <= TaskFold.workingGap {
+                        drop.insert(line)
+                    } else {
+                        kept = a.at
+                    }
                 }
             }
             stretches = [:]
         }
         for (e, line) in items {
-            if case .activity(let key, nil, _) = e.op, run.isOpen(key), closed[key] == nil, !deadlines.contains(where: { e.at >= $0 }) {
-                stretches[key, default: []].append((e.at, line))
+            if case .activity(let key, nil, let tokens) = e.op, run.isOpen(key), closed[key] == nil, !deadlines.contains(where: { e.at >= $0 }) {
+                stretches[key, default: []].append((e.at, tokens ?? 0, line))
             } else {
                 settle()
                 deadlines.removeAll { e.at >= $0 }
