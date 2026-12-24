@@ -190,4 +190,19 @@ func statusJSON(components: [(String, String)], indicator: String = "none") -> D
         await resolver.setOverride("/y/claude", for: .claude)
         #expect(await resolver.path(for: .claude) == "/y/claude")
     }
+
+    @Test func anOverrideSetDuringALookupStands() async {
+        let (asked, ask) = AsyncStream.makeStream(of: Void.self), (answered, answer) = AsyncStream.makeStream(of: Void.self)
+        let resolver = CLIResolver(run: { _, _, _, _ in
+            ask.finish()
+            for await _ in answered {}
+            return ProcessResult(status: 0, stdout: Data("/x/claude\n".utf8))
+        }, home: "/h", isExecutable: { _ in true })
+        async let first = resolver.path(for: .claude)
+        for await _ in asked {}
+        await resolver.setOverride("/y/claude", for: .claude)
+        answer.finish()
+        #expect(await first == "/x/claude")
+        #expect(await resolver.path(for: .claude) == "/y/claude")
+    }
 }

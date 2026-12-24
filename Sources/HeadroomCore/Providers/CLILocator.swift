@@ -31,8 +31,10 @@ public actor CLIResolver {
 
     public func path(for tool: CLITool) async -> String? {
         if let hit = cache[tool], now().timeIntervalSince(hit.at) < 3600 { return hit.path }
+        let override = overrides[tool]
         let path = await locate(tool)
-        cache[tool] = (path, now())
+        // Set while the shell was answering, a new override stands: don't remember this answer over it.
+        if overrides[tool] == override { cache[tool] = (path, now()) }
         return path
     }
 
