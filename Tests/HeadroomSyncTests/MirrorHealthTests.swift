@@ -1,4 +1,5 @@
 import Foundation
+@testable import HeadroomKit
 @testable import HeadroomSync
 import Testing
 
@@ -45,6 +46,22 @@ struct MirrorHealthTests {
         h.woke(at: t + 8 * 3600)
         #expect(!h.isLate(now: t + 8 * 3600 + 10))
         #expect(h.reopenDue(now: t + 8 * 3600) == 90)
+    }
+
+    @Test func startingOverForgetsHowLongEarlierTriesTook() {
+        var h = MirrorHealth()
+        h.willSave(at: t)
+        for i in 1...6 { h.reopened(at: t + Double(i) * 1000) }
+        #expect(h.reopenDue(now: t + 6000) == 3600)
+        h.startOver(at: t + 7000)
+        #expect(h.reopenDue(now: t + 7000) == 90 && !h.isLate(now: t + 7000))
+    }
+
+    @Test func aClockSetBackHoldsNoRunsBack() {
+        let run = RunDigest(id: "a", state: .running, hasDeclaredTasks: true, startedAt: t, updatedAt: t)
+        var gate = RunPublishGate()
+        gate.seed(nil, at: t + 86400)
+        #expect(gate.pass([run], now: t).runs == [run])
     }
 
     @Test func aClockSetBackDoesNotLeaveASaveWaitingForever() {

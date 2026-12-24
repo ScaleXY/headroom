@@ -127,7 +127,7 @@ final class CloudPublisher {
             remote.stop()
             status = .off
         } else {
-            if observers.isEmpty { observe() }
+            if observers.isEmpty { observe(); power = .awake }
             status = wanted == .remove ? .removing : .starting
         }
         begin()
@@ -150,17 +150,20 @@ final class CloudPublisher {
         await close()
         guard goal != .off, !Task.isCancelled else { return }
         let opened = Date()
-        guard let store = await open(), !Task.isCancelled else { return }
+        // How long an earlier store waited says nothing about this one.
+        if !reopening { mirror.update { $0.startOver(at: opened) } }
+        guard let store = await open(reopening: reopening), !Task.isCancelled else { return }
         self.store = store
         attempts = 0
         if goal == .remove { await remove(from: store, opened: opened) } else { await publish(to: store, reopening: reopening) }
     }
 
-    /// Opens the store when iCloud is there; else says why not, and looks again in a while.
-    private func open() async -> SyncStore? {
+    /// Opens the store when iCloud is there; else says why not, and looks again in a while. A store that
+    /// was open goes on without iCloud's answer, as it would have: there may just be no network.
+    private func open(reopening: Bool) async -> SyncStore? {
         let reason = await environment.check()
         guard !Task.isCancelled else { return nil }
-        if let reason {
+        if let reason, !(reopening && reason == .couldNotDetermine) {
             status = .unavailable(reason)
             remote.stop()
             guard reason != .unsignedBuild else { return nil }
@@ -204,7 +207,6 @@ final class CloudPublisher {
 
     private func publish(to store: SyncStore, reopening: Bool) async {
         guard let model else { return }
-        power = .awake
         // The other Macs can show from what's already imported, before the seed.
         remote.start(store: store)
         if model.settings.syncSince == nil { model.settings.syncSince = Date() }
@@ -266,6 +268,7 @@ final class CloudPublisher {
                 guard !Task.isCancelled else { return }
             } while try await holdsRecords(store)
         } catch {
+            guard !Task.isCancelled else { return }
             syncLog.error("remove failed: \(String(describing: error), privacy: .public)")
             return begin(after: 60)
         }
@@ -318,6 +321,14 @@ final class CloudPublisher {
             let reason = await environment.check()
             if (reason == nil) != (store != nil) { begin() } else { scheduleDedupe() }
         }
+    }
+
+    /// The network is back: what waited for it is tried now, not when the wait since the last try is over.
+    func networkReturned() {
+        guard goal != .off else { return }
+        attempts = 0
+        mirror.update { $0.startOver(at: Date()) }
+        if store == nil { begin() } else { update() }
     }
 
     /// Clears copies of this Mac's records, and forgets having written any that are gone: deleted
@@ -395,7 +406,7 @@ final class CloudPublisher {
                 try await write.save(store)
                 wrote(write, at: now)
             }
-            if now.timeIntervalSince(lastCollect) > 86400 {
+            if lastCollect.age(at: now) > 86400 {
                 try await store.collectGarbage(deviceID: deviceID, activityBefore: Self.firstActivityDay(now: now),
                                                staleBefore: now.addingTimeInterval(-Self.staleAfter))
                 lastCollect = now
@@ -436,7 +447,7 @@ final class CloudPublisher {
         }
         planDevice(model, now: now, force: force, into: &plan)
 
-        let liveDue = force || now.timeIntervalSince(lastLiveWrite) >= environment.liveInterval
+        let liveDue = force || lastLiveWrite.age(at: now) >= environment.liveInterval
         for item in livePayloads(model, now: now) {
             let key = key("live", item.provider, item.accountKey), known = plan.writes.count
             // Accounts no longer signed in here are written once (backfill), then left as they were.
@@ -458,7 +469,7 @@ final class CloudPublisher {
             }
         }
 
-        if force || now.timeIntervalSince(lastActivityWrite) >= Self.activityInterval {
+        if force || lastActivityWrite.age(at: now) >= Self.activityInterval {
             for (k, payload) in activityPayloads(model, now: now) {
                 add(key("activity", k.provider, k.accountKey, k.day), payload) {
                     try await $0.upsertActivity(deviceID: id, provider: k.provider, accountKey: k.accountKey, payload: payload, now: now)
@@ -489,7 +500,7 @@ final class CloudPublisher {
             plan.writes.append(Write(key: key, data: data) { [payload] in
                 try await $0.upsertDevice(id, payload: payload, lastSeenAt: now, now: now)
             })
-        } else if force || now.timeIntervalSince(lastHeartbeat) >= Self.heartbeatInterval {
+        } else if force || lastHeartbeat.age(at: now) >= Self.heartbeatInterval {
             plan.writes.append(Write(key: key) { try await $0.touchDevice(id, lastSeenAt: now) })
         }
     }
@@ -504,7 +515,11 @@ final class CloudPublisher {
     /// Writes "quitting" so readers stop expecting this Mac, and gives it a moment to get out.
     func quit() async {
         power = .quitting
-        guard isSeeded, let store, let model, !isFlushing else { return }
+        while isFlushing { await pause() }
+        guard isSeeded, let store, let model else { return }
+        // A flush now would only write all of this again.
+        isFlushing = true
+        defer { isFlushing = false }
         for write in plan(model, now: Date(), force: true).writes {
             mirror.update { $0.willSave(at: Date()) }
             try? await write.save(store)
@@ -539,7 +554,7 @@ final class CloudPublisher {
         }
         let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
         let touched = now.addingTimeInterval(-max(0, idle.isFinite ? idle : 0))
-        if let last = lastActiveAt, touched.timeIntervalSince(last) < 60 { return last }
+        if let last = lastActiveAt, abs(touched.timeIntervalSince(last)) < 60 { return last }
         lastActiveAt = Date(timeIntervalSince1970: (touched.timeIntervalSince1970 / 15).rounded(.down) * 15)
         return lastActiveAt
     }
