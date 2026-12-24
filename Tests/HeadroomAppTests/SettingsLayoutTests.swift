@@ -43,6 +43,21 @@ import Testing
         }
     }
 
+    /// AppKit asks the windows' controllers by selector, which a subclass of a generic class only answers when told to.
+    @Test func theWindowsHearThatTheyClose() throws {
+        let suite = "com.scalexy.headroom.tests.settings-window", settings = AppSettings(defaults: UserDefaults(suiteName: suite)!)
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        settings.onboardingCompleted = false
+        let welcome = OnboardingWindowController(OnboardingView(settings: settings, model: nil), title: "Welcome")
+        var completed: Bool?
+        welcome.onFinish = { completed = $0 }
+        welcome.window?.close()
+        #expect(settings.onboardingCompleted && completed == false)
+        let window = SettingsWindowController(SettingsFixture.worst[0].view(settings), title: "Settings")
+        #expect(window.responds(to: #selector(NSWindowDelegate.windowWillClose)) && window.responds(to: #selector(NSWindowDelegate.windowDidBecomeKey)))
+        #expect(window.window?.delegate === window)
+    }
+
     @Test func anEmailIsCutInItsMiddle() {
         let font = F.sf(12.5, 600), email = "margaret.hamilton@engineering.example.com"
         let cut = Text(email, font, .black, fit: 200, middle: true)

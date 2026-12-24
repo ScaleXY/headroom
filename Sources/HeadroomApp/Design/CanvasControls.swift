@@ -6,7 +6,7 @@ import HeadroomKit
 ///
 /// Controls are laid out as they're drawn: each goes at `y` in the column `x`…`x + w` and moves `y` past itself.
 @MainActor
-class CanvasControlView: DrawnView, Painter, NSViewToolTipOwner {
+class CanvasControlView: DrawnView, Column, NSViewToolTipOwner {
     struct Region {
         var rect: CGRect
         /// The same from one draw to the next, so the control under the pointer stays lit.
@@ -103,7 +103,7 @@ class CanvasControlView: DrawnView, Painter, NSViewToolTipOwner {
     /// One line that ends before `right` (the column's edge, unless told otherwise), whatever it says. All of a page's own
     /// text goes through here or `block`, so none can run under a control or out of the page.
     func line(_ s: String, _ font: NSFont, _ color: NSColor? = nil, x: CGFloat, mid: CGFloat, to right: CGFloat? = nil, middle: Bool = false) {
-        let room = (right ?? self.x + w) - x, color = color ?? t.ink
+        let room = (right ?? self.right) - x, color = color ?? t.ink
         if Text(s, font, color).width > room { cuts.append((CGRect(x, mid - 9, room, 18), s)) }
         draw(Text(s, font, color, fit: room, middle: middle), x: x, mid: mid)
     }
@@ -131,21 +131,20 @@ class CanvasControlView: DrawnView, Painter, NSViewToolTipOwner {
     /// Pill segments whose widths follow their labels, then share the spare room evenly.
     func segmented<V: Hashable>(_ options: [V], _ title: (V) -> String, selected: V?, enabled: Bool = true, gap: CGFloat? = nil,
                                 pick: @escaping (V) -> Void) {
-        let r = CGRect(x, y, w, 30), font = F.sf(12, 600)
+        let r = take(30), font = F.sf(12, 600), natural = options.map { Text(title($0), font, .black).width + 16 }
+        let spare = max(0, (w - 4) - natural.reduce(0, +)) / CGFloat(options.count)
         dimmed(enabled ? nil : 0.4) {
             segmentTrack(r)
-            let natural = options.map { Text(title($0), font, .black).width + 16 }
-            let spare = max(0, (w - 4) - natural.reduce(0, +)) / CGFloat(options.count)
-            var sx = r.minX + 2
+            var left = x + 2
             for (option, width) in zip(options, natural) {
-                let seg = CGRect(sx, r.minY + 2, width + spare, r.height - 4), on = option == selected
+                let seg = CGRect(left, r.minY + 2, width + spare, 26), on = option == selected
                 if on { raisedSegment(seg) } else if enabled, hovered == AnyHashable(option) { ctx.fill(rounded(seg, 8), white(t.isDark ? 0.04 : 0.5)) }
                 text(title(option), font, t.ink.fade(on ? 1 : 0.55), x: seg.midX, mid: seg.midY, .center)
                 if enabled { hit(seg, option) { pick(option) } }
-                sx += seg.width
+                left += seg.width
             }
         }
-        y += r.height + (gap ?? segmentGap)
+        y += gap ?? segmentGap
     }
 
     /// A title, a line of detail and a switch on the right, which both end well before; the whole row toggles.
@@ -153,7 +152,7 @@ class CanvasControlView: DrawnView, Painter, NSViewToolTipOwner {
         let r = CGRect(x, y, w, 40), zone = r.insetBy(dx: -8, dy: -2)
         dimmed(enabled ? nil : 0.4) {
             if enabled, hovered == AnyHashable(title) { ctx.fill(rounded(zone, 10), t.tint(0.035, 0.025)) }
-            let end = drawSwitch(on: on, right: r.maxX, mid: r.midY) - 12
+            let end = drawSwitch(on: on, right: right, mid: r.midY) - 12
             line(title, F.sf(13, 600), x: x, mid: r.minY + 12, to: end)
             line(detail, F.sf(12), t.muted, x: x, mid: r.minY + 30, to: end)
         }
@@ -235,7 +234,7 @@ class CanvasControlView: DrawnView, Painter, NSViewToolTipOwner {
 
     /// A provider choice: brand tile, name, a status line and a check. The whole card toggles.
     func providerCard(_ p: Provider, on: Bool, status: (text: String, good: Bool?), height: CGFloat, flip: @escaping () -> Void) {
-        let r = CGRect(x, y, w, height), tone = t.providerTone(p), hover = hovered == AnyHashable(p), side = min(40, height - 24)
+        let r = take(height), tone = t.providerTone(p), hover = hovered == AnyHashable(p), side = min(40, height - 24)
         // A tone signature, never a glow (redesign §2 rules 6 and 7).
         cardSurface(r, t.isDark ? white(hover ? 0.07 : 0.045) : rgb(hover ? 0xFAFAFC : 0xFFFFFF), edge: on ? tone.fade(t.isDark ? 0.75 : 0.6) : nil)
         tile(p, in: r.icon(16, side))
@@ -248,7 +247,6 @@ class CanvasControlView: DrawnView, Painter, NSViewToolTipOwner {
             ctx.stroke(circle(c, 10.25), t.tint(0.25, 0.2), width: 1.5)
         }
         hit(r, p, flip)
-        y += height
     }
 }
 
