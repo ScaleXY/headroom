@@ -39,8 +39,6 @@ public struct SessionActivityState: Codable, Hashable, Sendable, SessionOutlook 
                                     updatedAt: p.readingAt ?? generatedAt, sourceDevice: p.sourceDevice)
     }
 
-    public var left: Double { max(0, 1 - used) }
-
     /// The forecast in a line.
     public func forecast(_ copy: Copy) -> String {
         if resetsAt <= copy.now { return "Session's back · 100% available" }

@@ -4,11 +4,7 @@ import Testing
 
 private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
-private let presenter: RunsPresenter = {
-    var cal = Calendar(identifier: .gregorian)
-    cal.timeZone = TimeZone(identifier: "UTC")!
-    return RunsPresenter(now: now, calendar: cal, locale: Locale(identifier: "en_US"))
-}()
+private let presenter = RunsPresenter(now: now, calendar: gregorian("UTC"), locale: american)
 
 private func ago(_ minutes: Double) -> Date { now.addingTimeInterval(-minutes * 60) }
 

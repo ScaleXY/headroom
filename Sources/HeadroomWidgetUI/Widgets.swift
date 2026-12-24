@@ -472,7 +472,7 @@ extension WidgetContext {
                             if w.hourglass { Hourglass(p.azure, 17) }
                             p.number(TimeFormat.compact(max(0, w.resetsAt.timeIntervalSince(copy.now))), 26)
                         }
-                        Text(TimeFormat.renewalCaption(w.resetsAt, now: copy.now, calendar: copy.calendar, locale: copy.locale)).line(10.5, p.muted)
+                        Text(copy.renewalCaption(w.resetsAt)).line(10.5, p.muted)
                     }
                 }
                 .padding(.top, 10)
@@ -614,7 +614,7 @@ extension WidgetContext {
                 countdown(s, width: 9).square(112)
                 Column(6) {
                     p.number(s.isIdle ? "Ready" : "\(s.left.percent) left", 26)
-                    p.meter(s.tone, cells: PacingEngine.cells(remaining: s.left), height: 11)
+                    p.meter(s.pacingState, cells: PacingEngine.cells(remaining: s.left), height: 11)
                     Text(copy.session(s)).set(11.5, s.isHot ? tone.text : p.muted).lineLimit(2)
                 }
             }

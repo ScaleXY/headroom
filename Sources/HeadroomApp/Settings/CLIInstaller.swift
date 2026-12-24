@@ -30,7 +30,7 @@ enum CLIInstaller {
     /// Whether the command is in place, and whether its folder is on the PATH (read from the login shell, like the CLI resolver).
     static func status() async -> (installed: Bool, onPath: Bool) {
         let installed = (try? FileManager.default.destinationOfSymbolicLink(atPath: command.path)) != nil
-        let shell = try? await SystemProcessRunner().run("/bin/zsh", arguments: ["-lc", "printf %s \"$PATH\""], currentDirectory: nil, timeout: 5)
+        let shell = try? await runProcess("/bin/zsh", ["-lc", "printf %s \"$PATH\""], in: nil, timeout: 5)
         guard let shell, shell.status == 0 else { return (installed, true) }
         let folders = String(decoding: shell.stdout, as: UTF8.self).split(separator: ":")
         return (installed, folders.contains { ($0 as NSString).expandingTildeInPath == command.deletingLastPathComponent().path })

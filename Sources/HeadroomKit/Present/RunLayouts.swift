@@ -265,7 +265,7 @@ extension RunView {
         // Room past the last thing drawn, so now (or the resume) never sits on the edge.
         let last = max(nowAt, finish ?? nowAt, pause?.to ?? nowAt)
         let end = last.addingTimeInterval(max(last.timeIntervalSince(start) * (finish == nil ? 0.14 : 0.04), 60)), span = end.timeIntervalSince(start)
-        func at(_ d: Date) -> Double { min(max(d.timeIntervalSince(start) / span, 0), 1) }
+        func at(_ d: Date) -> Double { (d.timeIntervalSince(start) / span).unit }
         func clock(_ d: Date) -> String { p.clock(d).replacingOccurrences(of: " AM", with: "").replacingOccurrences(of: " PM", with: "") }
         let nowF = at(nowAt), forecastEnd = finish.map(at) ?? nowF, band = pause.map { at($0.from)...at($0.to) }
 
@@ -345,7 +345,7 @@ extension RunView {
         var plain: [RunLanesModel.Tick] = []
         var next = p.calendar.dateInterval(of: unit, for: start)?.end
         while let h = next, h < end {
-            plain.append(.init(label: unit == .day ? TimeFormat.weekdayShort(h, calendar: p.calendar, locale: p.locale) : clock(h), at: at(h)))
+            plain.append(.init(label: unit == .day ? p.weekdayShort(h) : clock(h), at: at(h)))
             // Days step by the calendar: 24 hours on from midnight isn't midnight when the clocks change.
             next = p.calendar.date(byAdding: unit, value: unit == .day ? hours / 24 : hours, to: h) ?? h.addingTimeInterval(Double(hours) * 3600)
         }

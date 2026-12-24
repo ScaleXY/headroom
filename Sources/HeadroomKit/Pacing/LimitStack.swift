@@ -3,13 +3,16 @@ import Foundation
 extension LimitWindow {
     /// The name a tight space uses: "Claude + GPT" for "Claude and GPT", "Fable" as it is. Never cut short.
     public var shortLabel: String {
-        guard let label else { return kind == .modelWeekly ? "Model" : "" }
+        guard let label else { return isScoped ? "Model" : "" }
         let name = label.lowercased().hasSuffix(" models") ? String(label.dropLast(" models".count)) : label
         return name.replacingOccurrences(of: " and ", with: " + ")
     }
 
+    /// One model's own limit, beside the week's.
+    public var isScoped: Bool { kind == .modelWeekly }
     /// A 30-day window (Codex's free plan) rather than a week.
     public var isMonthly: Bool { effectiveDuration >= PacingPolicy.standard.monthlyWindow }
+    public var period: String { isMonthly ? "month" : "week" }
 }
 
 /// Every limit of one reading in its place: the long limit that stops you first leads, the rest
@@ -24,120 +27,79 @@ extension LimitWindow {
 ///
 /// Each limit's percentage is a share of its own allowance, so they are never added or compared;
 /// only their states and run-out times are.
-public struct LimitStack: Sendable, Hashable {
-    public enum Role: String, Sendable, Hashable {
-        case lead
-        case sibling
-        /// A model's limit while the model isn't in use.
-        case quiet
-        /// Waits for the week, which is used up.
-        case moot
-    }
-
-    public struct Entry: Sendable, Hashable {
-        public var window: LimitWindow
-        public var analysis: PacingAnalysis
-        /// The tracker-smoothed state when there is one, else the analysis's.
-        public var state: PacingState
-        public var role: Role
-
-        public var isScoped: Bool { window.kind == .modelWeekly }
-        public var isOut: Bool { analysis.rule == .exhausted }
-        public var left: Double { analysis.remaining }
-        /// Plenty 0 … Very tight 3, used up 4.
-        public var rank: Int { isOut ? 4 : state.rawValue }
-        /// When it runs out at the rate the chart projects, if that's before it renews.
-        public var runsOutAt: Date? { isOut ? nil : analysis.runsOutAt }
-
-        /// A limit the provider gives no renewal for (nothing used on it yet) has nothing to say about time.
-        public var hasRenewal: Bool { window.resetsAt != nil }
-    }
-
+public struct LimitStack: Sendable {
     public var provider: Provider
-    public var lead: Entry
+    public var lead: PacingAnalysis
     /// The other long limits: the week first, then model limits in the provider's order.
-    public var siblings: [Entry]
-    public var session: SessionStatus?
+    var siblings: [PacingAnalysis]
+    public var session: SessionForecast?
 
-    public var entries: [Entry] { [lead] + siblings }
+    private var entries: [PacingAnalysis] { [lead] + siblings }
     /// The all-models week (or month), when the plan has one.
-    public var broad: Entry? { entries.first { !$0.isScoped } }
-    public var scoped: [Entry] { entries.filter(\.isScoped) }
+    public var broad: PacingAnalysis? { entries.first { !$0.isScoped } }
+    var scoped: [PacingAnalysis] { entries.filter(\.isScoped) }
     /// The week covers every model, so nothing else helps once it's out. Google's week covers only
     /// the Gemini models: its other pool is an allowance of its own.
-    public var broadCoversAll: Bool { provider != .gemini }
-    public var broadIsOut: Bool { broadCoversAll && broad?.isOut == true }
+    var broadCoversAll: Bool { provider != .gemini }
+    /// The week is used up, so every other limit waits for it.
+    var broadIsOut: Bool { broadCoversAll && broad?.isOut == true }
     public var isSessionBlocked: Bool { session?.level == .blocked }
 
     /// Model limits count against the week too. Inferred from how Claude's usage moves, not
     /// something Anthropic documents, so it's said once, softly, and only for Claude.
-    public static let claudeScopesDrawFromWeek = true
-    public var scopesDrawFromWeek: Bool { provider == .claude && Self.claudeScopesDrawFromWeek }
-
-    /// Within this of the lead's renewal, two limits share its time axis.
-    public static let sameRenewal: TimeInterval = 3600
+    var scopesDrawFromWeek: Bool { provider == .claude }
 
     /// Nil when there's no long window, or the one that would lead has no renewal time.
     /// - Parameter states: tracker-smoothed states by window id.
     public init?(reading: LimitReading, samples: [String: [UsageSample]], states: [String: PacingState] = [:], now: Date,
                  policy: PacingPolicy = .standard) {
-        func entry(_ w: LimitWindow) -> Entry {
-            let a = PacingEngine.analyze(window: w, samples: samples[w.id] ?? [], now: now, policy: policy)
-            return Entry(window: w, analysis: a, state: states[w.id] ?? a.state, role: .sibling)
+        let long = ([reading.weekly].compactMap { $0 } + reading.modelCaps).map { w in
+            var a = PacingEngine.analyze(window: w, samples: samples[w.id] ?? [], now: now, policy: policy)
+            a.held = states[w.id]
+            return a
         }
-        let broad = reading.weekly.map(entry)
-        let scoped = reading.modelCaps.map(entry)
-
-        var lead: Entry
+        let timed = long.filter { $0.isScoped && $0.hasRenewal }, worst: PacingAnalysis?
+        let broad = long.first { !$0.isScoped }
         if let broad {
             guard broad.hasRenewal else { return nil }
-            let inTheWay = scoped.filter { $0.window.isActive && $0.hasRenewal && ($0.isOut || $0.rank > broad.rank) }
-            lead = broad
-            if !broad.isOut, let worst = Self.tightest(inTheWay) { lead = worst }
+            worst = broad.isOut ? nil : Self.tightest(timed.filter { $0.isActive && ($0.isOut || $0.rank > broad.rank) })
         } else {
-            guard let worst = Self.tightest(scoped.filter(\.hasRenewal)) else { return nil }
-            lead = worst
+            worst = Self.tightest(timed)
         }
-        lead.role = .lead
-
-        provider = reading.provider
-        session = SessionStatus(window: reading.session, now: now, policy: policy)
-        siblings = ((broad.map { [$0] } ?? []) + scoped).filter { $0.window.id != lead.window.id }
+        guard let lead = worst ?? broad else { return nil }
         self.lead = lead
-        let waits = broadIsOut
-        for i in siblings.indices {
-            if waits { siblings[i].role = .moot } else if siblings[i].isScoped, !siblings[i].window.isActive { siblings[i].role = .quiet }
-        }
+        provider = reading.provider
+        siblings = long.filter { $0.window.id != lead.window.id }
+        session = SessionForecast(window: reading.session, samples: samples[LimitWindow.sessionID()] ?? [], now: now, policy: policy)
     }
 
     /// The worst band, then the least left; the provider's order breaks a tie.
-    static func tightest(_ entries: [Entry]) -> Entry? {
-        entries.enumerated().min { a, b in
-            if a.element.rank != b.element.rank { return a.element.rank > b.element.rank }
-            if a.element.left != b.element.left { return a.element.left < b.element.left }
-            return a.offset < b.offset
+    private static func tightest(_ limits: [PacingAnalysis]) -> PacingAnalysis? {
+        limits.enumerated().min { a, b in
+            (-a.element.rank, a.element.remaining, a.offset) < (-b.element.rank, b.element.remaining, b.offset)
         }?.element
     }
 
+    /// A model's limit while the model isn't in use, unless it waits for the week like the rest.
+    func isQuiet(_ a: PacingAnalysis) -> Bool { a.isScoped && !a.isActive && !broadIsOut }
+
     /// Whether a limit renews together with the lead, so it can be drawn on the lead's axis.
-    public func renewsWithLead(_ e: Entry) -> Bool {
-        e.hasRenewal && abs(e.analysis.resetsAt.timeIntervalSince(lead.analysis.resetsAt)) <= Self.sameRenewal
+    private func renewsWithLead(_ a: PacingAnalysis) -> Bool {
+        a.hasRenewal && abs(a.resetsAt.timeIntervalSince(lead.resetsAt)) <= 3600
     }
 
     /// The other limits worth a thin line on the lead's chart.
-    public var ghosts: [Entry] {
+    var ghosts: [PacingAnalysis] {
         guard !broadIsOut else { return [] }
-        let all = siblings.filter { renewsWithLead($0) && $0.left > 0 }
-        return all.count > 1 ? all.filter { !$0.isScoped || $0.window.isActive } : all
+        let all = siblings.filter { renewsWithLead($0) && $0.remaining > 0 }
+        return all.count > 1 ? all.filter { !$0.isScoped || $0.isActive } : all
     }
 
     /// Limits that renew partway through the lead's window: a tick on its axis, not a line.
-    public var renewalTicks: [Entry] {
+    var renewalTicks: [PacingAnalysis] {
         guard !broadIsOut else { return [] }
-        let now = lead.analysis.now
         return siblings.filter {
-            $0.hasRenewal && !renewsWithLead($0) && $0.analysis.resetsAt > now && $0.analysis.resetsAt < lead.analysis.resetsAt
-                && ($0.window.isActive || !$0.isScoped)
+            $0.hasRenewal && !renewsWithLead($0) && $0.resetsAt > lead.now && $0.resetsAt < lead.resetsAt && ($0.isActive || !$0.isScoped)
         }
     }
 }

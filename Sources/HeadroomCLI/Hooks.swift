@@ -76,9 +76,7 @@ struct HookCommand {
     /// The session's app or folder, when it isn't the one last recorded.
     private func moved() -> TaskEvent.Op? {
         guard here.host != nil || here.cwd != nil else { return nil }
-        // Only `run.meta` lines say where a session runs: the rest needn't be decoded to find the last.
-        let journal = (try? Data(contentsOf: TaskJournal.url(run: run, stream: .journal, home: ctx.home))) ?? Data(), meta = Data("run.meta".utf8)
-        let last = Place(recorded: journal.split(separator: 0x0A).filter { $0.range(of: meta) != nil }.flatMap { TaskJournal.decode(Data($0)) })
+        let last = Place(run: run, home: ctx.home)
         guard here.moved(from: last) else { return nil }
         return .meta(title: nil, project: nil, harness: nil, host: here.host ?? last.host, cwd: here.cwd ?? last.cwd)
     }

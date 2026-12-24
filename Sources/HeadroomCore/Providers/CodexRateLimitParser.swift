@@ -1,23 +1,6 @@
 import Foundation
 import HeadroomKit
 
-/// What `account/read` says about the login.
-enum CodexAccountStatus: Sendable, Hashable {
-    case chatgpt(planType: String?)
-    /// An API key, or another provider's login: neither has plan limits.
-    case apiKeyLogin
-    /// No account. `requiresAuth` distinguishes signed out from a provider that needs no login.
-    case none(requiresAuth: Bool)
-
-    var fault: Fault? {
-        switch self {
-        case .chatgpt(let plan): PlanCatalog.codex(planType: plan)?.isEnterprise == true ? .enterprise : nil
-        case .apiKeyLogin: .apiKeyLogin
-        case .none(let requiresAuth): requiresAuth ? .signedOut : nil
-        }
-    }
-}
-
 /// One metered window as Codex reports it, from the app-server or a session log.
 private struct CodexWindow {
     var used: Double
@@ -41,19 +24,23 @@ private struct CodexWindow {
 
 /// Parses app-server results (schema: `codex app-server generate-json-schema`, 0.163.0).
 enum CodexRateLimitParser {
-    static func account(_ result: [String: Any]) -> CodexAccountStatus {
+    /// Why `account/read`'s login has no plan limits to read, or nil when it has.
+    static func accountFault(_ result: [String: Any]) -> Fault? {
         guard let account = result["account"] as? [String: Any], let type = account["type"] as? String else {
-            return .none(requiresAuth: result["requiresOpenaiAuth"] as? Bool ?? true)
+            // No account: signed out, unless the configured provider needs no OpenAI login.
+            return result["requiresOpenaiAuth"] as? Bool ?? true ? .signedOut : nil
         }
-        return type == "chatgpt" ? .chatgpt(planType: account["planType"] as? String) : .apiKeyLogin
+        // An API key, or another provider's login: neither has plan limits.
+        guard type == "chatgpt" else { return .apiKeyLogin }
+        return PlanCatalog.codex(planType: account["planType"] as? String)?.isEnterprise == true ? .enterprise : nil
     }
 
     /// The ChatGPT account's email from `account/read`, for labelling synced accounts.
     static func email(_ result: [String: Any]) -> String? { nonEmpty((result["account"] as? [String: Any])?["email"]) }
 
-    static func rateLimits(_ result: [String: Any], fetchedAt: Date) throws(ProviderFailure) -> LimitReading {
+    static func rateLimits(_ result: [String: Any], fetchedAt: Date) throws(Fault) -> LimitReading {
         let byID = result["rateLimitsByLimitId"] as? [String: [String: Any]] ?? [:]
-        guard let main = byID["codex"] ?? (result["rateLimits"] as? [String: Any]) else { throw ProviderFailure(.schemaDrift) }
+        guard let main = byID["codex"] ?? (result["rateLimits"] as? [String: Any]) else { throw .schemaDrift }
         var windows = CodexWindow.account([window(main["primary"]), window(main["secondary"])])
         for (id, snapshot) in byID.sorted(by: { $0.key < $1.key }) where id != "codex" && id != main["limitId"] as? String {
             let longest = ["secondary", "primary"].compactMap { window(snapshot[$0]) }.max { ($0.minutes ?? 0) < ($1.minutes ?? 0) }

@@ -32,42 +32,29 @@ enum SecurityCommand {
     static let itemNotFoundStatus: Int32 = 44
 }
 
-protocol ClaudeCredentialSource: Sendable {
-    func read() async throws(ProviderFailure) -> ClaudeCredentials
-}
-
-/// Reads Claude Code's Keychain item via `/usr/bin/security`, parses it in memory, copies four
-/// fields and zeroes the raw buffer. The item also holds MCP OAuth tokens; none are kept.
-public struct ClaudeCredentialReader: ClaudeCredentialSource {
-    public static let live = ClaudeCredentialReader()
-    var runner: any ProcessRunning = SystemProcessRunner()
-
-    public func read() async throws(ProviderFailure) -> ClaudeCredentials {
-        var result: ProcessResult
-        do {
-            result = try await runner.run(SecurityCommand.executable, arguments: SecurityCommand.arguments,
-                                          currentDirectory: nil, timeout: 10)
-        } catch {
-            throw ProviderFailure(.failed(reason: "Couldn't read Claude Code's Keychain item."))
+extension ClaudeCredentials {
+    /// Reads Claude Code's Keychain item via `/usr/bin/security`, parses it in memory, copies four
+    /// fields and zeroes the raw buffer. The item also holds MCP OAuth tokens; none are kept.
+    public static func read(run: ProcessRunner = runProcess) async throws(Fault) -> Self {
+        guard var result = try? await run(SecurityCommand.executable, SecurityCommand.arguments, nil, 10) else {
+            throw .failed(reason: "Couldn't read Claude Code's Keychain item.")
         }
         // Take the buffer out of `result`: while both hold it, zeroing `raw` zeroes a copy.
         var raw = result.stdout
         result.stdout = Data()
         defer { raw.resetBytes(in: 0..<raw.count) }
-        if result.status == SecurityCommand.itemNotFoundStatus || (result.status == 0 && raw.isEmpty) {
-            throw ProviderFailure(.signedOut)
+        switch result.status {
+        case SecurityCommand.itemNotFoundStatus: throw .signedOut
+        case 0: return try parse(raw)
+        default: throw .failed(reason: "Keychain access to Claude Code's credentials was refused.")
         }
-        guard result.status == 0 else {
-            throw ProviderFailure(.failed(reason: "Keychain access to Claude Code's credentials was refused."))
-        }
-        return try Self.parse(raw)
     }
 
     /// Copies `accessToken`, `expiresAt`, `subscriptionType` and `rateLimitTier`; nothing else.
-    static func parse(_ raw: Data) throws(ProviderFailure) -> ClaudeCredentials {
+    static func parse(_ raw: Data) throws(Fault) -> Self {
         guard let oauth = jsonObject(raw)?["claudeAiOauth"] as? [String: Any], let token = nonEmpty(oauth["accessToken"])
-        else { throw ProviderFailure(.signedOut) }
-        return ClaudeCredentials(
+        else { throw .signedOut }
+        return Self(
             accessToken: token,
             expiresAt: (oauth["expiresAt"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) },
             subscriptionType: oauth["subscriptionType"] as? String,
@@ -78,20 +65,17 @@ public struct ClaudeCredentialReader: ClaudeCredentialSource {
 
 /// The signed-in account in `~/.claude.json`: a hash of its organization + account UUIDs for keying
 /// state, and its email for labelling synced accounts.
-enum ClaudeAccountKey {
-    static func read() -> String? { config().flatMap(parse) }
-    static func email() -> String? { config().flatMap(parseEmail) }
+struct ClaudeAccount: Sendable, Hashable {
+    var key: String
+    var email: String?
 
-    private static func config() -> Data? { FileManager.default.contents(atPath: NSHomeDirectory() + "/.claude.json") }
-    private static func account(_ data: Data) -> [String: Any]? { jsonObject(data)?["oauthAccount"] as? [String: Any] }
+    @Sendable static func read() -> Self? { FileManager.default.contents(atPath: NSHomeDirectory() + "/.claude.json").flatMap(parse) }
 
-    static func parse(_ data: Data) -> String? {
-        let account = account(data)
+    static func parse(_ config: Data) -> Self? {
+        let account = jsonObject(config)?["oauthAccount"] as? [String: Any]
         let ids = ["organizationUuid", "accountUuid"].map { account?[$0] as? String ?? "" }
-        return ids == ["", ""] ? nil : AccountKey.make(prefix: "claude", parts: ids)
+        return ids == ["", ""] ? nil : Self(key: AccountKey.make(prefix: "claude", parts: ids), email: nonEmpty(account?["emailAddress"]))
     }
-
-    static func parseEmail(_ data: Data) -> String? { nonEmpty(account(data)?["emailAddress"]) }
 }
 
 /// The exact, only `claude` invocation Headroom makes (PLAN §5.1). `/usage` is a local command:
@@ -109,18 +93,17 @@ enum ClaudeUsageCommand {
 /// Runs `claude -p /usage …` at most every 30 minutes while the popover is open and every
 /// 2 hours otherwise, because it starts Claude Code itself (~500 MB for a few seconds).
 public actor ClaudeRefresher {
-    let runner: any ProcessRunning
-    let locateClaude: @Sendable () async -> String?
-    let clock: any ProviderClock
+    private let run: ProcessRunner
+    private let locateClaude: @Sendable () async -> String?
+    private let now: @Sendable () -> Date
     /// When `claude -p /usage` last ran (persisted so the throttle survives restarts).
     public private(set) var lastRun: Date?
 
-    init(runner: any ProcessRunning, clock: any ProviderClock, lastRun: Date? = nil, locateClaude: @escaping @Sendable () async -> String?) {
-        (self.runner, self.clock, self.lastRun, self.locateClaude) = (runner, clock, lastRun, locateClaude)
-    }
-
-    public init(lastRun: Date?, locateClaude: @escaping @Sendable () async -> String?) {
-        self.init(runner: SystemProcessRunner(), clock: SystemClock(), lastRun: lastRun, locateClaude: locateClaude)
+    public init(
+        run: @escaping ProcessRunner = runProcess, now: @escaping @Sendable () -> Date = { Date() }, lastRun: Date? = nil,
+        locateClaude: @escaping @Sendable () async -> String?
+    ) {
+        (self.run, self.now, self.lastRun, self.locateClaude) = (run, now, lastRun, locateClaude)
     }
 
     enum Outcome: Sendable, Hashable {
@@ -131,7 +114,7 @@ public actor ClaudeRefresher {
     }
 
     func canRun(popoverOpen: Bool) -> Bool {
-        lastRun.map { clock.now.timeIntervalSince($0) >= (popoverOpen ? 30 * 60 : 2 * 3600) } ?? true
+        lastRun.map { now().timeIntervalSince($0) >= (popoverOpen ? 30 * 60 : 2 * 3600) } ?? true
     }
 
     func refreshIfAllowed(popoverOpen: Bool) async -> Outcome {
@@ -139,9 +122,9 @@ public actor ClaudeRefresher {
         guard let claude = await locateClaude() else { return .cliMissing }
         // Locating suspends: another caller may have started the run meanwhile.
         guard canRun(popoverOpen: popoverOpen) else { return .throttled }
-        lastRun = clock.now
+        lastRun = now()
         guard let folder = try? scratchDirectory("headroom-usage"),
-              let result = try? await runner.run(claude, arguments: ClaudeUsageCommand.arguments, currentDirectory: folder, timeout: 60),
+              let result = try? await run(claude, ClaudeUsageCommand.arguments, folder, 60),
               result.status == 0, !result.timedOut
         else { return .failed }
         return .ran(output: String(decoding: result.stdout, as: UTF8.self))

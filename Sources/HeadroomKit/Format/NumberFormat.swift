@@ -1,5 +1,14 @@
 import Foundation
 
+extension Double {
+    /// Kept to 0…1.
+    public var unit: Double { min(max(self, 0), 1) }
+    /// A share as whole percents.
+    var wholePercent: Int { Int((self * 100).rounded()) }
+    /// "62%", never under zero.
+    public var percent: String { "\(max(0, self).wholePercent)%" }
+}
+
 /// Token, money, multiple and percent strings used across the app, the CLI and shares.
 /// Locale-independent on purpose: the same numbers appear in text shares and status lines.
 public enum NumberFormat {

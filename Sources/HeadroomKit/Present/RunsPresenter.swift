@@ -2,7 +2,7 @@ import Foundation
 
 /// Turns runs into cards with every word resolved, for the Mac popover, the iPhone and the Watch:
 /// this Mac's own as it folded them, and the ones other Macs sync. `RunView` words each run.
-public struct RunsPresenter: Sendable {
+public struct RunsPresenter: LocalTime, Sendable {
     public var now: Date
     public var calendar: Calendar
     public var locale: Locale
@@ -32,9 +32,7 @@ public struct RunsPresenter: Sendable {
         self.now = now; self.calendar = calendar; self.locale = locale; self.pricing = pricing
     }
 
-    /// "2:10 PM", "2 PM" and "18m" since: times as every run surface writes them.
-    func clock(_ d: Date) -> String { TimeFormat.clock(d, calendar: calendar, locale: locale) }
-    func shortClock(_ d: Date) -> String { TimeFormat.shortClock(d, calendar: calendar, locale: locale) }
+    /// "18m" since: times as every run surface writes them.
     func since(_ d: Date) -> String { TimeFormat.compact(now.timeIntervalSince(d)) }
 
     /// "<1m", "48m", "1h 12m", "3h", "2d 4h".
@@ -45,9 +43,6 @@ public struct RunsPresenter: Sendable {
         if hours < 24 { return minutes % 60 == 0 ? "\(hours)h" : "\(hours)h \(minutes % 60)m" }
         return hours % 24 == 0 ? "\(hours / 24)d" : "\(hours / 24)d \(hours % 24)h"
     }
-
-    /// Finished, closed or left: it sits with the finished runs and shows a receipt.
-    public static func isFinished(_ r: TaskRun) -> Bool { r.isSettled }
 
     /// A run the agent planned (or that spawned agents) always is; a session's own plan list only
     /// once it has had a quarter of an hour of work.
@@ -90,9 +85,6 @@ public struct RunsPresenter: Sendable {
     /// "42%" for a declared run, "7/9" agents otherwise: the compact figure for the watch and
     /// the Live Activity.
     public func shortFigure(_ d: RunDigest) -> String { RunView(self, d).figure }
-
-    /// The line under a compact title: the Mac it runs on.
-    public func source(_ d: RunDigest) -> String { d.mac }
 
     /// The indicator for the most pressing run that's running or waiting; nil when none is.
     public func menuBar(_ runs: [TaskRun]) -> RunsMenuBarModel? {
@@ -145,7 +137,7 @@ public struct RunsPresenter: Sendable {
                                  shortLine: d.short.isEmpty ? nil
                                      : total(RunWords.shortSessions(d.short.count), worked: d.short.reduce(0) { $0 + $1.worked },
                                                                           cost: RunOutcomes(d.short).cost),
-                                 runs: d.all.count, worked: worked, cost: outcomes.cost, outcomes: outcomes)
+                                 runs: d.all.count, worked: worked, outcomes: outcomes)
         }
         page.recent = page.days.flatMap(\.cards)
         page.moreRecent = settled.count - page.recent.count
@@ -187,8 +179,8 @@ public struct RunsPresenter: Sendable {
             RunSegment(weight: max(v.worked, 1) / total, fill: 1, tone: [.left, .skipped].contains(v.look.0) ? .quiet : .neutral,
                        failed: [.failed, .partial].contains(v.look.0))
         }
-        return RunDayReceipt(title: RunWords.nothingRunning, cost: s.cost.map { NumberFormat.dollars($0, style: .precise) },
-                             costCaption: (s.cost == nil ? "" : "API value across ") + RunWords.runs(s.runs), worked: Self.duration(s.worked),
+        return RunDayReceipt(title: RunWords.nothingRunning, cost: s.outcomes.cost.map { NumberFormat.dollars($0, style: .precise) },
+                             costCaption: (s.outcomes.cost == nil ? "" : "API value across ") + RunWords.runs(s.runs), worked: Self.duration(s.worked),
                              workedCaption: "of agent work", outcomes: s.outcomes.words.joined(separator: " · "), segments: blocks)
     }
 

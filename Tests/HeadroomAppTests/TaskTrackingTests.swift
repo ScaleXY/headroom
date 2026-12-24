@@ -87,11 +87,11 @@ final class TaskHome: @unchecked Sendable {
     @Test func eachEpisodeNotifiesOnceAndRespectsTheSettings() {
         let s = settings()
         var alerts = TaskAlerts()
-        func eval(_ r: TaskRun) -> [TaskNotificationKind] { alerts.evaluate([r], now: now, enabled: { s.taskNotifies($0) }).map(\.kind) }
+        func eval(_ r: TaskRun) -> [NotificationKind] { alerts.evaluate([r], now: now, enabled: { s.notifies($0) }).map(\.kind) }
         // What already holds at launch is taken as seen.
         #expect(eval(run(.waiting, wait: .input)) == [])
         #expect(eval(run(.running)) == [])
-        let ask = alerts.evaluate([run(.waiting, wait: .input)], now: now) { s.taskNotifies($0) }
+        let ask = alerts.evaluate([run(.waiting, wait: .input)], now: now) { s.notifies($0) }
         #expect(ask.map(\.kind) == [.needsInput] && ask[0].title == "Agent run · demo needs your input")
         #expect(eval(run(.waiting, wait: .input)) == [])
         #expect(eval(run(.running)) == [] && eval(run(.waiting, wait: .input)) == [.needsInput])
@@ -100,18 +100,18 @@ final class TaskHome: @unchecked Sendable {
         #expect(eval(run(.running, stale: true)) == [])
         let critical = TaskNode(id: "deploy", title: "Deploy", state: .failed, importance: .critical)
         #expect(eval(run(.running, nodes: [critical])) == [])
-        s.setTaskNotifies(.stale, true)
-        s.setTaskNotifies(.criticalFailed, true)
+        s.setNotifies(.stale, true)
+        s.setNotifies(.criticalFailed, true)
         #expect(eval(run(.running, nodes: [critical])) == [])
         #expect(eval(run(.running, stale: true)) == [.stale])
         #expect(eval(run(.running)) == [])
         #expect(eval(run(.running, nodes: [critical])) == [.criticalFailed])
 
         let done = TaskNode(id: "~agent-a", title: "a", state: .done, declared: false)
-        let finished = alerts.evaluate([run(.done, nodes: [done])], now: now) { s.taskNotifies($0) }
+        let finished = alerts.evaluate([run(.done, nodes: [done])], now: now) { s.notifies($0) }
         #expect(finished.map(\.kind) == [.finished] && finished[0].title == "Agent run · demo finished" && finished[0].body == "1 agent done.")
         #expect(eval(run(.done, nodes: [done])) == [])
-        s.setTaskNotifies(.finished, false)
+        s.setNotifies(.finished, false)
         #expect(eval(run(.running)) == [] && eval(run(.partial)) == [])
     }
 
@@ -152,7 +152,7 @@ final class TaskHome: @unchecked Sendable {
     @Test func settingsDefaults() {
         let s = settings()
         #expect(s.taskTracking)
-        #expect(TaskNotificationKind.allCases.filter { s.taskNotifies($0) } == [.needsInput, .stopped, .finished])
+        #expect(NotificationKind.runs.filter { s.notifies($0) } == [.needsInput, .stopped, .finished])
         s.taskTracking = false
         #expect(!s.taskTracking)
         #expect(s.runQuietAfter == 15 * 60)
@@ -173,7 +173,7 @@ final class TaskHome: @unchecked Sendable {
     @Test func permissionPromptsInABurstReplaceEachOtherQuietly() {
         var alerts = TaskAlerts()
         var t = now
-        func eval(_ r: TaskRun) -> [TaskAlerts.Alert] { alerts.evaluate([r], now: t) { _ in true } }
+        func eval(_ r: TaskRun) -> [Notifier.Alert] { alerts.evaluate([r], now: t) { _ in true } }
         func asking(_ at: TimeInterval) -> TaskRun {
             TaskRun(id: "r1", title: "r1", project: "demo", startedAt: now.addingTimeInterval(-600), updatedAt: now.addingTimeInterval(at),
                     state: .waiting, waitReason: .input)
@@ -223,7 +223,7 @@ final class TaskHome: @unchecked Sendable {
     @Test func finishedAtMostOnceInHalfAnHourUnlessTheOutcomeChanged() {
         var alerts = TaskAlerts()
         var t = now
-        func eval(_ state: TaskRunState, _ at: TimeInterval) -> [TaskNotificationKind] {
+        func eval(_ state: TaskRunState, _ at: TimeInterval) -> [NotificationKind] {
             alerts.evaluate([run(state, updated: at)], now: t) { _ in true }.map(\.kind)
         }
         _ = eval(.running, -60)

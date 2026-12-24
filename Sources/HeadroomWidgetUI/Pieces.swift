@@ -221,9 +221,9 @@ extension Palette {
                     // radial-gradient(75% 64px at 16% 0%, tone 11% / 9%, transparent)
                     glow(providerTone(provider, ProviderTone.edgeWash(dark: dark)), fades: 1, w * 0.75, 64).position(x: w * 0.16, y: 0)
                 }
-                if let light = state?.cardGlow(dark: dark) {
+                if let light = state?.tone(dark: dark) {
                     // radial-gradient(260px 170px at 100% 0%, glow, transparent 72%)
-                    glow(hex(light.hex, light.alpha), fades: 0.72, 260, 170).position(x: w, y: 0)
+                    glow(hex(light.glow, light.cardGlowAlpha), fades: 0.72, 260, 170).position(x: w, y: 0)
                 }
                 if let provider {
                     LinearGradient(stops: [(0, 0), (0, 0.03), (ProviderTone.edgeLight(dark: dark), 0.20), (0, 0.72)].map {

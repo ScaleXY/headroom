@@ -248,7 +248,7 @@ private struct ActivityCard: View {
             Column(3) {
                 Text(title).line(15, .semibold, p.ink)
                 HStack(spacing: 6) {
-                    Text(NumberFormat.tokens(card.shownTokens(mode)) + (mode.includesCachedReads ? " tokens" : " new tokens")).line(.caption.medium.digits, p.muted)
+                    Text(card.tokensText(mode)).line(.caption.medium.digits, p.muted)
                     if card.isSubRange {
                         Button { selected = nil } label: {
                             HStack(spacing: 5) {
@@ -320,7 +320,7 @@ private struct ActivityCard: View {
     /// One 6 pt bar split into the card's classes of tokens, in the tone ramp.
     private func composition(_ parts: [TokenPart]) -> some View {
         GeometryReader { g in
-            let widths = widths(parts, room: g.size.width - CGFloat(max(parts.count - 1, 0)) * 2)
+            let widths = parts.widths(room: g.size.width - CGFloat(max(parts.count - 1, 0)) * 2)
             HStack(spacing: 2) { Each(parts) { i, part in Rectangle().fill(tone(part)).frame(width: widths[i]) } }
                 .frame(width: g.size.width, alignment: .leading)
                 .background(p.barTrack)
@@ -328,13 +328,5 @@ private struct ActivityCard: View {
         }
         .frame(height: 6)
         .accessibilityHidden(true)
-    }
-
-    /// Widths sharing `room` points: each part gets at least 4, taken from the widest.
-    private func widths(_ parts: [TokenPart], room: Double) -> [Double] {
-        var widths = parts.map { max(4, $0.share * room) }
-        let excess = widths.reduce(0, +) - room
-        if excess > 0, let big = widths.indices.max(by: { widths[$0] < widths[$1] }) { widths[big] = max(0, widths[big] - excess) }
-        return widths
     }
 }

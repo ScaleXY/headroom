@@ -19,16 +19,17 @@ enum Style {
     func bold(_ s: String) -> String { self == .ansi ? "\u{1B}[1m\(s)\u{1B}[0m" : s }
     func dim(_ s: String) -> String { self == .ansi ? "\u{1B}[2m\(s)\u{1B}[0m" : s }
 
-    static let credit: UInt32 = 0x8CC2FF, muted: UInt32 = 0x8A90A2, blue: UInt32 = 0x6AA8FF, green: UInt32 = 0x5BD68A
-    static let amber: UInt32 = 0xFFC248, rose: UInt32 = 0xFF6982
+    static let credit: UInt32 = 0x8CC2FF, muted: UInt32 = 0x8A90A2, green: UInt32 = 0x5BD68A
+    static let blue = PacingState.plenty.tone(dark: true).text, amber = PacingState.tight.tone(dark: true).text
+    static let rose = PacingState.veryTight.tone(dark: true).text
 }
 
 extension PacingState {
-    var hex: UInt32? { [.plenty: Style.blue, .tight: Style.amber, .veryTight: Style.rose][self] }
+    var hex: UInt32? { self == .onPace ? nil : tone(dark: true).text }
 }
 
 extension SessionLevel {
-    var hex: UInt32? { self == .normal ? nil : self == .amber ? Style.amber : Style.rose }
+    var hex: UInt32? { warning?.hex }
 }
 
 extension WeeklySnapshot {
@@ -38,14 +39,11 @@ extension WeeklySnapshot {
 
 /// `headroom` summary: one line per provider, then ↳ lines for the verdict, the 5-hour session
 /// warning (≥ 75%), blocks, faults and reset credits.
-struct Summary {
+struct Summary: LocalTime {
     var style: Style
     var now: Date
     var calendar = Calendar.current
     var locale = Locale.current
-
-    private func day(_ date: Date) -> String { TimeFormat.shortDayTime(date, now: now, calendar: calendar, locale: locale) }
-    private func clock(_ date: Date) -> String { TimeFormat.shortClock(date, calendar: calendar, locale: locale) }
 
     func render(_ s: Snapshot) -> String {
         let shown = s.providers.sorted { $0.id < $1.id }
@@ -73,7 +71,7 @@ struct Summary {
             notes.append(style.paint("\(label) \(lead.left.percent) left", lead.pacingState.hex) + " · " + lead.verdict.primary.withoutPeriods)
         }
         for cap in p.caps where cap.used >= 1 && !(p.blocked?.by == "model_cap" && p.blocked?.detail == cap.label) {
-            notes.append(style.paint("\(cap.label) limit reached" + (cap.resetsAt.map { " · resets \(day($0))" } ?? ""), Style.rose))
+            notes.append(style.paint("\(cap.label) limit reached" + (cap.resetsAt.map { " · resets \(shortDayTime($0))" } ?? ""), Style.rose))
         }
         if let c = p.credits, c.available > 0 {
             if c.expiringSoon > 0, let expiry = c.nextExpiry {
@@ -93,8 +91,8 @@ struct Summary {
     func sessionLine(_ s: SessionSnapshot) -> String? {
         if s.outlook == "idle" { return nil }
         let left = "5-hour session \(s.left.percent) left"
-        let resets = s.resetsAt.map { " · resets \(clock($0))" } ?? ""
-        let runsOut = s.runsOutAt.map { out in " · runs out ~\(clock(out))" + (s.resetsAt.map { ", \(out.age($0)) early" } ?? "") }
+        let resets = s.resetsAt.map { " · resets \(shortClock($0))" } ?? ""
+        let runsOut = s.runsOutAt.map { out in " · runs out ~\(shortClock(out))" + (s.resetsAt.map { ", \(out.age($0)) early" } ?? "") }
         if s.sessionLevel >= .amber { return style.paint("⚠ \(left)\(resets)\(runsOut ?? "")", s.sessionLevel.hex) }
         if let runsOut { return style.paint(left + runsOut, Style.amber) }
         guard s.outlook != nil else { return nil } // older apps: only the warning, as before
@@ -102,8 +100,8 @@ struct Summary {
     }
 
     private func verdict(_ w: WeeklySnapshot) -> String {
-        if w.left <= 0 { return "limit reached · back \(day(w.resetsAt))" }
-        if let out = w.runsOutAt, out < w.resetsAt { return "runs out \(day(out)), \(out.age(w.resetsAt)) early" }
+        if w.left <= 0 { return "limit reached · back \(shortDayTime(w.resetsAt))" }
+        if let out = w.runsOutAt, out < w.resetsAt { return "runs out \(shortDayTime(out)), \(out.age(w.resetsAt)) early" }
         switch w.pacingState {
         case .plenty: return w.unusedAtReset.flatMap { $0 >= 0.005 ? "\($0.percent) renews unused at this rate" : nil } ?? "spend it before it renews"
         case .onPace: return "lasts to renewal at this rate"
@@ -118,7 +116,7 @@ struct Summary {
         case "model_cap": "\(b.detail ?? "model") limit reached"
         default: b.detail ?? "service outage"
         }
-        return what + (b.until.map { " · back \(day($0)) (\(now.age($0)))" } ?? "")
+        return what + (b.until.map { " · back \(shortDayTime($0)) (\(now.age($0)))" } ?? "")
     }
 }
 

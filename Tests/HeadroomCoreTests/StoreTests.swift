@@ -82,23 +82,24 @@ struct StoreTests {
         #expect(await i.exportState().ledger == plain.ledger)
     }
 
-    @Test func debouncedSaverCoalescesAndFlushes() async throws {
+    @Test @MainActor func coalescerRunsOnceAndCancels() async throws {
         let count = Mutexed(0)
-        let saver = DebouncedSaver(delay: .milliseconds(150)) { count.mutate { $0 += 1 } }
-        await saver.schedule()
-        await saver.schedule()
-        await saver.schedule()
-        #expect(await saver.isPending)
+        let saver = Coalescer()
+        for _ in 0..<3 { saver.schedule(after: .milliseconds(150)) { count.mutate { $0 += 1 } } }
+        #expect(saver.isPending)
         // Wait for the debounced save rather than a fixed sleep: busy CI runners can fire it late.
         let deadline = ContinuousClock.now + .seconds(10)
         while count.value == 0, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(20))
         }
         #expect(count.value == 1)
-        await saver.schedule()
-        await saver.flush()
-        #expect(count.value == 2)
-        #expect(!(await saver.isPending))
+        // Once it ran it can be asked again; once cancelled it doesn't run.
+        #expect(!saver.isPending)
+        saver.schedule(after: .milliseconds(50)) { count.mutate { $0 += 1 } }
+        saver.cancel()
+        #expect(!saver.isPending)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(count.value == 1)
     }
 
     @Test func missingOrCorruptFileLoadsNil() throws {

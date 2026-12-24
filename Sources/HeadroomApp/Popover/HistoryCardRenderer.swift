@@ -1,40 +1,23 @@
 import AppKit
 import HeadroomKit
 
-/// History view (PLAN §7): one week's glide path in the brand color, "Week to Sep 30 · 66% used".
-@MainActor
-enum HistoryCardRenderer {
-    /// "Ran out 1 hour early", "Ran out", or "34% renewed unused".
-    static func outcome(_ r: WeekRecord) -> String {
-        guard r.ranOut else { return "\(Int(((1 - r.finalUsed) * 100).rounded()))% renewed unused" }
-        return r.hoursEarly.map { "Ran out \($0) hour\($0 == 1 ? "" : "s") early" } ?? "Ran out"
-    }
-}
-
 extension Canvas {
+    /// History view (PLAN §7): one week's glide path in the brand color, "Week to Sep 30 · 66% used".
     func historyCard(_ provider: Provider, _ record: WeekRecord?) {
         card(provider) {
             y += 13
             providerTitle(provider)
-            guard let r = record else {
+            guard let record else {
                 text("This week is still running — see the Limits tab.", F.sf(12.5), t.muted, x: x, baseline: y + 60)
                 // As tall as a week's card.
                 y += 28 + 14 + GlideChartRenderer.height(width: w) + 12 + 38 * 2 + 12
                 return
             }
-            let title = "Week to \(TimeFormat.monthDay(r.scheduledEnd, calendar: Display.calendar, locale: Display.locale)) · \(Int((r.finalUsed * 100).rounded()))% used"
-            text(title, F.tab(12.5, 600), t.muted, x: right, mid: y + 14, .right)
+            let week = Presenter(now: record.end).pastWeek(record, provider)
+            text(week.title, F.tab(12.5, 600), t.muted, x: right, mid: y + 14, .right)
             y += 28 + 14
-            let hours = max(r.scheduledEnd.timeIntervalSince(r.start) / 3600, 1), end = min(r.end.timeIntervalSince(r.start) / 3600, hours)
-            var points = r.samples.map { GlideModel.Point(t: $0.time.timeIntervalSince(r.start) / 3600, used: $0.used) }
-            if points.first.map({ $0.t > 0.5 }) ?? true { points.insert(.init(t: 0, used: 0), at: 0) }
-            glide(GlideModel(hours: hours, windowStart: r.start, nowT: end, points: points, projectionEnd: (end, max(0, 1 - r.finalUsed)),
-                               runsOut: false, endLabel: nil, state: .onPace, brandLine: provider))
-            detailRows([
-                DetailRowModel(icon: .ring(used: min(r.finalUsed, 1), level: r.ranOut ? .rose : .normal), label: "Outcome", value: HistoryCardRenderer.outcome(r),
-                               suffix: r.earlyReset ? "reset early" : nil),
-                DetailRowModel(icon: .hourglass(highlight: false), label: "5-hour limit hits", value: "\(r.sessionHits)", suffix: r.plan),
-            ])
+            glide(week.glide)
+            detailRows(week.rows)
             y += 12
         }
     }

@@ -24,7 +24,7 @@ final class Controller {
     private var governor: FanGovernor?
     private var sensor = FanSensor.default
     private var owner: xpc_connection_t?
-    private var timer: Timer?
+    private var timer: (any DispatchSourceTimer)?
     private var holding = false
 
     init(thermals: Thermals) {
@@ -46,9 +46,12 @@ final class Controller {
         self.sensor = sensor
         if governor == nil { governor = FanGovernor(curve: curve) } else { governor?.curve = curve }
         if timer == nil {
-            timer = Timer.scheduledTimer(withTimeInterval: Self.interval, repeats: true) { _ in
-                MainActor.assumeIsolated { _ = self.tick() }
-            }
+            // A dispatch timer: under `dispatchMain()` no run loop turns, so a `Timer` would never fire.
+            let ticks = DispatchSource.makeTimerSource(queue: .main)
+            ticks.schedule(deadline: .now() + Self.interval, repeating: Self.interval)
+            ticks.setEventHandler { MainActor.assumeIsolated { _ = self.tick() } }
+            ticks.activate()
+            timer = ticks
         }
         return tick()
     }
@@ -58,7 +61,7 @@ final class Controller {
         guard owner.map({ $0 === peer }) ?? false else { return }
         owner = nil
         governor = nil
-        timer?.invalidate()
+        timer?.cancel()
         timer = nil
         if holding { release() }
         exitWhenIdle()

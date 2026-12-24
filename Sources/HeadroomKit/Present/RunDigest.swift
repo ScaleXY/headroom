@@ -222,7 +222,6 @@ public struct RunDigest: Codable, Sendable, Hashable, Identifiable {
     /// quiet, `activeAt` when its user last touched it. What doesn't go with the run's state is
     /// dropped, and what a payload could overstate is held to its limits.
     public func digest(deviceID: String, mac: String, lastSeen: Date?, activeAt: Date? = nil) -> RunDigest {
-        func share(_ x: Double) -> Double { min(max(x, 0), 1) }
         var d = self
         d.id = deviceID + ":" + id; d.mac = mac; d.macActiveAt = activeAt
         if startedAt == .unset { d.startedAt = updatedAt }
@@ -231,12 +230,12 @@ public struct RunDigest: Codable, Sendable, Hashable, Identifiable {
         if state != .stopped || left { d.turnSeconds = nil }
         d.segments = segments.prefix(Self.maxSegments).map { s in
             var s = s
-            s.weight = share(s.weight); s.fill = share(s.fill)
+            s.weight = s.weight.unit; s.fill = s.fill.unit
             return s
         }
         d.rows = rows?.map { row in
             var row = row
-            row.depth = min(row.depth, RunsPresenter.maxDepth); row.estimate = row.estimate.map(share)
+            row.depth = min(row.depth, RunsPresenter.maxDepth); row.estimate = row.estimate?.unit
             return row
         }
         d.question?.text = String(question?.text.prefix(TaskQuestion.maxLength) ?? "")

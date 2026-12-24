@@ -454,9 +454,8 @@ extension TaskObserver {
         let isEvent = starts(with: "\"type\":\"event_msg\"")
         if !isEvent, starts(with: "\"type\":\"session_meta\"") { return codexMetadata(line, &file) }
         let isContext = !isEvent && starts(with: "\"type\":\"turn_context\""), isItem = !isEvent && !isContext
-        guard let session = file.session, let question = state.sessions[session].map({ $0.question }),
-              !isItem || starts(with: "\"type\":\"response_item\"") else { return }
-        let owner = "session:" + session
+        guard !isItem || starts(with: "\"type\":\"response_item\""), let session = file.session, var s = state.sessions[session] else { return }
+        let owner = "session:" + session, question = s.question
         let isMessage = isItem && starts(with: "\"role\":\"user\"", within: 400)
         // Codex's own context messages ride as user messages too; only typed ones answer.
         let isTyped = isMessage && line.contains("\"user.text\"")
@@ -474,7 +473,7 @@ extension TaskObserver {
         let limited = isEvent && isRead && (type == "token_count" ? line.contains("\"rate_limit_reached_type\":\"")
             : (type == "task_complete" || type == "error") && line.contains("usage_limit"))
         let model = isContext ? payload["model"].string : nil
-        guard isContext ? model != nil : isRead || at > 0, var s = state.sessions[session] else { return }
+        guard isContext ? model != nil : isRead || at > 0 else { return }
         // Bookkeeping lines after a turn's end don't reopen it.
         if at > 0, !limited, s.stoppedAt == nil || type == "task_started" { s.worked(at: at) }
         if limited { s.limited(at: at, note: "Usage limit reached") }

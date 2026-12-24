@@ -71,24 +71,22 @@ final class StatusItemController: NSObject {
     }
 
     func update(now: Date = Date(), force: Bool = false) {
-        let presenter = model.presenter(now: now)
-        let items = presenter.menuBarItems(model.paceInputs(), mode: model.settings.menuBarMode,
-                                           enabled: model.settings.enabledProviders, majorOutage: model.majorOutages)
         guard let button = item.button else { return }
+        let settings = model.settings, fan = fans.readout
+        let items = model.presenter(now: now).menuBarItems(model.paceInputs(), mode: settings.menuBarMode, enabled: settings.enabledProviders,
+                                                           majorOutage: model.majorOutages)
         let dark = button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let scale = button.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
-        let fan = fans.readout
-        let settings = model.settings
         let runs = settings.taskTracking && settings.showRunsInMenuBar ? RunsPresenter(now: now).menuBar(model.taskRuns) : nil
         // The same rule as the popover banner: putting it off there clears the dot too.
         let badge = UpdateBannerRenderer.shows(updater)
         let next = Shown(items: items, fan: fan, runs: runs, badge: badge, dark: dark, scale: scale)
         guard force || next != shown else { return }
         shown = next
-        let size = NSSize(width: StatusItemRenderer.width(items, fan: fan, runs: runs), height: StatusItemRenderer.height)
+        let size = NSSize(width: StatusItemRenderer.width(items, fan: fan, runs: runs), height: StatusItemRenderer.height), length = size.width + 8
         // Touch the item only when something actually changed, and keep its width stable:
         // every relayout makes AppKit re-render the status button.
-        if abs(item.length - (size.width + 8)) > 0.5 { item.length = size.width + 8 }
+        if abs(item.length - length) > 0.5 { item.length = length }
         // A finished CPU-rendered bitmap; AppKit only composites it.
         if let cg = StatusItemRenderer.renderBitmap(items, fan: fan, runs: runs, updateBadge: badge, size: size, dark: dark, scale: scale) {
             let image = NSImage(cgImage: cg, size: size)
@@ -156,25 +154,25 @@ final class StatusItemController: NSObject {
     private func keepAwakeItem() -> NSMenuItem {
         let now = Date(), on = caffeinate.isOn, duration = model.settings.awakeDuration
         let modes = on ? caffeinate.modes : model.settings.awakeModes
-        let reset = model.nextSessionReset(now: now)
+        let reset = model.nextSessionReset(now: now), here = Presenter(now: now, calendar: .current, locale: .current)
         var items: [NSMenuItem?] = [
             MenuAction(on ? "Turn Off" : "Turn On · \(effective(duration).title)") {
                 if self.caffeinate.isOn { self.caffeinate.stop() } else { self.startAwake(self.model.settings.awakeDuration) }
             },
-            on ? MenuAction(caffeinate.until.map { "On until " + TimeFormat.shortDayTime($0, now: now, calendar: .current, locale: .current) }
+            on ? MenuAction(caffeinate.until.map { "On until " + here.shortDayTime($0) }
                 ?? "On until you turn it off", enabled: false) : nil,
             .separator(), .sectionHeader(title: "Prevent"),
         ]
         items += AwakeMode.allCases.map { mode in
             // At least one assertion stays on.
-            MenuAction(mode.title, state: modes.contains(mode) ? .on : .off, enabled: modes != [mode], tip: "\(mode.help) (caffeinate \(mode.flag))") {
+            MenuAction(mode.title, state: modes.contains(mode) ? .on : .off, enabled: modes != [mode], tip: "\(mode.words.help) (caffeinate \(mode.words.flag))") {
                 self.toggleAwakeMode(mode)
             }
         }
         items += [.separator(), .sectionHeader(title: "For")]
         // "Until the session resets" is only offered while one is running.
         items += AwakeDuration.allCases.filter { $0 != .sessionReset || reset != nil }.map { choice in
-            let until = choice == .sessionReset ? reset.map { " (\(TimeFormat.clock($0, calendar: .current, locale: .current)))" } : nil
+            let until = choice == .sessionReset ? reset.map { " (\(here.clock($0)))" } : nil
             return MenuAction(choice.title + (until ?? ""), state: on && choice == duration ? .on : .off) { self.startAwake(choice) }
         }
         return MenuAction("Keep Awake", state: on ? .on : .off, sub: NSMenu(items, autoenables: false))

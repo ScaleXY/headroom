@@ -32,7 +32,6 @@ final class AppModel {
     private(set) var buckets = UsageBuckets()
     private(set) var serviceStatus: [Provider: ServiceStatus] = [:]
     private(set) var firstScanDone = false
-    private(set) var scanProgress: String?
     var popoverOpen = false { didSet { if popoverOpen { popoverOpened() } } }
 
     /// Called on the main actor whenever anything visible changed.
@@ -40,7 +39,7 @@ final class AppModel {
 
     private let store = PlistStore<PersistedState>.standard(named: "state.plist")
     private let ingestStore = PlistStore<IngestState>.standard(named: "ingest.plist")
-    private var saver: DebouncedSaver?
+    private let saver = Coalescer()
     private var ingestor: LogIngestor
     /// `ingestor.persistRevision` last written to disk in full; nil when the files may be stale.
     private var savedIngestRevision: Int?
@@ -49,12 +48,8 @@ final class AppModel {
     private var watcher: LogWatcher?
     private let resolver = CLIResolver()
     private let refresher: ClaudeRefresher
-    private let claude: ClaudeUsageClient
-    private let codex: CodexAppServerClient
-    private let gemini: GeminiUsageClient
     private var geminiPlan: GeminiPlan?
     private var readyToRead = false
-    private let statusClient = StatusClient.live
     private var scheduler: AdaptiveScheduler
     /// Waits for the scheduler's next deadline.
     private var alarm: Task<Void, Never>?
@@ -92,11 +87,8 @@ final class AppModel {
         ingestor = LogIngestor(pricer: Self.pricer(pricingEngine), state: nil)
         scheduler = AdaptiveScheduler(enabled: settings.enabledProviders, statusChecksEnabled: settings.statusChecks)
         refresher = ClaudeRefresher(lastRun: persisted.claudeRefreshLastRun) { [resolver] in await resolver.path(for: .claude) }
-        claude = ClaudeUsageClient(refreshedBy: refresher)
-        codex = CodexAppServerClient { [resolver] in await resolver.path(for: .codex) }
-        gemini = GeminiUsageClient { [resolver] in await resolver.path(for: .agy) }
-        for p in Provider.allCases { faults[p] = FaultMachine(provider: p, lastGood: persisted.lastGood[p.rawValue]) }
-        faults[.gemini]?.updateLastGoodPlan(PlanCatalog.gemini(geminiPlan))
+        for p in Provider.allCases { faults[p] = FaultMachine(lastGood: persisted.lastGood[p.rawValue]) }
+        faults[.gemini]?.lastGood?.plan = PlanCatalog.gemini(geminiPlan)
         notifier.openRun = { [weak self] id in
             // The tracker's runs, else the feed on disk (tracking may have been turned off since).
             let run = self?.taskRuns.first { $0.id == id } ?? TasksFile.read(from: TasksFile.url())?.run(id)
@@ -115,12 +107,14 @@ final class AppModel {
     // MARK: Lifecycle
 
     func start() {
-        saver = DebouncedSaver(delay: .seconds(300)) { [weak self] in await self?.save() }
         startObservers()
         Task { [weak self] in
             var online = true
             for await path in NWPathMonitor() {
-                if path.status == .satisfied, !online { self?.pathSatisfied() }
+                if path.status == .satisfied, !online, let self {
+                    scheduler.refreshNow(Set(faults.filter { $0.value.retryPolicy?.onPathSatisfied == true }.keys))
+                    tick()
+                }
                 online = path.status == .satisfied
             }
         }
@@ -155,7 +149,7 @@ final class AppModel {
     func settingsChanged() {
         if geminiPlan != settings.geminiPlan {
             geminiPlan = settings.geminiPlan
-            faults[.gemini]?.updateLastGoodPlan(PlanCatalog.gemini(geminiPlan))
+            faults[.gemini]?.lastGood?.plan = PlanCatalog.gemini(geminiPlan)
             // The plan is the user's word, not Google's: a correction applies to this week too.
             history.forgetPlanThisWindow(for: .gemini)
         }
@@ -202,14 +196,12 @@ final class AppModel {
     }
 
     private func firstScan() async {
-        scanProgress = "Reading local logs…"
         changed()
         await fullScan()
         firstScanDone = true
-        scanProgress = nil
         await absorbPassiveCodex()
         changed()
-        await saver?.schedule()
+        saveSoon()
         let roots = LogRoots.standard()
         watcher = LogWatcher(roots: roots.claude + roots.codex, latency: 3) { [weak self] paths, rescan in
             Task { @MainActor in await self?.logsChanged(paths: paths, rescan: rescan) }
@@ -279,7 +271,7 @@ final class AppModel {
         // Signed-out faults retry on log activity.
         for p in Provider.allCases where p != .gemini && faults[p]?.retryPolicy?.onLogActivity == true { scheduler.refreshNow([p]) }
         changed()
-        await saver?.schedule()
+        saveSoon()
         tick()
     }
 
@@ -299,6 +291,10 @@ final class AppModel {
         }
         accept(reading)
         scheduler.passiveCodexReading(at: reading.fetchedAt)
+    }
+
+    private func saveSoon() {
+        saver.schedule(after: .seconds(300)) { [weak self] in await self?.save() }
     }
 
     func save() async {
@@ -344,7 +340,7 @@ final class AppModel {
     func refreshNow() {
         guard readyToRead else { return }
         scheduler.refreshNow()
-        if settings.statusChecks { for p in settings.enabledProviders { checkStatus(p) } }
+        settings.enabledProviders.forEach(checkStatus)
         // `headroom --refresh` waits for a new generated_at: write once the fresh reads land
         // (or after 8 s, so the CLI never waits its full 10 s for nothing).
         pendingRefreshWrite = true
@@ -387,10 +383,10 @@ final class AppModel {
             let t0 = Date()
             var outcome: ProviderReadOutcome
             switch p {
-            case .claude: outcome = await claude.read(popoverOpen: popoverOpen)
-            case .codex: outcome = await codex.read()
+            case .claude: outcome = await ClaudeUsageClient(refreshedBy: refresher).read(popoverOpen: popoverOpen)
+            case .codex: outcome = await CodexAppServerClient(at: resolver.path(for: .codex)).read()
             case .gemini:
-                outcome = await gemini.read()
+                outcome = await GeminiUsageClient.read(agy: resolver.path(for: .agy))
                 outcome.reading?.plan = PlanCatalog.gemini(geminiPlan)
             }
             let faultText: String = outcome.fault.map { f in if case .failed(let r) = f { return "error: " + r }; return f.code } ?? "ok"
@@ -410,7 +406,7 @@ final class AppModel {
             scheduler.recordLimitRead(p, at: now, succeeded: outcome.fault == nil, retryAt: faults[p]?.nextRetryAt)
             changed()
             if inFlight.isEmpty { finishRefreshWrite() }
-            await saver?.schedule()
+            saveSoon()
             armTimer()
         }
     }
@@ -454,7 +450,7 @@ final class AppModel {
     private func checkStatus(_ p: Provider) {
         guard settings.statusChecks, StatusPage.url(for: p) != nil else { return }
         Task {
-            let status = await statusClient.fetch(p)
+            let status = await StatusClient.fetch(p)
             diag.notice("status \(p.rawValue, privacy: .public) \(status?.level.rawValue ?? -1)")
             scheduler.recordStatusCheck(p, at: Date())
             if let status { serviceStatus[p] = status }
@@ -462,11 +458,6 @@ final class AppModel {
             changed()
             armTimer()
         }
-    }
-
-    private func pathSatisfied() {
-        scheduler.pathSatisfied(retrying: Set(faults.filter { $0.value.retryPolicy?.onPathSatisfied == true }.keys))
-        tick()
     }
 
     private func startObservers() {
@@ -507,22 +498,14 @@ final class AppModel {
 
     /// While a countdown is visible (session warning, blocked) or the popover is open, redraw once a minute.
     private func armMinuteTimer() {
-        guard popoverOpen || menuBarHasCountdown() else {
-            minuteTimer?.invalidate()
-            minuteTimer = nil
-            return
-        }
-        minuteTimer = minuteTimer ?? .onMain(every: 60, tolerance: 10) { [weak self] in
+        let p = presenter(now: Date())
+        let counting = popoverOpen || paceInputs().compactMap { p.menuBar($0)?.model }.contains { $0.session != nil || $0.blockedCountdown != nil }
+        minuteTimer.run(while: counting, .onMain(every: 60, tolerance: 10) { [weak self] in
             self?.onChange?()
             self?.writeSnapshot()
             self?.notify()
             self?.armMinuteTimer()
-        }
-    }
-
-    private func menuBarHasCountdown() -> Bool {
-        let p = presenter(now: Date())
-        return paceInputs().compactMap { p.menuBar($0)?.model }.contains { $0.session != nil || $0.blockedCountdown != nil }
+        })
     }
 
     // MARK: Presentation input
@@ -540,14 +523,9 @@ final class AppModel {
         guard let reading = input.reading else { return input }
         let now = Date(), start = reading.headline?.windowStart
         if let acct = history.account(p, reading.accountKey) {
-            input.samples = acct.windows.mapValues(\.samples)
-            if let session = acct.session { input.samples[LimitWindow.sessionID()] = session.samples }
-            // The session trail's last day, and every session in the week for the Limits lane.
-            let since = min(now.addingTimeInterval(-(Presenter.sessionTrailHours + 5) * 3600), start ?? .distantFuture)
-            input.pastSessions = acct.finishedSessions(since: since, now: now)
+            input.add(acct, now: now)
             input.smoothedState = acct.tracker?.shown
             input.smoothedStates = acct.shownStates
-            if let early = acct.earlyResetAt, let start, early >= start { input.earlyResetAt = early }
         }
         if p != .gemini, let start {
             let key = publisher.syncKey(p, reading.accountKey)
@@ -572,7 +550,7 @@ final class AppModel {
 
     /// Footer line: all good, or the outage.
     var footer: FooterModel {
-        if let scan = scanProgress { return FooterModel(text: scan, status: .stale) }
+        if readyToRead, !firstScanDone { return FooterModel(text: "Reading local logs…", status: .stale) }
         let outages = serviceStatus.filter { settings.enabledProviders.contains($0.key) && $0.value.isOutage }
         if let (p, s) = outages.min(by: { $0.key < $1.key }) {
             return FooterModel(text: s.description ?? "\(p.displayName) outage", status: .error)
@@ -602,9 +580,9 @@ final class AppModel {
     /// limits runs are read against moved (a 5-hour window or a block).
     @discardableResult
     private func writeSnapshot() -> Bool {
-        widgets.update(WidgetFeedBuilder(now: Date()).build(model: self))
+        widgets.update(presenter(now: Date()).feed(paceInputs(), buckets: buckets, outages: majorOutages))
         publisher.update()
-        let snapshot = SnapshotBuilder(now: Date()).build(model: self)
+        let snapshot = presenter(now: Date()).snapshot(self)
         let runProviders = snapshot.providers.filter { $0.id != .gemini }
         // The parts of a provider's snapshot a run's outlook depends on.
         let moved = !limitInputs.providers.elementsEqual(runProviders) { $0.id == $1.id && $0.session == $1.session && $0.blocked == $1.blocked }
@@ -644,6 +622,19 @@ extension NotificationCenter {
     @discardableResult
     func observe(_ name: Notification.Name, _ body: @escaping @MainActor () -> Void) -> NSObjectProtocol {
         addObserver(forName: name, object: nil, queue: .main) { _ in MainActor.assumeIsolated(body) }
+    }
+}
+
+extension Timer? {
+    /// Starts the timer unless it's already running, or stops it.
+    @MainActor
+    mutating func run(while wanted: Bool, _ timer: @autoclosure () -> Timer) {
+        if !wanted { stop() } else if self == nil { self = timer() }
+    }
+
+    mutating func stop() {
+        self?.invalidate()
+        self = nil
     }
 }
 

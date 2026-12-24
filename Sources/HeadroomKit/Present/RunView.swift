@@ -71,7 +71,7 @@ struct RunView {
     /// Whole percent, rounded down, and never 100 until the run is done; the nudge keeps 0.57 at 57.
     var percent: Int? {
         guard planned else { return nil }
-        return min(Int((min(max(fraction, 0), 1) * 100 + 1e-9).rounded(.down)), r.state == .done ? 100 : 99)
+        return min(Int((fraction.unit * 100 + 1e-9).rounded(.down)), r.state == .done ? 100 : 99)
     }
     var figure: String { percent.map { "\($0)%" } ?? "\(counts.finished)/\(counts.total)" }
 
@@ -177,7 +177,7 @@ struct RunView {
 
     func card(showDone: Bool = false, sayStart: Bool = false, opened: Set<String> = []) -> RunCardModel {
         let page = page(showDone: showDone, opened: opened), (glyph, tone) = look
-        let started = sayStart ? " · " + TimeFormat.shortDayTime(r.startedAt, now: p.now, calendar: p.calendar, locale: p.locale) : ""
+        let started = sayStart ? " · " + p.shortDayTime(r.startedAt) : ""
         return RunCardModel(id: r.id, title: title + started, subtitle: subtitle, stateText: stateText, glyph: glyph, tone: tone, live: !r.isSettled,
                             declared: planned, needsInput: phase == .asks, provider: TaskLimits.provider(named: r.harness),
                             bar: planned ? r.progress : nil,
@@ -312,14 +312,14 @@ struct RunView {
         if let d {
             return d.segments.map { s in
                 let node = TaskNode(id: "", title: "", state: s.state, waitReason: s.waitReason, stale: s.stale, importance: s.importance)
-                return RunSegment(weight: s.weight, fill: min(max(s.fill, 0), 1),
+                return RunSegment(weight: s.weight, fill: s.fill.unit,
                                   tone: d.lastSeen != nil && !s.state.isTerminal ? .quiet : Self.look(node).1, critical: s.importance == .critical)
             }
         }
         let drawn = r.nodes.filter { $0.leaf && $0.counted && $0.share > 0 }, total = drawn.reduce(0) { $0 + $1.share }
         guard planned, !r.isSettled || r.left, drawn.count <= RunsPresenter.maxSegments else { return [] }
         func block(_ n: TaskNode) -> RunSegment {
-            let fill: Double = n.state == .done || n.state == .failed ? 1 : n.state == .planned ? 0 : min(max(n.progress.estimate, 0), 1)
+            let fill: Double = n.state == .done || n.state == .failed ? 1 : n.state == .planned ? 0 : n.progress.estimate.unit
             return RunSegment(weight: n.share / total, fill: fill, tone: n.state == .done ? .progress : Self.look(n).1,
                               critical: n.importance == .critical, title: n.title, failed: n.state == .failed)
         }

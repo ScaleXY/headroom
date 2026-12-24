@@ -12,7 +12,6 @@ public struct ServiceStatus: Sendable, Hashable {
     public var level: Level
     /// "Claude Code partial outage (status.claude.com)". Nil when operational.
     public var description: String?
-    var checkedAt: Date
 
     public var isOutage: Bool { level >= .partialOutage }
 
@@ -35,7 +34,7 @@ public enum StatusPage {
 
     /// Parses a Statuspage-compatible `summary.json`. Claude: the "Claude Code" component.
     /// Codex: components whose name contains "Codex". Falls back to the page indicator.
-    static func parse(_ data: Data, provider: Provider, checkedAt: Date) -> ServiceStatus? {
+    static func parse(_ data: Data, provider: Provider) -> ServiceStatus? {
         guard let host = url(for: provider)?.host, let root = jsonObject(data) else { return nil }
         let isClaude = provider == .claude
         let components = (root["components"] as? [[String: Any]] ?? []).filter {
@@ -52,22 +51,17 @@ public enum StatusPage {
         case .partialOutage: "partial outage"
         case .majorOutage: "major outage"
         }
-        return ServiceStatus(level: level, description: trouble.map { "\(subject) \($0) (\(host))" }, checkedAt: checkedAt)
+        return ServiceStatus(level: level, description: trouble.map { "\(subject) \($0) (\(host))" })
     }
 }
 
-public struct StatusClient: Sendable {
-    public static let live = StatusClient()
-
-    var transport: any HTTPTransport = URLSessionTransport()
-    var clock: any ProviderClock = SystemClock()
-
+public enum StatusClient {
     /// Nil when the status page couldn't be read; the app then shows no status line.
-    public func fetch(_ provider: Provider) async -> ServiceStatus? {
+    public static func fetch(_ provider: Provider) async -> ServiceStatus? { await fetch(provider, get: HTTP.get) }
+
+    static func fetch(_ provider: Provider, get: HTTPGet) async -> ServiceStatus? {
         guard let url = StatusPage.url(for: provider),
-              let response = try? await transport.get(url, headers: ["Accept": "application/json"], timeout: 10),
-              response.status == 200
-        else { return nil }
-        return StatusPage.parse(response.body, provider: provider, checkedAt: clock.now)
+              let response = try? await get(url, ["Accept": "application/json"], 10), response.status == 200 else { return nil }
+        return StatusPage.parse(response.body, provider: provider)
     }
 }

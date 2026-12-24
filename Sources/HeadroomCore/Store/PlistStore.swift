@@ -85,35 +85,28 @@ public struct PlistStore<Value: Codable & Sendable>: Sendable {
     }
 }
 
-/// Coalesces saves: the first `schedule()` arms a timer; `flush()` saves immediately (on quit).
-public actor DebouncedSaver {
-    private let delay: Duration
-    private let save: @Sendable () async -> Void
+/// Runs work once, a while after the first of any number of requests for it.
+@MainActor
+public final class Coalescer {
     private var pending: Task<Void, Never>?
 
-    public init(delay: Duration = .seconds(300), save: @escaping @Sendable () async -> Void) {
-        self.delay = delay
-        self.save = save
-    }
-
-    public func schedule() {
-        guard pending == nil else { return }
-        pending = Task { [weak self, delay] in
-            if (try? await Task.sleep(for: delay)) != nil { await self?.fire() }
-        }
-    }
-
-    public func flush() async {
-        pending?.cancel()
-        pending = nil
-        await save()
-    }
+    nonisolated public init() {}
 
     var isPending: Bool { pending != nil }
 
-    /// Not `flush()`: cancelling the task this runs in would cancel the save with it.
-    private func fire() async {
+    public func schedule(after delay: Duration, _ work: @escaping @MainActor () async -> Void) {
+        guard pending == nil else { return }
+        pending = Task {
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            // Cleared before the work, so a request that lands during it is kept.
+            pending = nil
+            await work()
+        }
+    }
+
+    public func cancel() {
+        pending?.cancel()
         pending = nil
-        await save()
     }
 }

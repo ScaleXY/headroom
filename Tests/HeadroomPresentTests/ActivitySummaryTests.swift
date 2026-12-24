@@ -6,7 +6,7 @@ import Testing
 @MainActor @Suite struct ActivitySummaryTests {
     let now = Demo.activityNow
     var pricing: PricingEngine { PricingEngine(table: try! PriceTable.bundled()) }
-    var presenter: ActivityPresenter { ActivityPresenter(now: now, locale: Locale(identifier: "en_US"), pricing: pricing) }
+    var presenter: ActivityPresenter { ActivityPresenter(now: now, locale: american, pricing: pricing) }
 
     func cards(_ providers: [Provider] = [.claude, .codex], range: ActivityRange = .day, selection: Range<Int>? = nil) -> [ActivityCardModel] {
         let aggregates = Demo.activityAggregates(now: now, pricing: pricing)
@@ -86,10 +86,9 @@ import Testing
     }
 
     @Test func controlRowTitle() {
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = TimeZone(identifier: "UTC")!
+        let cal = gregorian("UTC")
         let at = ISO8601DateFormatter().date(from: "2026-11-22T10:20:00Z")! // a Sunday
-        let p = ActivityPresenter(now: at, calendar: cal, locale: Locale(identifier: "en_US"))
+        let p = ActivityPresenter(now: at, calendar: cal, locale: american)
         #expect(p.rangeTitle(.day) == ("Last 24 hours", "since Sat 11 AM"))
         #expect(p.rangeTitle(.week).title == "Last 7 days")
         #expect(p.rangeTitle(.week).since == "since Sun 12 PM")
@@ -98,13 +97,13 @@ import Testing
 
     @Test func sessionsHitChipOnPastWeeks() {
         let sessions = Demo.sessionHistory(.claude, now: Demo.now)
-        let hit = HistoryPresenter.sessionsHit(sessions, now: Demo.now)
+        let hit = Presenter(now: Demo.now).sessionsHit(sessions)
         #expect(hit == PastWeeksModel.SessionsHit(hit: 3, total: 13))
         #expect(hit?.text == "3 of 13 sessions hit")
         #expect(hit?.chip.color == .amber)
-        let none = HistoryPresenter.sessionsHit(Demo.sessionHistory(.codex, now: Demo.now), now: Demo.now)
+        let none = Presenter(now: Demo.now).sessionsHit(Demo.sessionHistory(.codex, now: Demo.now))
         #expect(none?.text == "0 of 10 sessions hit")
         #expect(none?.chip.color == .muted)
-        #expect(HistoryPresenter.sessionsHit([], now: Demo.now) == nil)
+        #expect(Presenter(now: Demo.now).sessionsHit([]) == nil)
     }
 }

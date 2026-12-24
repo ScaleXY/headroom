@@ -20,7 +20,7 @@ enum Fixture {
     }
 }
 
-final class FakeClock: ProviderClock, @unchecked Sendable {
+final class FakeClock: @unchecked Sendable {
     private let lock = NSLock()
     private var current: Date
     init(_ date: Date) { current = date }
@@ -29,7 +29,7 @@ final class FakeClock: ProviderClock, @unchecked Sendable {
 }
 
 /// Records every spawn; replies from a table keyed by executable.
-final class FakeRunner: ProcessRunning, @unchecked Sendable {
+final class FakeRunner: @unchecked Sendable {
     struct Call: Hashable { var executable: String; var arguments: [String] }
     private let lock = NSLock()
     private(set) var calls: [Call] = []
@@ -37,9 +37,9 @@ final class FakeRunner: ProcessRunning, @unchecked Sendable {
 
     init(_ replies: [String: ProcessResult] = [:]) { self.replies = replies }
 
-    func run(_ executable: String, arguments: [String], currentDirectory: String?, timeout: TimeInterval) async throws -> ProcessResult {
+    @Sendable func run(_ executable: String, _ arguments: [String], in currentDirectory: String?, timeout: TimeInterval) async throws -> ProcessResult {
         lock.withLock { calls.append(Call(executable: executable, arguments: arguments)) }
-        guard let reply = lock.withLock({ replies[executable] }) else { throw ProcessLaunchError(executable: executable) }
+        guard let reply = lock.withLock({ replies[executable] }) else { throw Fault.cliMissing }
         return reply
     }
 
@@ -47,17 +47,17 @@ final class FakeRunner: ProcessRunning, @unchecked Sendable {
 }
 
 /// Records every GET; replies from a queue.
-final class FakeTransport: HTTPTransport, @unchecked Sendable {
+final class FakeTransport: @unchecked Sendable {
     struct Request: Hashable { var url: URL; var headers: [String: String] }
     private let lock = NSLock()
-    private var queue: [Result<HTTPResponse, HTTPTransportError>]
+    private var queue: [Result<HTTPResponse, URLError>]
     private(set) var requests: [Request] = []
 
-    init(_ queue: [Result<HTTPResponse, HTTPTransportError>]) { self.queue = queue }
+    init(_ queue: [Result<HTTPResponse, URLError>]) { self.queue = queue }
 
-    func get(_ url: URL, headers: [String: String], timeout: TimeInterval) async throws -> HTTPResponse {
-        guard HostAllowlist.isAllowed(url) else { throw HTTPTransportError.hostNotAllowed(url.host ?? "") }
-        let next: Result<HTTPResponse, HTTPTransportError> = lock.withLock {
+    @Sendable func get(_ url: URL, headers: [String: String], timeout: TimeInterval) async throws -> HTTPResponse {
+        guard HostAllowlist.isAllowed(url) else { throw BlockedHost(host: url.host ?? "") }
+        let next: Result<HTTPResponse, URLError> = lock.withLock {
             requests.append(Request(url: url, headers: headers))
             return queue.isEmpty ? .failure(.offline) : queue.removeFirst()
         }
@@ -67,7 +67,7 @@ final class FakeTransport: HTTPTransport, @unchecked Sendable {
     var recorded: [Request] { lock.withLock { requests } }
 }
 
-struct StaticCredentials: ClaudeCredentialSource {
+struct StaticCredentials: Sendable {
     var credentials: [ClaudeCredentials]
     let counter = Counter()
     final class Counter: @unchecked Sendable {
@@ -76,10 +76,21 @@ struct StaticCredentials: ClaudeCredentialSource {
         func next() -> Int { lock.withLock { defer { n += 1 }; return n } }
     }
 
-    func read() async throws(ProviderFailure) -> ClaudeCredentials {
-        guard !credentials.isEmpty else { throw ProviderFailure(.signedOut) }
+    @Sendable func read() async throws(Fault) -> ClaudeCredentials {
+        guard !credentials.isEmpty else { throw .signedOut }
         let i = counter.next()
         return credentials[min(i, credentials.count - 1)]
+    }
+}
+
+extension URLError {
+    static let offline = URLError(.notConnectedToInternet)
+}
+
+extension ClaudeUsageClient {
+    init(transport: FakeTransport, credentials: StaticCredentials, refresher: ClaudeRefresher?, clock: FakeClock, accountKey: () -> String?) {
+        let account = accountKey().map { ClaudeAccount(key: $0) }
+        self.init(refresher: refresher, get: transport.get, credentials: credentials.read, account: { account }, now: { clock.now })
     }
 }
 
@@ -151,10 +162,10 @@ func keychainJSON(token: String = "tok-123", expiresMs: Double, sub: String = "m
     }
 
     @Test func unknownShapeIsSchemaDrift() {
-        #expect(throws: ProviderFailure(.schemaDrift)) {
+        #expect(throws: Fault.schemaDrift) {
             try ClaudeUsageParser.parse(Data(#"{"usage": {"weekly": 3}}"#.utf8), fetchedAt: now)
         }
-        #expect(throws: ProviderFailure(.schemaDrift)) {
+        #expect(throws: Fault.schemaDrift) {
             try ClaudeUsageParser.parse(Data("<html>".utf8), fetchedAt: now)
         }
     }
@@ -217,7 +228,7 @@ func keychainJSON(token: String = "tok-123", expiresMs: Double, sub: String = "m
 @Suite struct ClaudeCredentialTests {
     @Test func readsOnlyFourFields() async throws {
         let runner = FakeRunner([SecurityCommand.executable: ProcessResult(status: 0, stdout: keychainJSON(expiresMs: 1_800_000_000_000))])
-        let creds = try await ClaudeCredentialReader(runner: runner).read()
+        let creds = try await ClaudeCredentials.read(run: runner.run)
         #expect(creds.accessToken == "tok-123")
         #expect(creds.subscriptionType == "max")
         #expect(creds.rateLimitTier == "default_claude_max_20x")
@@ -228,16 +239,16 @@ func keychainJSON(token: String = "tok-123", expiresMs: Double, sub: String = "m
 
     @Test func missingItemIsSignedOut() async {
         let runner = FakeRunner([SecurityCommand.executable: ProcessResult(status: 44, stdout: Data())])
-        await #expect(throws: ProviderFailure(.signedOut)) { try await ClaudeCredentialReader(runner: runner).read() }
+        await #expect(throws: Fault.signedOut) { try await ClaudeCredentials.read(run: runner.run) }
     }
 
     @Test func refusedAccessIsNotSignedOut() async {
         let runner = FakeRunner([SecurityCommand.executable: ProcessResult(status: 51, stdout: Data())])
         do {
-            _ = try await ClaudeCredentialReader(runner: runner).read()
+            _ = try await ClaudeCredentials.read(run: runner.run)
             Issue.record("expected failure")
         } catch {
-            #expect(error.fault.code == "error")
+            #expect(error.code == "error")
         }
     }
 
@@ -249,18 +260,18 @@ func keychainJSON(token: String = "tok-123", expiresMs: Double, sub: String = "m
 
     @Test func accountKeyIsHashed() {
         let json = #"{"oauthAccount":{"organizationUuid":"org-1111","accountUuid":"acc-2222","emailAddress":"a@b.c"}}"#
-        let key = ClaudeAccountKey.parse(Data(json.utf8))
+        let key = ClaudeAccount.parse(Data(json.utf8))?.key
         #expect(key?.hasPrefix("claude-") == true)
         #expect(key?.count == "claude-".count + 16)
         #expect(key?.contains("org-1111") == false)
-        #expect(ClaudeAccountKey.parse(Data("{}".utf8)) == nil)
+        #expect(ClaudeAccount.parse(Data("{}".utf8)) == nil)
     }
 
     @Test func accountEmailIsReadForSyncLabels() {
         let json = #"{"oauthAccount":{"organizationUuid":"org-1111","accountUuid":"acc-2222","emailAddress":"a@b.c"}}"#
-        #expect(ClaudeAccountKey.parseEmail(Data(json.utf8)) == "a@b.c")
-        #expect(ClaudeAccountKey.parseEmail(Data(#"{"oauthAccount":{"emailAddress":""}}"#.utf8)) == nil)
-        #expect(ClaudeAccountKey.parseEmail(Data("{}".utf8)) == nil)
+        #expect(ClaudeAccount.parse(Data(json.utf8))?.email == "a@b.c")
+        #expect(ClaudeAccount.parse(Data(#"{"oauthAccount":{"emailAddress":""}}"#.utf8))?.email == nil)
+        #expect(ClaudeAccount.parse(Data("{}".utf8))?.email == nil)
     }
 }
 
@@ -271,7 +282,7 @@ func keychainJSON(token: String = "tok-123", expiresMs: Double, sub: String = "m
     var valid: ClaudeCredentials { .init(accessToken: "t1", expiresAt: now.addingTimeInterval(3600), subscriptionType: "max", rateLimitTier: "default_claude_max_20x") }
 
     func refresher(_ runner: FakeRunner, clock: FakeClock, lastRun: Date? = nil) -> ClaudeRefresher {
-        ClaudeRefresher(runner: runner, clock: clock, lastRun: lastRun, locateClaude: { "/opt/bin/claude" })
+        ClaudeRefresher(run: runner.run, now: { clock.now }, lastRun: lastRun, locateClaude: { "/opt/bin/claude" })
     }
 
     @Test func successUsesBearerAndBetaHeader() async throws {
@@ -347,7 +358,7 @@ func keychainJSON(token: String = "tok-123", expiresMs: Double, sub: String = "m
     }
 
     @Test func errorMapping() async {
-        func outcome(_ r: Result<HTTPResponse, HTTPTransportError>) async -> Fault? {
+        func outcome(_ r: Result<HTTPResponse, URLError>) async -> Fault? {
             let client = ClaudeUsageClient(transport: FakeTransport([r]), credentials: StaticCredentials(credentials: [valid]),
                                            refresher: nil, clock: FakeClock(now), accountKey: { nil })
             return await client.read().fault
@@ -375,7 +386,7 @@ func keychainJSON(token: String = "tok-123", expiresMs: Double, sub: String = "m
 
     @Test func refresherThrottle() async {
         let clock = FakeClock(now)
-        let r = ClaudeRefresher(runner: FakeRunner(), clock: clock, lastRun: now.addingTimeInterval(-31 * 60), locateClaude: { nil })
+        let r = ClaudeRefresher(run: FakeRunner().run, now: { clock.now }, lastRun: now.addingTimeInterval(-31 * 60), locateClaude: { nil })
         #expect(await r.canRun(popoverOpen: true))
         #expect(await r.canRun(popoverOpen: false) == false)
         clock.advance(90 * 60)

@@ -37,7 +37,6 @@ public struct ClassMicros: Sendable, Hashable {
 }
 
 /// Builds Activity cards from hourly aggregates for a range and a selection.
-@MainActor
 public struct ActivityPresenter {
     public var now: Date
     public var calendar: Calendar = Display.calendar
@@ -163,20 +162,17 @@ public struct ActivityPresenter {
     }
 
     private func classRows(_ items: [HourAggregate], total: Int64) -> [BreakdownRow] {
-        var input: Double = 0, write: Double = 0, read: Double = 0, output: Double = 0
+        var sums = SIMD4<Double>.zero
         for a in items where a.micros > 0 {
-            if !a.classMicros.isEmpty {
-                input += Double(a.classMicros.input); write += Double(a.classMicros.cacheWrite)
-                read += Double(a.classMicros.cacheRead); output += Double(a.classMicros.output)
-                continue
+            let c = a.classMicros
+            if !c.isEmpty {
+                sums += SIMD4(SIMD4(c.input, c.cacheWrite, c.cacheRead, c.output))
+            } else if let c = pricing?.price(tokens: a.tokens, model: a.model), c.micros > 0 {
+                sums += SIMD4(SIMD4(c.input, c.cacheWrite, c.cacheRead, c.output)) * (Double(a.micros) / Double(c.micros))
             }
-            guard let c = pricing?.price(tokens: a.tokens, model: a.model), c.micros > 0 else { continue }
-            let scale = Double(a.micros) / Double(c.micros)
-            input += Double(c.input) * scale; write += Double(c.cacheWrite) * scale
-            read += Double(c.cacheRead) * scale; output += Double(c.output) * scale
         }
         let t = max(Double(total), 1)
-        return [("Input", input), ("Cache write", write), ("Cache read", read), ("Output", output)]
+        return zip(["Input", "Cache write", "Cache read", "Output"], [sums.x, sums.y, sums.z, sums.w])
             .filter { $0.1 > 0 }
             .sorted { $0.1 > $1.1 }
             .map { BreakdownRow(name: $0.0, micros: Int64($0.1.rounded()), share: $0.1 / t) }

@@ -5,10 +5,10 @@ import HeadroomKit
 
 /// Which limits are worth a notification.
 @MainActor @Suite struct LimitAlertTests {
-    func alerts(_ name: String) throws -> [(id: String, title: String, body: String)] {
+    func alerts(_ name: String) throws -> [Notifier.Alert] {
         let input = try #require(Demo.everyLimitScenarios(now: Demo.now).first { $0.name.hasSuffix(name) }?.inputs.first)
         let stack = try #require(input.stack(now: Demo.now, policy: .standard))
-        return Notifier.tightAlerts(stack, now: Demo.now, calendar: Display.calendar, locale: Locale(identifier: "en_US"))
+        return Notifier.tightAlerts(stack, Presenter(now: Demo.now, locale: Locale(identifier: "en_US")))
     }
 
     @Test func aModelInUseWarnsByName() throws {

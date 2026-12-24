@@ -59,17 +59,8 @@ public struct Palette: Sendable {
     public var azure: Color { tone(.plenty).text }
 
     public func tone(_ state: PacingState) -> Tone {
-        let (top, bottom, text, glow): (UInt32, UInt32, UInt32, Color) = switch (state, dark) {
-        case (.plenty, true): (0x8CC2FF, 0x4A8EFF, 0x6AA8FF, hex(0x4A8EFF, 0.55))
-        case (.plenty, false): (0x64A8FF, 0x2270F0, 0x1F6FEB, hex(0x2270F0, 0.30))
-        case (.onPace, true): (0xFFFFFF, 0xD3D6DD, 0xECEDF1, white(0.28))
-        case (.onPace, false): (0x50535B, 0x25272C, 0x2A2C31, black(0.16))
-        case (.tight, true): (0xFFDA7A, 0xF4A51F, 0xFFC248, hex(0xF4A51F, 0.50))
-        case (.tight, false): (0xFFCB55, 0xE99200, 0xB87200, hex(0xE99200, 0.30))
-        case (.veryTight, true): (0xFF8FA2, 0xEE3459, 0xFF6982, hex(0xEE3459, 0.55))
-        case (.veryTight, false): (0xFF6F86, 0xDD2448, 0xD21F45, hex(0xDD2448, 0.30))
-        }
-        return Tone(top: hex(top), bottom: hex(bottom), glow: glow, text: hex(text))
+        let tone = state.tone(dark: dark)
+        return Tone(top: hex(tone.top), bottom: hex(tone.bottom), glow: hex(tone.glow, tone.glowAlpha), text: hex(tone.text))
     }
 
     /// The provider's tone (Claude clay, Codex jade) at `strength` opacity: marks, plan pills, the
@@ -104,46 +95,6 @@ public struct Tone {
     public let text: Color
 
     public var fill: LinearGradient { LinearGradient([top, bottom]) }
-}
-
-extension SessionLevel {
-    /// The color a 5-hour session takes once it warns.
-    public var warning: PacingState? {
-        switch self {
-        case .normal: nil
-        case .amber: .tight
-        case .rose, .blocked: .veryTight
-        }
-    }
-}
-
-/// A 5-hour session with a forecast: the feed's, or the one its Live Activity carries.
-public protocol SessionOutlook {
-    var level: SessionLevel { get }
-    var outlook: SessionForecast.Outlook { get }
-    var left: Double { get }
-    var leftAtReset: Double? { get }
-}
-
-extension WidgetSession: SessionOutlook {}
-
-extension SessionOutlook {
-    /// The forecast as a pacing color (`SessionForecast.pacingState`).
-    public var tone: PacingState {
-        switch outlook {
-        case .idle: .plenty
-        case .blocked: .veryTight
-        case .runsOut: left < 0.15 ? .veryTight : .tight
-        case .lasts: left < 0.10 ? .tight : .onPace
-        case .comfortable: (leftAtReset ?? left) >= 0.4 ? .plenty : .onPace
-        }
-    }
-
-    /// What the session is drawn in: the forecast's color until it warns, then amber and rose.
-    public var state: PacingState { level.warning ?? tone }
-
-    /// The forecast says you'll stop before the reset.
-    var isHot: Bool { outlook == .runsOut || outlook == .blocked }
 }
 
 extension WidgetProvider {

@@ -79,30 +79,19 @@ struct Theme: Sendable {
         }
     }
 
-    var amber: NSColor { hex(0xFFC248, 0xB87200) }
-    var rose: NSColor { hex(0xFF6982, 0xD21F45) }
-    var azure: NSColor { hex(0x6AA8FF, 0x1F6FEB) }
+    var amber: NSColor { rgb(PacingState.tight.tone(dark: isDark).text) }
+    var rose: NSColor { rgb(PacingState.veryTight.tone(dark: isDark).text) }
+    var azure: NSColor { rgb(PacingState.plenty.tone(dark: isDark).text) }
     var azureLight: NSColor { hex(0x8CC2FF, 0x2270F0) }
 
     // MARK: Pacing (PLAN §3.3)
 
-    func pacing(_ state: PacingState) -> PacingColors {
-        switch (state, isDark) {
-        case (.plenty, true): PacingColors(0x8CC2FF, 0x4A8EFF, glow: 0.55, text: 0x6AA8FF)
-        case (.plenty, false): PacingColors(0x64A8FF, 0x2270F0, glow: 0.30, text: 0x1F6FEB)
-        case (.onPace, true): PacingColors(0xFFFFFF, 0xD3D6DD, glow: 0.28, of: 0xFFFFFF, text: 0xECEDF1)
-        case (.onPace, false): PacingColors(0x50535B, 0x25272C, glow: 0.16, of: 0x000000, text: 0x2A2C31)
-        case (.tight, true): PacingColors(0xFFDA7A, 0xF4A51F, glow: 0.50, text: 0xFFC248)
-        case (.tight, false): PacingColors(0xFFCB55, 0xE99200, glow: 0.30, text: 0xB87200)
-        case (.veryTight, true): PacingColors(0xFF8FA2, 0xEE3459, glow: 0.55, text: 0xFF6982)
-        case (.veryTight, false): PacingColors(0xFF6F86, 0xDD2448, glow: 0.30, text: 0xD21F45)
-        }
-    }
+    func pacing(_ state: PacingState) -> PacingColors { PacingColors(state.tone(dark: isDark)) }
 
     /// The Limits card's top-right glow in the state color (spec §2 rule 4). Signals glow; provider tones never do.
     func stateGlow(_ state: PacingState) -> NSColor {
-        let g = state.cardGlow(dark: isDark)
-        return rgb(g.hex, CGFloat(g.alpha))
+        let tone = state.tone(dark: isDark)
+        return rgb(tone.glow, tone.cardGlowAlpha)
     }
 
     // MARK: Provider tones
@@ -130,9 +119,8 @@ struct PacingColors: Sendable {
     /// Text, dot and chart line color.
     let text: NSColor
 
-    /// The glow is the bottom color at `glow` alpha, unless it's `of` another.
-    init(_ top: UInt32, _ bottom: UInt32, glow: CGFloat, of glowHex: UInt32? = nil, text: UInt32) {
-        (self.top, self.bottom, self.glow, self.text) = (rgb(top), rgb(bottom), rgb(glowHex ?? bottom, glow), rgb(text))
+    init(_ tone: StateTone) {
+        (top, bottom, glow, text) = (rgb(tone.top), rgb(tone.bottom), rgb(tone.glow, tone.glowAlpha), rgb(tone.text))
     }
 }
 

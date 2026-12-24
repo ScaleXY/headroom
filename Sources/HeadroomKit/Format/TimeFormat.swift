@@ -1,10 +1,7 @@
 import Foundation
 
-/// Time and duration phrases used across the card, menu bar, CLI and shares.
-/// Every function takes an explicit `now`, `Calendar` and `Locale` so output is deterministic in tests.
+/// Duration phrases used across the card, menu bar, CLI and shares.
 public enum TimeFormat {
-    // MARK: Durations
-
     /// Never negative, and never past a century: a forecast that divided by nearly nothing must
     /// not reach an `Int` conversion as infinity.
     private static func bounded(_ seconds: TimeInterval) -> TimeInterval {
@@ -60,101 +57,80 @@ public enum TimeFormat {
 
     /// "1 hour", "21 hours".
     private static func count(_ n: Int, _ unit: String) -> String { n == 1 ? "1 \(unit)" : "\(n) \(unit)s" }
+}
 
+/// Whatever speaks of dates: its `now`, calendar and locale are explicit, so its words are the same in tests.
+public protocol LocalTime {
+    var now: Date { get }
+    var calendar: Calendar { get }
+    var locale: Locale { get }
+}
+
+extension LocalTime {
     // MARK: Clock and day words
 
     /// "6:00 AM", "12:30 PM" (locale's 12/24 h preference).
-    public static func clock(_ date: Date, calendar: Calendar, locale: Locale) -> String {
-        clean(date.formatted(style(calendar, locale).hour(.defaultDigits(amPM: .abbreviated)).minute(.twoDigits)))
+    public func clock(_ date: Date) -> String {
+        say(date) { $0.hour(.defaultDigits(amPM: .abbreviated)).minute(.twoDigits) }
     }
 
     /// "6 AM" on the hour, otherwise "6:30 AM"; "18:00" on a 24-hour clock.
-    public static func shortClock(_ date: Date, calendar: Calendar, locale: Locale) -> String {
+    public func shortClock(_ date: Date) -> String {
         // A 24-hour clock keeps its minutes on the hour: a bare "15" reads as a date, not a time.
         let hourFormat = DateFormatter.dateFormat(fromTemplate: "j", options: 0, locale: locale) ?? "h a"
-        if calendar.component(.minute, from: date) == 0, hourFormat.contains("a") {
-            return clean(date.formatted(style(calendar, locale).hour(.defaultDigits(amPM: .abbreviated))))
-        }
-        return clock(date, calendar: calendar, locale: locale)
+        guard calendar.component(.minute, from: date) == 0, hourFormat.contains("a") else { return clock(date) }
+        return say(date) { $0.hour(.defaultDigits(amPM: .abbreviated)) }
     }
 
     /// "Wed"
-    public static func weekdayShort(_ date: Date, calendar: Calendar, locale: Locale) -> String {
-        clean(date.formatted(style(calendar, locale).weekday(.abbreviated)))
-    }
+    public func weekdayShort(_ date: Date) -> String { say(date) { $0.weekday(.abbreviated) } }
 
     /// "Friday"
-    public static func weekdayLong(_ date: Date, calendar: Calendar, locale: Locale) -> String {
-        clean(date.formatted(style(calendar, locale).weekday(.wide)))
-    }
+    func weekdayLong(_ date: Date) -> String { say(date) { $0.weekday(.wide) } }
 
     /// "Oct 22"
-    public static func monthDay(_ date: Date, calendar: Calendar, locale: Locale) -> String {
-        clean(date.formatted(style(calendar, locale).month(.abbreviated).day()))
-    }
+    public func monthDay(_ date: Date) -> String { say(date) { $0.month(.abbreviated).day() } }
 
     /// Whole calendar days from `now` to `date` (0 = today, 1 = tomorrow, −1 = yesterday).
-    public static func dayOffset(_ date: Date, now: Date, calendar: Calendar) -> Int {
+    public func dayOffset(_ date: Date) -> Int {
         calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: date)).day ?? 0
     }
 
     // MARK: Phrases
 
     /// "renews Wed 6:00 AM", or "renews Oct 22" a week or more away.
-    public static func renewalCaption(_ resetsAt: Date, now: Date, calendar: Calendar, locale: Locale) -> String {
-        "renews " + dayAndClock(resetsAt, now: now, calendar: calendar, locale: locale)
-    }
+    public func renewalCaption(_ resetsAt: Date) -> String { "renews " + dayAndClock(resetsAt) }
 
     /// "Wed 6:00 AM" within six days, otherwise "Oct 22".
-    public static func dayAndClock(_ date: Date, now: Date, calendar: Calendar, locale: Locale) -> String {
-        let offset = dayOffset(date, now: now, calendar: calendar)
-        if offset >= 7 || offset < 0 { return monthDay(date, calendar: calendar, locale: locale) }
-        return weekdayShort(date, calendar: calendar, locale: locale) + " " + clock(date, calendar: calendar, locale: locale)
+    func dayAndClock(_ date: Date) -> String {
+        (0...6).contains(dayOffset(date)) ? weekdayShort(date) + " " + clock(date) : monthDay(date)
     }
 
     /// "today at 12:30 PM", "tomorrow at 6 AM", "Friday 4 PM", "Oct 22 at 4 PM".
-    public static func relative(_ date: Date, now: Date, calendar: Calendar, locale: Locale) -> String {
-        dayTime(date, now: now, calendar: calendar, locale: locale, weekday: weekdayLong, joiner: " at ")
-    }
+    func relative(_ date: Date) -> String { dayTime(date, weekdayLong(date), joiner: " at ") }
 
-    /// "Wed 6 PM" style used inside sentences ("you run out Wed 6 PM"); "today 6 PM" / "tomorrow 6 PM" nearby.
-    public static func shortDayTime(_ date: Date, now: Date, calendar: Calendar, locale: Locale) -> String {
-        dayTime(date, now: now, calendar: calendar, locale: locale, weekday: weekdayShort)
-    }
+    /// "Wed 6 PM", with "today 6 PM" / "tomorrow 6 PM" nearby and "Oct 27 8 AM" a week or more out. A 24-hour
+    /// clock keeps its minutes ("Fri 14:00"), where a bare hour would read as a date: `shortClock` already does.
+    public func shortDayTime(_ date: Date) -> String { dayTime(date, weekdayShort(date)) }
 
     /// "Friday 4 PM" within the week, "today 4 PM" / "tomorrow 4 PM" nearby, "Oct 22 4 PM" further out.
-    public static func weekdayOrDay(_ date: Date, now: Date, calendar: Calendar, locale: Locale) -> String {
-        dayTime(date, now: now, calendar: calendar, locale: locale, weekday: weekdayLong)
-    }
-
-    /// The Limits card's renewal tag, second line: "Fri 2 PM", "tomorrow 6 AM", "today 4 PM",
-    /// "Oct 27 8 AM" a week or more out. A 24-hour clock keeps its minutes ("Fri 14:00"), where a
-    /// bare hour would read as a date: `shortClock` already does.
-    public static func renewAt(_ date: Date, now: Date, calendar: Calendar, locale: Locale) -> String {
-        shortDayTime(date, now: now, calendar: calendar, locale: locale)
-    }
-
-    // MARK: Private
+    func weekdayOrDay(_ date: Date) -> String { dayTime(date, weekdayLong(date)) }
 
     /// The day in words, then the short clock: today, tomorrow, the weekday for the rest of the
     /// week, the date after that. `joiner` goes between the two, except after a weekday.
-    private static func dayTime(_ date: Date, now: Date, calendar: Calendar, locale: Locale, weekday: (Date, Calendar, Locale) -> String,
-                                joiner: String = " ") -> String {
-        let time = shortClock(date, calendar: calendar, locale: locale)
-        return switch dayOffset(date, now: now, calendar: calendar) {
+    private func dayTime(_ date: Date, _ weekday: @autoclosure () -> String, joiner: String = " ") -> String {
+        let time = shortClock(date)
+        return switch dayOffset(date) {
         case 0: "today" + joiner + time
         case 1: "tomorrow" + joiner + time
-        case 2...6: weekday(date, calendar, locale) + " " + time
-        default: monthDay(date, calendar: calendar, locale: locale) + joiner + time
+        case 2...6: weekday() + " " + time
+        default: monthDay(date) + joiner + time
         }
     }
 
-    private static func style(_ calendar: Calendar, _ locale: Locale) -> Date.FormatStyle {
-        Date.FormatStyle(date: .omitted, time: .omitted, locale: locale, calendar: calendar, timeZone: calendar.timeZone)
-    }
-
     /// ICU emits a narrow no-break space before AM/PM; the design uses a plain space.
-    private static func clean(_ s: String) -> String {
-        s.replacingOccurrences(of: "\u{202F}", with: " ").replacingOccurrences(of: "\u{00A0}", with: " ")
+    private func say(_ date: Date, _ fields: (Date.FormatStyle) -> Date.FormatStyle) -> String {
+        let style = Date.FormatStyle(date: .omitted, time: .omitted, locale: locale, calendar: calendar, timeZone: calendar.timeZone)
+        return date.formatted(fields(style)).replacingOccurrences(of: "\u{202F}", with: " ").replacingOccurrences(of: "\u{00A0}", with: " ")
     }
 }
