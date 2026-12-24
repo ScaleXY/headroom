@@ -99,7 +99,8 @@ public struct WatchAccountPage: View {
                 }
                 .frame(height: 24, alignment: .bottom)
             }
-            Text((now.timeIntervalSince(feed.generatedAt) < 60 ? "Updated just now" : "Updated \(copy.ago(feed.generatedAt))") + (provider.sourceDevice.map { " · \($0)" } ?? ""))
+            // The reading's own age, as on the phone: a Mac may be heard from long after it last read this account.
+            Text("Updated \(copy.ago(provider.readingAt ?? feed.heard(provider)))" + (provider.sourceDevice.map { " · \($0)" } ?? ""))
                 .font(.system(size: 10)).foregroundStyle(.tertiary)
         }
         .padding(.horizontal, 4)

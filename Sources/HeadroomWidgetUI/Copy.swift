@@ -58,7 +58,7 @@ public struct Copy {
     }
 
     /// Nothing has come from the Macs for a while.
-    func isStale(_ date: Date) -> Bool { now.timeIntervalSince(date) > 20 * 60 }
+    func isStale(_ date: Date) -> Bool { now.timeIntervalSince(date) > WidgetFeed.staleAfter }
 }
 
 extension Copy {

@@ -42,9 +42,8 @@ extension AccountsWidgetIntent: FeedIntent {
     static var recommended: [AppIntentRecommendation<Self>] { [] }
 }
 
-/// Timelines that stay right between syncs: an entry every two minutes for half an hour, plus one
-/// at each moment something visibly changes on its own (a reset, a forecast run-out, going stale),
-/// so a 5-hour widget says "Back" at the reset even if the Mac is asleep.
+/// Timelines that stay right between syncs (`WidgetFeed.moments`): each entry draws the feed as it
+/// stands by then, so a 5-hour widget is ready again at the reset even if the Mac is asleep.
 struct FeedTimeline<Intent: FeedIntent>: AppIntentTimelineProvider {
     var relevance: Relevance
 
@@ -52,23 +51,21 @@ struct FeedTimeline<Intent: FeedIntent>: AppIntentTimelineProvider {
 
     /// The gallery previews the user's own feed when there is one.
     func snapshot(for configuration: Intent, in context: Context) async -> FeedEntry {
-        FeedEntry(date: Date(), feed: FeedFile.read() ?? (context.isPreview ? WidgetSamples.feed(.busy) : nil), choice: configuration.choice)
+        FeedEntry(date: Date(), feed: FeedFile.read()?.asOf(Date()) ?? (context.isPreview ? WidgetSamples.feed(.busy) : nil), choice: configuration.choice)
     }
 
     func timeline(for configuration: Intent, in context: Context) async -> Timeline<FeedEntry> {
-        let now = Date(), end = now + 30 * 60, feed = FeedFile.read()
-        var dates = Set(stride(from: now, to: end, by: 120))
-        if let feed {
-            let marks = [feed.generatedAt + 20 * 60, feed.generatedAt + 6 * 3600]
-                + feed.providers.flatMap { [$0.session?.resetsAt, $0.session?.runsOutAt, $0.week?.resetsAt, $0.blockedUntil].compactMap { $0 } }
-            dates.formUnion(marks.filter { $0 > now && $0 < end })
+        let now = Date()
+        // Nothing yet, or not readable (the device hasn't been unlocked since it started): look again soon.
+        guard let feed = FeedFile.read() else {
+            return Timeline(entries: [FeedEntry(date: now, feed: nil, choice: configuration.choice)], policy: .after(now + 15 * 60))
         }
-        let entries = dates.sorted().map { date in
-            var entry = FeedEntry(date: date, feed: feed, choice: configuration.choice)
+        let entries = feed.moments(from: now).map { date in
+            var entry = FeedEntry(date: date, feed: feed.asOf(date), choice: configuration.choice)
             entry.relevance = relevance.of(entry.focus, date)
             return entry
         }
-        return Timeline(entries: entries, policy: .after(end))
+        return Timeline(entries: entries, policy: .after(now + WidgetFeed.timelineLength))
     }
 
     func recommendations() -> [AppIntentRecommendation<Intent>] { Intent.recommended }
