@@ -19,16 +19,17 @@ enum Style {
     func bold(_ s: String) -> String { self == .ansi ? "\u{1B}[1m\(s)\u{1B}[0m" : s }
     func dim(_ s: String) -> String { self == .ansi ? "\u{1B}[2m\(s)\u{1B}[0m" : s }
 
-    static let credit: UInt32 = 0x8CC2FF, muted: UInt32 = 0x8A90A2, blue: UInt32 = 0x6AA8FF, green: UInt32 = 0x5BD68A
-    static let amber: UInt32 = 0xFFC248, rose: UInt32 = 0xFF6982
+    static let credit: UInt32 = 0x8CC2FF, muted: UInt32 = 0x8A90A2, green: UInt32 = 0x5BD68A
+    static let blue = PacingState.plenty.tone(dark: true).text, amber = PacingState.tight.tone(dark: true).text
+    static let rose = PacingState.veryTight.tone(dark: true).text
 }
 
 extension PacingState {
-    var hex: UInt32? { [.plenty: Style.blue, .tight: Style.amber, .veryTight: Style.rose][self] }
+    var hex: UInt32? { self == .onPace ? nil : tone(dark: true).text }
 }
 
 extension SessionLevel {
-    var hex: UInt32? { self == .normal ? nil : self == .amber ? Style.amber : Style.rose }
+    var hex: UInt32? { warning?.hex }
 }
 
 extension WeeklySnapshot {
