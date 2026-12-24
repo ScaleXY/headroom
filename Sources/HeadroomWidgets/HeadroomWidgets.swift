@@ -4,8 +4,8 @@ import SwiftUI
 import WidgetKit
 
 /// The desktop widgets. The app writes `widgets.json` and asks WidgetKit to reload when what a
-/// widget shows changes; between reloads, the timeline steps every couple of minutes so countdowns
-/// and "updated … ago" stay true.
+/// widget shows changes; between reloads, the timeline steps every couple of minutes, and at every reset,
+/// so countdowns, "updated … ago" and what's left stay true (`WidgetFeed.moments`).
 @main
 struct HeadroomWidgetBundle: WidgetBundle {
     var body: some Widget {
@@ -27,14 +27,14 @@ struct FeedProvider: TimelineProvider {
 
     /// The gallery shows your own numbers when Headroom has them, a sample otherwise.
     func getSnapshot(in context: Context, completion: @escaping (FeedEntry) -> Void) {
-        let live = WidgetFeed.read()
+        let live = WidgetFeed.read()?.asOf(Date())
         completion(FeedEntry(date: Date(), feed: live ?? (context.isPreview ? WidgetSamples.feed(.busy) : nil)))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<FeedEntry>) -> Void) {
         let now = Date(), feed = WidgetFeed.read()
-        let entries = (0..<15).map { FeedEntry(date: now.addingTimeInterval(Double($0) * 120), feed: feed) }
-        completion(Timeline(entries: entries, policy: .after(now.addingTimeInterval(30 * 60))))
+        let entries = feed.map { feed in feed.moments(from: now).map { FeedEntry(date: $0, feed: feed.asOf($0)) } } ?? [FeedEntry(date: now, feed: nil)]
+        completion(Timeline(entries: entries, policy: .after(now + WidgetFeed.timelineLength)))
     }
 }
 

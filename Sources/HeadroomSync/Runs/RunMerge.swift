@@ -85,6 +85,8 @@ public struct RunAlertLedger: Codable, Sendable, Hashable {
     public struct Decision: Sendable, Hashable {
         public var due: [Alert] = []
         public var withdraw: [String] = []
+        /// Runs that no longer ask what an alert may have said they do: clear it if it's still showing.
+        public var answered: [String] = []
     }
 
     /// Off until the first look: runs already waiting or finished then were there before this
@@ -100,6 +102,8 @@ public struct RunAlertLedger: Codable, Sendable, Hashable {
     @Lenient public var reopened: Set<String> = []
     /// Needs-input alerts held while you were at the Mac, and when they go out.
     @Lenient public var held: [String: Date] = [:]
+    /// The question each waiting run was last handled for, hashed; none for a Mac that doesn't share the wording.
+    @Lenient public var questions: [String: String] = [:]
 
     /// A finish older than this when it first arrives is old news.
     public static let finishFreshness: TimeInterval = 3600
@@ -121,7 +125,7 @@ public struct RunAlertLedger: Codable, Sendable, Hashable {
         var out = Decision()
         var stillWaiting: Set<String> = [], stillStopped: Set<String> = []
         func post(_ kind: Kind, _ r: RunDigest, at release: Date? = nil) { out.due.append(Alert(kind: kind, run: r, deliverAt: release)) }
-        let asks = primed && needsInput
+        let asks = primed && needsInput, handled = waiting
         for r in runs {
             let fresh = now.timeIntervalSince(r.updatedAt) < Self.finishFreshness && Self.worthWatching(r)
             if !r.isSettled, r.state == .waiting, r.waitReason == .input {
@@ -130,6 +134,14 @@ public struct RunAlertLedger: Codable, Sendable, Hashable {
                 if finished[r.id] != nil { reopened.insert(r.id) }
                 // A quiet Mac can't say the agent is still waiting; it alerts once the Mac is back.
                 guard r.lastSeen == nil else { continue }
+                if let asked = r.question.map({ RunSummaryBuilder.hashedID($0.text) }) {
+                    // Answered and asking something else, all between two syncs: a new episode.
+                    if let last = questions[r.id], last != asked {
+                        waiting.remove(r.id)
+                        if held.removeValue(forKey: r.id) != nil { out.withdraw.append(r.id) }
+                    }
+                    questions[r.id] = asked
+                }
                 let release = r.macActiveAt?.addingTimeInterval(Self.activeHold) ?? .distantPast
                 if waiting.insert(r.id).inserted {
                     // Nothing is held on the first look or with the switch off: the episode is used
@@ -159,7 +171,9 @@ public struct RunAlertLedger: Codable, Sendable, Hashable {
             }
         }
         // Answered (or gone) before a held alert went out: take it back.
-        out.withdraw = held.filter { !stillWaiting.contains($0.key) && $0.value > now }.map(\.key).sorted()
+        out.withdraw = (out.withdraw + held.filter { !stillWaiting.contains($0.key) && $0.value > now }.map(\.key)).sorted()
+        out.answered = handled.subtracting(stillWaiting).sorted()
+        questions = questions.filter { stillWaiting.contains($0.key) }
         held = held.filter { stillWaiting.contains($0.key) && $0.value > now }
         waiting.formIntersection(stillWaiting)
         stopped.formIntersection(stillStopped.union(runs.filter { $0.state == .stopped && $0.lastSeen != nil }.map(\.id)))

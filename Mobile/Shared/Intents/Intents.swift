@@ -1,6 +1,7 @@
 import AppIntents
 import Foundation
 import HeadroomKit
+import HeadroomWidgetUI
 
 // Compiled into the iOS and watchOS apps and both widget extensions, so App Intents metadata is
 // extracted per target. `HEADROOM_APP` marks the app targets, where intents that act really act.
@@ -84,7 +85,7 @@ struct CheckHeadroomIntent: AppIntent {
     var account: AccountEntity?
 
     func perform() async throws -> some IntentResult & ProvidesDialog & ReturnsValue<String> {
-        let feed = FeedFile.read(), text = (account.flatMap { feed?.account($0.id) } ?? feed?.focus).map(sentence) ?? "Headroom hasn't heard from your Mac yet."
+        let feed = FeedFile.read()?.asOf(Date()), text = (account.flatMap { feed?.account($0.id) } ?? feed?.focus).map(sentence) ?? "Headroom hasn't heard from your Mac yet."
         return .result(value: text, dialog: "\(text)")
     }
 

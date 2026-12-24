@@ -114,7 +114,7 @@ extension WidgetFeed {
     /// draw it, else whichever needs watching most for what that widget draws.
     public func focus(for kind: HeadroomWidgetKind, account key: String? = nil) -> WidgetProvider? {
         // Activity charts token logs, which Gemini doesn't have.
-        let shown = kind == .activity ? providers.filter(\.id.hasActivity) : providers
+        let shown = kind == .activity ? providers.filter(\.id.hasActivity) : providers, read = shown.filter(\.hasReading)
         func need(_ p: WidgetProvider) -> Double {
             switch kind {
             case .burn:
@@ -125,7 +125,9 @@ extension WidgetFeed {
                 return p.blockedUntil != nil ? 100 : p.week.map { Double($0.state.rawValue) * 2 + (1 - $0.left) } ?? -1
             }
         }
-        return shown.first { $0.key == key } ?? shown.filter(\.hasReading).max { need($0) < need($1) } ?? shown.first
+        // An account no Mac is signed in to only when there's no other.
+        let live = read.filter { $0.isActive != false }
+        return shown.first { $0.key == key } ?? (live.isEmpty ? read : live).max { need($0) < need($1) } ?? shown.first
     }
 }
 
@@ -137,7 +139,9 @@ struct WidgetContext {
     var family: WidgetFamily
     var p: Palette
 
-    var stale: Bool { copy.isStale(feed.generatedAt) }
+    /// When the Macs that read this account were last heard from.
+    var heard: Date { feed.heard(focus) }
+    var stale: Bool { copy.isStale(heard) }
     var limits: [LimitLine] { focus.otherLimits(copy) }
     var small: Bool { family == .systemSmall }
     var large: Bool { family == .systemLarge }
@@ -162,13 +166,13 @@ private func emptyWidget(_ title: String, _ detail: String?, _ family: WidgetFam
 
 @MainActor
 extension WidgetContext {
-    /// "Updated 2h ago" with an amber dot, when the app hasn't written for a while.
+    /// "2h ago" with an amber dot, when nothing has been heard for a while.
     @ViewBuilder
-    private func staleNote(spacing: CGFloat = 4) -> some View {
-        if stale {
+    private func staleNote(since date: Date? = nil, spacing: CGFloat = 4) -> some View {
+        if case let date = date ?? heard, copy.isStale(date) {
             HStack(spacing: spacing) {
                 Dot(p.stale, 4)
-                Text(copy.ago(feed.generatedAt)).set(8.5, .semibold, p.muted2)
+                Text(copy.ago(date)).set(8.5, .semibold, p.muted2)
             }
         }
     }
@@ -279,7 +283,7 @@ extension WidgetContext {
             }
             Spacer(minLength: 4)
             if let w = provider.week {
-                p.meter(w.state, cells: w.cells, height: 10, dim: stale).frame(width: 74)
+                p.meter(w.state, cells: w.cells, height: 10, dim: copy.isStale(feed.heard(provider))).frame(width: 74)
                 p.number(w.left.percent, 19).frame(width: 46, alignment: .trailing)
             }
             if let s = provider.session, !s.isIdle { p.ring(s.left, p.tone(s.state), width: 2.6).square(20) }
@@ -657,7 +661,7 @@ extension WidgetContext {
                 HeadroomMark(16)
                 p.caps("Accounts", 8.5, p.muted)
                 Spacer()
-                staleNote(spacing: 6)
+                staleNote(since: feed.generatedAt, spacing: 6)
             }
             .padding(.bottom, 8)
             if rows.isEmpty {

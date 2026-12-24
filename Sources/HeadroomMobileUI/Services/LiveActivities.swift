@@ -26,10 +26,14 @@ private let linger: TimeInterval = 15 * 60
 /// The 5-hour session Live Activity: started from the app (or a widget's Track button), updated
 /// whenever the app rebuilds (in the foreground, or woken by a sync), and ended at the reset.
 /// Between updates it stays right on its own: the countdown ticks, and it greys out when stale.
+/// Each call returns once the system has the change: a background wake ends right after, and the
+/// next call must find what this one left.
 @MainActor
 public final class LiveActivityController {
     private typealias Session = Activity<SessionActivityAttributes>
     private var alerted: [String: SessionLevel] = [:]
+    /// Account → the reset of the session a person stopped tracking: not started again by itself.
+    private var stopped: [String: Date] = [:]
 
     public init() {}
 
@@ -41,22 +45,28 @@ public final class LiveActivityController {
               let state = SessionActivityState.from(p, generatedAt: feed.generatedAt) else { return }
         _ = try? Session.request(attributes: SessionActivityAttributes(accountID: accountID, provider: p.id, shortLabel: p.name), content: content(state))
         alerted[accountID] = state.level
+        stopped[accountID] = nil
     }
 
-    public func stop(_ accountID: String) {
-        for id in Session.activities.filter({ $0.attributes.accountID == accountID }).map(\.id) { Task { await Session.end(id) } }
+    public func stop(_ accountID: String) async {
+        for activity in Session.activities where activity.attributes.accountID == accountID {
+            stopped[accountID] = activity.content.state.resetsAt
+            await Session.end(activity.id)
+        }
     }
 
     /// Brings every running activity up to date, ends the ones whose session is over, and (when
     /// asked, in the foreground) starts one for each account with a session running.
-    public func sync(_ feed: WidgetFeed, autoStart: Bool) {
+    public func sync(_ feed: WidgetFeed, autoStart: Bool) async {
         for activity in Session.current {
             let id = activity.id, account = activity.attributes.accountID
-            guard let p = feed.account(account), let state = SessionActivityState.from(p, generatedAt: feed.generatedAt), state.resetsAt > Date() else {
-                var final = activity.content.state
-                final.used = 0; final.level = .normal; final.outlook = .idle; final.updatedAt = Date()
-                let content = ActivityContent(state: final, staleDate: nil), gone = max(Date(), final.resetsAt) + linger
-                Task { await Session.end(id, content, .after(gone)) }
+            guard let p = feed.account(account) else {
+                // Its data was removed from iCloud, or sample data is showing: nothing to say about it.
+                await Session.end(id)
+                continue
+            }
+            guard let state = SessionActivityState.from(p, generatedAt: feed.generatedAt), state.resetsAt > Date() else {
+                await Session.end(id, ActivityContent(state: activity.content.state.over(at: Date()), staleDate: nil), .after(Date() + linger))
                 alerted[account] = nil
                 continue
             }
@@ -67,11 +77,14 @@ public final class LiveActivityController {
                                                    body: "\(state.forecast(Copy(now: Date())))", sound: .default) : nil
             if rings { alerted[account] = state.level }
             let next = content(state)
-            Task { await Session.update(id, next, alert: alert) }
+            await Session.update(id, next, alert: alert)
         }
         guard autoStart else { return }
         for p in feed.providers where p.isActive != false && p.session?.isIdle == false {
-            if let key = p.account { start(key, feed: feed) }
+            guard let key = p.account, let resetsAt = p.session?.resetsAt else { continue }
+            // Reads of one session can put its reset a little apart.
+            if let last = stopped[key], abs(last.timeIntervalSince(resetsAt)) < 600 { continue }
+            start(key, feed: feed)
         }
     }
 
@@ -98,7 +111,7 @@ public final class RunActivityController {
     /// Brings the activity up to date with `runs` (most pressing first). `canStart` while in the
     /// foreground: the only time a new activity may be requested, or one swapped for a more
     /// pressing run.
-    public func sync(_ runs: [RunDigest], enabled: Bool, canStart: Bool, now: Date = Date()) {
+    public func sync(_ runs: [RunDigest], enabled: Bool, canStart: Bool, now: Date = Date()) async {
         let presenter = RunsPresenter(here: now)
         // The Mac publishes progress at least every 5 minutes and a heartbeat every 10 while a run is
         // live: after 20 without an update, iOS shows the activity as stale.
@@ -112,17 +125,17 @@ public final class RunActivityController {
             if let run, run.isLive, enabled {
                 // One at a time: a second one goes, and in the foreground a more pressing run takes over.
                 if kept || (canStart && target?.id != run.id) {
-                    Task { await Run.end(id) }
+                    await Run.end(id)
                 } else {
                     kept = true
                     let next = content(run)
-                    Task { await Run.update(id, next) }
+                    await Run.update(id, next)
                 }
             } else {
                 // Finished: show how it ended for a while. Gone or its Mac quiet: say so, then go.
                 let final = run.map { ActivityContent(state: RunActivityState.from($0, presenter: presenter), staleDate: nil) }
                 let policy = run?.state.isTerminal == true ? ActivityUIDismissalPolicy.after(now + linger) : .immediate
-                Task { await Run.end(id, final, policy) }
+                await Run.end(id, final, policy)
             }
         }
         guard canStart, !kept, let target, ActivityAuthorizationInfo().areActivitiesEnabled else { return }

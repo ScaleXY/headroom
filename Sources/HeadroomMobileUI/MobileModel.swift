@@ -22,6 +22,8 @@ public enum ICloudState: Equatable, Sendable {
     case available
     case noAccount
     case restricted
+    /// Signed in, but iCloud isn't ready (the account may need attention in Settings).
+    case paused
     /// This build carries no iCloud entitlement (a simulator or CI build).
     case unsupported
     case unknown
@@ -97,6 +99,7 @@ public final class MobileModel {
     /// Starts or stops an account's Live Activity (set by the app shell; nil where unsupported).
     @ObservationIgnored public var setTracking: ((String, Bool) -> Void)?
     @ObservationIgnored private let live: (any SyncReading)?
+    @ObservationIgnored private var accountObserver: NSObjectProtocol?
 
     /// `live` is the iCloud mirror, or nil in builds that can't sync (only demo data then).
     public init(live: (any SyncReading)?, prefs: MobilePreferences = MobilePreferences()) {
@@ -115,6 +118,11 @@ public final class MobileModel {
     public func start() {
         reader.start()
         Task { await refreshICloud() }
+        #if canImport(CloudKit)
+        accountObserver = NotificationCenter.default.addObserver(forName: .CKAccountChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { _ = Task { await self?.refreshICloud() } }
+        }
+        #endif
     }
 
     /// Switches between sample data and iCloud.
@@ -131,7 +139,8 @@ public final class MobileModel {
             iCloud = switch try await CKContainer(identifier: SyncContainer.cloudKitIdentifier).accountStatus() {
             case .available: .available
             case .noAccount: .noAccount
-            case .restricted, .temporarilyUnavailable: .restricted
+            case .restricted: .restricted
+            case .temporarilyUnavailable: .paused
             default: .unknown
             }
         } catch {

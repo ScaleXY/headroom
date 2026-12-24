@@ -22,7 +22,7 @@ public struct WatchRootView: View {
             if model.accounts.isEmpty && runs.isEmpty {
                 VStack(spacing: 8) {
                     HeadroomMark(36)
-                    Text(model.reader.loaded ? "Waiting for your Mac" : "Reading from iCloud…").font(.headline)
+                    Text(model.reader.loaded && !model.reader.awaitingImport ? "Waiting for your Mac" : "Reading from iCloud…").font(.headline)
                     Text("Turn on sync in Headroom on your Mac, under Settings → iPhone & Watch.").set(.caption2, .secondary)
                 }
                 .multilineTextAlignment(.center)
@@ -99,7 +99,8 @@ public struct WatchAccountPage: View {
                 }
                 .frame(height: 24, alignment: .bottom)
             }
-            Text((now.timeIntervalSince(feed.generatedAt) < 60 ? "Updated just now" : "Updated \(copy.ago(feed.generatedAt))") + (provider.sourceDevice.map { " · \($0)" } ?? ""))
+            // The reading's own age, as on the phone: a Mac may be heard from long after it last read this account.
+            Text("Updated \(copy.ago(provider.readingAt ?? feed.heard(provider)))" + (provider.sourceDevice.map { " · \($0)" } ?? ""))
                 .font(.system(size: 10)).foregroundStyle(.tertiary)
         }
         .padding(.horizontal, 4)

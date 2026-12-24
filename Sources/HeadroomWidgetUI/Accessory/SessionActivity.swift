@@ -39,6 +39,14 @@ public struct SessionActivityState: Codable, Hashable, Sendable, SessionOutlook 
                                     updatedAt: p.readingAt ?? generatedAt, sourceDevice: p.sourceDevice)
     }
 
+    /// What the activity ends on: the session is back, from now when it came back ahead of its reset.
+    public func over(at now: Date) -> SessionActivityState {
+        var s = self
+        (s.used, s.level, s.outlook, s.runsOutAt, s.leftAtReset) = (0, .normal, .idle, nil, nil)
+        s.resetsAt = min(resetsAt, now)
+        return s
+    }
+
     /// The forecast in a line.
     public func forecast(_ copy: Copy) -> String {
         if resetsAt <= copy.now { return "Session's back · 100% available" }
@@ -65,6 +73,7 @@ public struct SessionActivityView: View {
 
     @Environment(\.calendar) private var calendar
     @Environment(\.locale) private var locale
+    @Environment(\.staticTimers) private var staticTimers
     private let p = Palette(.dark)
     private var copy: Copy { Copy(now: now, calendar: calendar, locale: locale) }
     private var tone: Tone { p.tone(state.state) }
@@ -146,7 +155,10 @@ public struct SessionActivityView: View {
                 Spacer(minLength: 4)
                 week
             }
-            Text("Updated \(copy.ago(state.updatedAt))" + (state.sourceDevice.map { " · \($0)" } ?? "")).set(10, p.muted2)
+            // The system keeps the age counting: the activity itself is only redrawn when a sync wakes the app.
+            let ago = staticTimers ? Text(copy.ago(state.updatedAt))
+                : Text(.currentDate, format: .reference(to: state.updatedAt, allowedFields: [.minute, .hour, .day], maxFieldCount: 1))
+            Text("Updated \(ago)\(state.sourceDevice.map { " · \($0)" } ?? "")").set(10, p.muted2)
         }
         .padding(14)
     }

@@ -50,7 +50,7 @@ private struct ComplicationEntryView: View {
         let second = feed?.providers.filter { $0.hasReading && $0.isActive != false && $0.key != focus?.key }
             .max { ($0.week?.state.rawValue ?? 0) < ($1.week?.state.rawValue ?? 0) }
         ComplicationView(kind: kind, shape: families.first { $0.value == family }?.key ?? .circular, provider: focus,
-                         second: entry.choice.account == nil ? second : nil, generatedAt: feed?.generatedAt, now: entry.date)
+                         second: entry.choice.account == nil ? second : nil, generatedAt: focus.flatMap { feed?.heard($0) }, now: entry.date)
             .environment(\.accessoryTint, mode == .fullColor ? .color : .mono)
             .containerBackground(for: .widget) { Color.clear }
             .widgetURL(URL(string: "headroom://account/\(focus?.key ?? "")"))

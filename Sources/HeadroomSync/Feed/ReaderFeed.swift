@@ -14,6 +14,7 @@ public enum ReaderFeed {
             let hourly = a.bins(edges: presenter.hourEdges)
             var p = presenter.widget(a.paceInput(now: now), hours: hourly, outage: a.outage)
             (p.account, p.email, p.shortLabel, p.sourceDevice, p.isActive) = (a.id, a.email, a.shortLabel, a.sourceDevice, a.isActive)
+            p.heardAt = a.heardAt
             p.hourlyCostUSD = hourly.map(\.dollars.hundredths)
             p.hourly7d = a.bins(edges: week).map(\.tokens)
             p.add(a.history, days: zip(days, a.bins(edges: days)).map { ($0, $1) }, models: topModels(a, since: now.addingTimeInterval(-7 * 86400), now: now), now: now)

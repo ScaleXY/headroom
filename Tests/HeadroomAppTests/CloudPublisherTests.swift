@@ -44,7 +44,7 @@ import Testing
             let reading = LimitReading(provider: p, fetchedAt: at, source: .api,
                                        windows: [LimitWindow(id: "weekly", kind: .weekly, used: used, resetsAt: at.addingTimeInterval(3 * 86400))],
                                        accountKey: account)
-            model.faults[p] = FaultMachine(provider: p, lastGood: reading)
+            model.faults[p] = FaultMachine(lastGood: reading)
             model.history.record(reading, now: at)
         }
 

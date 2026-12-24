@@ -58,6 +58,9 @@ public struct MergedAccount: Identifiable, Sendable {
     public var isActive: Bool
     /// The newest word from any Mac about this account.
     public var updatedAt: Date
+    /// When the Macs signed in to this account were last heard from; without one, when it was last
+    /// reported. Another account's Mac being awake says nothing about this one.
+    public var heardAt: Date?
 
     /// What the Mac's `AppModel.paceInput(_:)` builds for this account, from the merged parts.
     public func paceInput(now: Date) -> PaceInput {
@@ -115,7 +118,7 @@ public struct SyncSnapshot: Sendable {
     public var devices: [DeviceInfo] = []
     public var unreadable: Int = 0
     public var tooNew: Int = 0
-    /// The newest heartbeat from any Mac.
+    /// The newest word from any Mac: a heartbeat, a reading or activity.
     public var lastHeard: Date?
     /// Agent runs from every Mac that syncs them, most pressing first (`RunMerge`).
     public var runs: [RunDigest] = []

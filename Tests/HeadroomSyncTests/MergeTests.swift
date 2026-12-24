@@ -129,6 +129,81 @@ import Testing
         #expect(a.fault != nil)
     }
 
+    @Test func aFaultThatHasntMovedStaysWhileItsMacIsHeardFrom() {
+        // A missing CLI is retried hourly: the record is 50 minutes old, the heartbeat 2.
+        let old = now.addingTimeInterval(-50 * 60), beat = now.addingTimeInterval(-120)
+        var r = SyncRecords()
+        r.devices = [device("A", current: ["claude": "claude-a"], seen: beat)]
+        r.live = [live("A", reading(0.5, at: old), fault: .cliMissing, updated: old)]
+        #expect(AccountReader(now: now).read(r).accounts[0].fault == .cliMissing)
+        // Another Mac, locked for an hour but there, still reads the account: no fault to show.
+        r.devices.append(device("B", current: ["claude": "claude-a"], seen: beat))
+        r.live[0].updatedAt = now
+        r.live.append(live("B", reading(0.4, at: old), updated: old))
+        #expect(AccountReader(now: now).read(r).accounts[0].fault == nil)
+    }
+
+    @Test func aReadingCountsAsHearingFromItsMac() {
+        // The device record moves every ten minutes; a reading lands in between.
+        var r = SyncRecords()
+        r.devices = [device("A", current: ["claude": "claude-a"], seen: now.addingTimeInterval(-540))]
+        r.live = [live("A", reading(0.8, at: now.addingTimeInterval(-30)))]
+        let s = AccountReader(now: now).read(r)
+        #expect(s.lastHeard == now.addingTimeInterval(-30) && s.devices[0].lastSeenAt == now.addingTimeInterval(-30))
+        // "Asleep since" stays when it said so.
+        r.devices[0].payload.state = .sleeping
+        #expect(AccountReader(now: now).read(r).devices[0].lastSeenAt == now.addingTimeInterval(-540))
+    }
+
+    @MainActor @Test func anAccountIsOnlyAsFreshAsTheMacsSignedInToIt() {
+        let gone = now.addingTimeInterval(-2 * 86400)
+        var r = SyncRecords()
+        r.devices = [device("A", current: ["claude": "claude-a"], seen: gone), device("B", current: ["claude": "claude-b"])]
+        r.live = [live("A", reading(0.5, at: gone)), live("B", reading(0.2, at: now, key: "claude-b"), key: "claude-b")]
+        let feed = ReaderFeed.build(AccountReader(now: now).read(r), now: now)
+        #expect(feed.generatedAt == now)
+        #expect(feed.account("claude:claude-a")?.heardAt == gone)
+        #expect(feed.account("claude:claude-b")?.heardAt == now)
+    }
+
+    @Test func aProviderTurnedOffOnItsOnlyMacGoesInactiveAtOnce() {
+        var r = SyncRecords()
+        r.devices = [device("A")]
+        r.live = [live("A", reading(0.5, at: now.addingTimeInterval(-3600)))]
+        #expect(AccountReader(now: now).read(r).accounts[0].isActive)
+        r.devices[0].payload.enabledProviders = [.codex]
+        #expect(!AccountReader(now: now).read(r).accounts[0].isActive)
+        // An older Mac that doesn't say keeps the week's grace.
+        r.devices[0].payload.enabledProviders = []
+        #expect(AccountReader(now: now).read(r).accounts[0].isActive)
+    }
+
+    @Test func activityAloneSaysWhenAnAccountWasLastSeen() {
+        var r = SyncRecords()
+        r.activity = day("A", [slot(-2, 100)])
+        #expect(AccountReader(now: now).read(r).accounts[0].updatedAt == now)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aNonsenseWindowLengthDoesntHangTheReader() {
+        var r = reading(0.9, at: now.addingTimeInterval(-86400), resetsAt: .distantPast), h = AccountHistory()
+        r.windows[1].duration = 0.000_001
+        let rolled = AccountReader.rollOver(r, history: &h, now: now)
+        #expect(rolled.projected && rolled.reading.weekly?.used == 0)
+    }
+
+    @MainActor @Test func widgetsPreferAnAccountSomeMacIsSignedInTo() {
+        var tight = WidgetProvider(id: .codex), calm = WidgetProvider(id: .claude)
+        let burn = WidgetBurn(perHour: nil, averagePerHour: nil, lastingPerHour: nil)
+        func week(_ left: Double, _ state: PacingState) -> WidgetWeek {
+            WidgetWeek(caption: "", left: left, state: state, multiple: nil, cells: 1, caret: nil, resetsAt: now, hourglass: false, verdictTitle: "",
+                       verdict: "", burn: burn, chart: nil)
+        }
+        (tight.account, tight.isActive, tight.week) = ("codex:old", false, week(0.03, .veryTight))
+        (calm.account, calm.isActive, calm.week) = ("claude:me", true, week(0.8, .plenty))
+        #expect(WidgetFeed(generatedAt: now, providers: [tight, calm]).focus?.key == "claude:me")
+        #expect(WidgetFeed(generatedAt: now, providers: [tight]).focus?.key == "codex:old")
+    }
+
     @Test func aWeekPastItsResetRollsOverByTheClock() {
         var r = SyncRecords()
         let reset = now.addingTimeInterval(-3600)
