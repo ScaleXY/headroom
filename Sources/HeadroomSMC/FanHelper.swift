@@ -6,9 +6,12 @@ import Security
 ///   `curve` + `min`, `max` (°C, doubles), `sensor` (a FanSensor; default if missing or unknown)
 ///                                          take the fans and follow this curve
 ///   `release`                              give the fans back to macOS
-/// Each gets a reply; an `error` string in it means it didn't take.
+/// Each gets a reply with the helper's `version`; an `error` string in it means it didn't take.
 /// The helper gives the fans back on its own as soon as the app's connection goes away.
 public enum FanHelper {
+    /// Raised when a new app must not keep using the helper of an older one, still running after an
+    /// update. 0.11.0's sends none (reads as 0), and never moves the fans after the first request.
+    public static let version: UInt64 = 1
     public static let label = "com.scalexy.headroom.fan"
     public static let machService = label
     public static let plistName = "\(label).plist"

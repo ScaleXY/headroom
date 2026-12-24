@@ -17,8 +17,9 @@ let holdingMarker = "/var/run/\(FanHelper.label).holding"
 @MainActor
 final class Controller {
     static let interval: TimeInterval = 2
-    /// Full speed must come by this temperature (°C); the app offers up to 95.
-    static let highestMaxTemp: Double = 100
+    /// Ticks macOS keeps the fans for (a minute) after they couldn't be set. Trying again at once
+    /// would take them from it over and over, each time for the seconds a takeover may last.
+    static let ticksAfterFailure = 30
 
     private let thermals: Thermals
     private var governor: FanGovernor?
@@ -26,57 +27,74 @@ final class Controller {
     private var owner: xpc_connection_t?
     private var timer: (any DispatchSourceTimer)?
     private var holding = false
+    private var ticksToSkip = 0
 
     init(thermals: Thermals) {
         self.thermals = thermals
         if FileManager.default.fileExists(atPath: holdingMarker) {
             log.notice("previous run held the fans; releasing")
-            release()
+            holding = true
         }
-        exitWhenIdle()
+        letGo()
     }
 
     func follow(_ curve: FanCurve, sensor: FanSensor, for peer: xpc_connection_t) -> String? {
         guard curve.isValid else { return "The min temperature must be below the max." }
         // The curve comes from the app's preferences, which anything running as the user can rewrite:
         // a max no chip reaches would hold the fans near their lowest speed however hot it gets.
-        guard curve.maxTemp <= Self.highestMaxTemp else { return "The max temperature is too high." }
+        guard curve.maxTemp <= FanCurve.highestMaxTemp else { return "The max temperature is too high." }
         guard thermals.fanCount > 0 else { return "This Mac has no fans." }
         owner = peer
         self.sensor = sensor
         if governor == nil { governor = FanGovernor(curve: curve) } else { governor?.curve = curve }
-        if timer == nil {
-            // A dispatch timer: under `dispatchMain()` no run loop turns, so a `Timer` would never fire.
-            let ticks = DispatchSource.makeTimerSource(queue: .main)
-            ticks.schedule(deadline: .now() + Self.interval, repeating: Self.interval)
-            ticks.setEventHandler { MainActor.assumeIsolated { _ = self.tick() } }
-            ticks.activate()
-            timer = ticks
-        }
-        return tick()
+        ticksToSkip = 0
+        startTicking()
+        let problem = tick()
+        // The app shows this and asks again when the user does; until then macOS keeps the fans.
+        if problem != nil { governor = nil }
+        return problem
+    }
+
+    private func startTicking() {
+        guard timer == nil else { return }
+        // A dispatch timer: under `dispatchMain()` no run loop turns, so a `Timer` would never fire.
+        let ticks = DispatchSource.makeTimerSource(queue: .main)
+        ticks.schedule(deadline: .now() + Self.interval, repeating: Self.interval)
+        ticks.setEventHandler { MainActor.assumeIsolated { _ = self.tick() } }
+        ticks.activate()
+        timer = ticks
     }
 
     /// The owner let go or went away.
     func stop(for peer: xpc_connection_t) {
         guard owner.map({ $0 === peer }) ?? false else { return }
         owner = nil
+        letGo()
+    }
+
+    /// Gives the fans back, on every tick until macOS has them, then stops ticking.
+    private func letGo() {
         governor = nil
+        if holding { release() }
+        if holding { return startTicking() }
         timer?.cancel()
         timer = nil
-        if holding { release() }
         exitWhenIdle()
     }
 
     /// Shutdown, or the app unregistered the helper.
     func terminate() -> Never {
-        if holding { release() }
-        exit(0)
+        for _ in 0..<20 where holding {
+            release()
+            if holding { Thread.sleep(forTimeInterval: 0.1) }
+        }
+        exit(holding ? 1 : 0)  // 1: launchd starts it again, and the marker has it hand them back
     }
 
     /// Nothing to do until the app asks again, and launchd starts the helper when it does.
     private func exitWhenIdle() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
-            MainActor.assumeIsolated { if self.owner == nil { exit(0) } }
+            MainActor.assumeIsolated { if self.owner == nil, !self.holding { exit(0) } }
         }
     }
 
@@ -98,6 +116,7 @@ final class Controller {
             error = "Unknown request."
         }
         if let reply = xpc_dictionary_create_reply(message) {
+            xpc_dictionary_set_uint64(reply, "version", FanHelper.version)
             if let error { xpc_dictionary_set_string(reply, "error", error) }
             xpc_connection_send_message(peer, reply)
         }
@@ -105,8 +124,14 @@ final class Controller {
 
     @discardableResult
     private func tick() -> String? {
-        guard var governor else { return nil }
-        let level = governor.tick(temperature: thermals.temperature(sensor))
+        guard var governor else { letGo(); return nil }
+        if ticksToSkip > 0 {
+            ticksToSkip -= 1
+            if holding { release() }
+            return nil
+        }
+        let now = thermals.temperatures(sensor)
+        let level = governor.tick(temperature: now.followed, hottestAverage: now.hottestAverage)
         self.governor = governor
         guard let level else { if holding { release() }; return nil }
         do {
@@ -120,12 +145,14 @@ final class Controller {
         } catch {
             log.error("fan write failed: \(String(describing: error), privacy: .public)")
             release()
+            ticksToSkip = Self.ticksAfterFailure
             return "Couldn't set the fan speed (\(error))."
         }
     }
 
+    /// Still `holding` afterwards when it didn't take; whoever ticks next tries again.
     private func release() {
-        thermals.release()
+        guard thermals.release() else { return log.error("couldn't hand the fans back; trying again") }
         try? FileManager.default.removeItem(atPath: holdingMarker)
         holding = false
     }

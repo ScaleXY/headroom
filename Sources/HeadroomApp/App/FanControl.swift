@@ -24,6 +24,9 @@ final class FanControl {
     private let service = SMAppService.daemon(plistName: FanHelper.plistName)
     private let reader = Reader()
     private var connection: xpc_connection_t?
+    /// How often an older version's helper may be sent away. A few times, not for ever: another copy
+    /// of Headroom may be the one that installed it.
+    private var helperRestartsLeft = 3
     private var approvalPoll: Timer?
     private var readoutTimer: Timer?
     private(set) var state: State = .off
@@ -152,9 +155,19 @@ final class FanControl {
                     self.set(.failed(String(cString: error)))
                 } else {
                     self.set(.on)
+                    if xpc_dictionary_get_uint64(reply.object, "version") < FanHelper.version { self.replaceHelper() }
                 }
             }
         }
+    }
+
+    /// After an update the previous version's helper is still running, and stays while anyone uses it.
+    /// Let go, it exits within seconds, and `connect`'s handler hands the curve to the new one.
+    private func replaceHelper() {
+        guard helperRestartsLeft > 0 else { return }
+        let message = xpc_dictionary_create_empty()
+        xpc_dictionary_set_string(message, "op", "release")
+        xpc_connection_send_message(connect(), message)
     }
 
     private func connect() -> xpc_connection_t {
@@ -171,6 +184,7 @@ final class FanControl {
                 guard let self, let connection = self.connection, connection === weak.object else { return }
                 if event.object === XPC_ERROR_CONNECTION_INTERRUPTED {
                     // The helper restarted (and gave the fans back): hand it the curve again.
+                    self.helperRestartsLeft -= 1
                     if self.settings.fanActive { self.sendCurve() }
                 } else if event.object === XPC_ERROR_CONNECTION_INVALID {
                     self.connection = nil
