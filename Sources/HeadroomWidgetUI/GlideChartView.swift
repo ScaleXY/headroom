@@ -132,7 +132,9 @@ public struct GlideChartView: View {
     /// The other limits' lines, thin and quiet, each named at its end.
     private func ghosts(_ now: CGPoint, _ end: CGPoint) -> some View {
         Each(extras?.ghosts ?? []) { _, ghost in
-            let points = curve(past(ghost.points.map { WidgetPoint(t: $0.t, u: $0.used) }))
+            // Rounded as the feed rounds the main line, so both lines keep the readings of the same moments.
+            let readings = ghost.points.map { WidgetPoint(t: $0.t, u: $0.used).reading }
+            let points = place(readings.past(chart.nowT).thinned(hours: chart.hours))
             if let last = points.last {
                 Path { Self.smooth(points, &$0) }.stroke(p.ink(0.45), 1.35, round: true)
                 Circle().fill(p.ink(0.62)).square(4.4).position(last)
@@ -164,27 +166,12 @@ public struct GlideChartView: View {
 
     // MARK: Runs
 
-    private func past(_ points: [WidgetPoint]) -> [WidgetPoint] { points.filter { $0.t >= 0 && $0.t <= chart.nowT + 0.01 } }
-
-    /// Where `points` go: no two closer than a 56th of the window, the last always kept.
-    private func curve(_ points: [WidgetPoint]) -> [CGPoint] {
-        var kept: [WidgetPoint] = []
-        for (i, p) in points.enumerated() where i == points.count - 1 || kept.last.map({ p.t - $0.t >= chart.hours / 56 }) ?? true { kept.append(p) }
-        return kept.map { CGPoint(x($0.t), y(1 - $0.u)) }
-    }
+    private func place(_ points: [GlideModel.Point]) -> [CGPoint] { points.map { CGPoint(x($0.t), y(1 - $0.used)) } }
 
     /// History split into runs at resets and at sleep gaps, in view coordinates; at least one, ending now.
     private var runs: [[CGPoint]] {
-        let points = past(chart.points), now = CGPoint(x(chart.nowT), y(points.last.map { 1 - $0.u } ?? chart.endRemaining))
-        var split: [[WidgetPoint]] = []
-        for p in points {
-            if let last = split.last?.last, p.refill != true, p.t - last.t <= min(2.0, chart.hours / 6) || abs(p.u - last.u) < 0.005 {
-                split[split.count - 1].append(p)
-            } else {
-                split.append([p])
-            }
-        }
-        var runs = split.isEmpty ? [[CGPoint(0, top), now]] : split.map(curve)
+        let points = chart.readings.past(chart.nowT), now = CGPoint(x(chart.nowT), y(points.last.map { 1 - $0.used } ?? chart.endRemaining))
+        var runs = points.isEmpty ? [[CGPoint(0, top), now]] : points.runs(hours: chart.hours).map(place)
         if let last = runs.last?.last, abs(last.x - now.x) > 0.5 { runs[runs.count - 1].append(now) }
         return runs
     }
@@ -249,21 +236,10 @@ public struct GlideChartView: View {
     /// Hour lines every 4 hours for a day-long trail (every hour for 5), day lines for a week,
     /// week lines for a month.
     private var axis: (lines: [Double], labels: [Label]) {
-        let calendar = Calendar.current, start = chart.start
-        func date(_ h: Double) -> Date { start.addingTimeInterval(h * 3600) }
-        func hour(_ d: Date) -> Double { d.timeIntervalSince(start) / 3600 }
-        func text(_ h: Double, _ format: Date.FormatStyle) -> String { date(h).formatted(format).uppercased() }
-        if hours <= 30 {
-            let step: Double = hours <= 12 ? 1 : 4, first = hour(calendar.dateInterval(of: .hour, for: start)?.end ?? start)
-            let past = Double(calendar.component(.hour, from: date(first))).truncatingRemainder(dividingBy: step)
-            let lines = stride(from: first + (step - past).truncatingRemainder(dividingBy: step), to: hours - 0.4, by: step).filter { $0 > 0.4 }
-            return (lines, lines.map { ($0, text($0, .dateTime.hour()), false) })
-        }
-        let monthly = hours > 240, end = date(hours)
-        let midnight = calendar.nextDate(after: start, matching: DateComponents(hour: 0, minute: 0), matchingPolicy: .nextTime)
-        let lines = sequence(first: midnight ?? end) { calendar.date(byAdding: .day, value: monthly ? 7 : 1, to: $0) }
-            .prefix { $0 < end }.map(hour).filter { $0 > 0.01 }
-        let bounds = [0] + lines + [hours]
+        func text(_ hour: Double, _ format: Date.FormatStyle) -> String { (chart.start + hour * 3600).formatted(format).uppercased() }
+        let lines = GlideGrid.lines(from: chart.start, hours: hours, calendar: .current, margin: 0.4)
+        if hours <= GlideGrid.hourly { return (lines, lines.map { ($0, text($0, .dateTime.hour()), false) }) }
+        let monthly = hours > GlideGrid.weekly, bounds = [0] + lines + [hours]
         return (lines, zip(bounds, bounds.dropFirst()).filter { $1 - $0 >= (monthly ? 72 : 12) }.map { from, to in
             let name = text(from + 0.5, monthly ? .dateTime.month(.abbreviated).day() : .dateTime.weekday(.abbreviated))
             return ((from + to) / 2, name.replacingOccurrences(of: ".", with: ""), chart.nowT >= from && chart.nowT < to)

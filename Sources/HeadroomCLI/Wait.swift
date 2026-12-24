@@ -86,7 +86,7 @@ enum WaitCommand {
         default: "an outage"
         }
         guard let until = b.until else { return "\(provider.displayName): \(what)" }
-        return "\(what) · \(TimeFormat.shortClock(until, calendar: .current, locale: .current)) (\(now.age(until)))"
+        return "\(what) · \(Summary(style: .plain, now: now).shortClock(until)) (\(now.age(until)))"
     }
 
     private static func timeout(_ flag: String?) throws(Failure) -> TimeInterval {

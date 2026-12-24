@@ -345,7 +345,7 @@ extension RunView {
         var plain: [RunLanesModel.Tick] = []
         var next = p.calendar.dateInterval(of: unit, for: start)?.end
         while let h = next, h < end {
-            plain.append(.init(label: unit == .day ? TimeFormat.weekdayShort(h, calendar: p.calendar, locale: p.locale) : clock(h), at: at(h)))
+            plain.append(.init(label: unit == .day ? p.weekdayShort(h) : clock(h), at: at(h)))
             // Days step by the calendar: 24 hours on from midnight isn't midnight when the clocks change.
             next = p.calendar.date(byAdding: unit, value: unit == .day ? hours / 24 : hours, to: h) ?? h.addingTimeInterval(Double(hours) * 3600)
         }

@@ -63,23 +63,22 @@ final class Notifier {
     /// Looks at every provider's current state and posts what's new.
     func evaluate(_ inputs: [PaceInput], presenter: Presenter) {
         guard Self.available, NotificationKind.limits.contains(where: settings.notifies) else { return }
-        let now = presenter.now, calendar = presenter.calendar, locale = presenter.locale
+        let now = presenter.now
         for input in inputs {
             guard let reading = input.reading else { continue }
             let p = input.provider, name = p.displayName
 
             // 5-hour session.
-            let status = SessionStatus(window: reading.session, now: now, policy: presenter.policy)
+            let status = input.session(now: now, policy: presenter.policy)
             if let s = status, let resetsAt = s.resetsAt, resetsAt > now {
-                let event = "\(p.rawValue).\(Self.stamp(resetsAt, every: 600))", clock = TimeFormat.clock(resetsAt, calendar: calendar, locale: locale)
+                let event = "\(p.rawValue).\(Self.stamp(resetsAt, every: 600))", clock = presenter.clock(resetsAt)
                 if s.level == .blocked {
                     post(Alert(kind: .sessionLimit, id: "limit.\(event)", title: "\(name): 5-hour limit reached",
                                body: "Back at \(clock), in \(Presenter.hoursMinutes(resetsAt.timeIntervalSince(now))).", sound: true))
                 } else if s.level >= .amber {
-                    let out = SessionForecast(window: reading.session, samples: input.samples[LimitWindow.sessionID()] ?? [], now: now).runsOutAt
-                        .map { " At this rate it runs out around \(TimeFormat.shortClock($0, calendar: calendar, locale: locale))." }
-                    post(Alert(kind: .sessionWarning, id: "warn.\(event)", title: "\(name): 5-hour session \(presenter.percent(s.used)) used",
-                               body: "\(presenter.percent(s.remaining)) left · resets \(clock)." + (out ?? ""), sound: true))
+                    let out = s.runsOutAt.map { " At this rate it runs out around \(presenter.shortClock($0))." }
+                    post(Alert(kind: .sessionWarning, id: "warn.\(event)", title: "\(name): 5-hour session \(s.used.percent) used",
+                               body: "\(s.left.percent) left · resets \(clock)." + (out ?? ""), sound: true))
                 }
             }
             // A session that warned or blocked has reset.
@@ -91,34 +90,32 @@ final class Notifier {
 
             // The week turning tight, and the limit of the model in use when it leads the card.
             if let stack = input.stack(now: now, policy: presenter.policy) {
-                Self.tightAlerts(stack, now: now, calendar: calendar, locale: locale).forEach(post)
+                Self.tightAlerts(stack, presenter).forEach(post)
             }
 
             // Reset credits lapsing within two days.
             for exp in reading.resetCredits.compactMap(\.expiresAt) where exp > now && exp.timeIntervalSince(now) < 48 * 3600 {
                 post(Alert(kind: .creditsExpiring, id: "credit.\(p.rawValue).\(Int(exp.timeIntervalSince1970))", title: "\(name): a reset credit lapses soon",
-                           body: "It expires \(TimeFormat.shortDayTime(exp, now: now, calendar: calendar, locale: locale)). Headroom never redeems one for you."))
+                           body: "It expires \(presenter.shortDayTime(exp)). Headroom never redeems one for you."))
             }
         }
     }
 
     /// What a reading has to say about limits getting tight. A limit on a model you're not using
     /// says nothing, and neither does anything that's already used up.
-    nonisolated static func tightAlerts(_ stack: LimitStack, now: Date, calendar: Calendar, locale: Locale) -> [Alert] {
-        func alert(_ e: LimitStack.Entry, _ limit: String, _ title: String, _ v: Verdict) -> Alert {
-            Alert(kind: .weeklyTight, id: "week.\(stack.provider.rawValue).\(limit)\(stamp(e.analysis.resetsAt, every: 3600)).\(e.state.rawValue)",
+    nonisolated static func tightAlerts(_ stack: LimitStack, _ presenter: Presenter) -> [Alert] {
+        func alert(_ e: PacingAnalysis, _ limit: String, _ title: String, _ v: Verdict) -> Alert {
+            Alert(kind: .weeklyTight, id: "week.\(stack.provider.rawValue).\(limit)\(stamp(e.resetsAt, every: 3600)).\(e.state.rawValue)",
                   title: "\(stack.provider.displayName): \(title)", body: v.primary)
         }
         var out: [Alert] = []
         if let week = stack.broad, week.state >= .tight, !week.isOut {
-            out.append(alert(week, "", "\(week.state.title.lowercased()) this \(week.window.isMonthly ? "month" : "week")",
-                             VerdictWriter.verdict(for: week.analysis, window: week.window, now: now, calendar: calendar, locale: locale, state: week.state)))
+            out.append(alert(week, "", "\(week.state.title.lowercased()) this \(week.period)", presenter.verdict(for: week)))
         }
         let lead = stack.lead
         // A paused session has its own alert; the verdict would only repeat it.
-        if lead.isScoped, lead.window.isActive, lead.state >= .tight, !lead.isOut, !stack.isSessionBlocked {
-            out.append(alert(lead, "\(lead.window.id).", "\(lead.window.shortLabel) is \(lead.state.title.lowercased())",
-                             VerdictWriter.verdict(for: stack, now: now, calendar: calendar, locale: locale)))
+        if lead.isScoped, lead.isActive, lead.state >= .tight, !lead.isOut, !stack.isSessionBlocked {
+            out.append(alert(lead, "\(lead.id).", "\(lead.shortLabel) is \(lead.state.title.lowercased())", presenter.verdict(for: stack)))
         }
         return out
     }

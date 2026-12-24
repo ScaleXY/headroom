@@ -29,7 +29,7 @@ extension Canvas {
         tile(m.provider, in: CGRect(x, y + 4, 26, 26))
         let cost = Text(NumberFormat.dollars(micros: m.micros, style: .precise), F.tab(19, 700), t.ink, kern: -0.475)
         let rates = Text("at API rates", F.sf(10.5, 500), t.muted), name = Text(m.provider.displayName, F.sf(15, 650), t.ink, kern: -0.075)
-        let sub = Text(NumberFormat.tokens(m.shownTokens(mode)) + (mode.includesCachedReads ? " tokens" : " new tokens"), F.tab(11.5, 500), t.muted)
+        let sub = Text(m.tokensText(mode), F.tab(11.5, 500), t.muted)
         let left = x + 26 + 9
         draw(cost, x: right, mid: y + 10, align: .right)
         draw(rates, x: right, mid: y + 27, align: .right)
@@ -118,17 +118,13 @@ extension Canvas {
 
     // MARK: Composition
 
-    /// One bar of every token class's share, each at least 4 wide at the widest's expense, then the key in three columns: a
-    /// swatch and the class's name over its tokens and share.
+    /// One bar of every token class's share, then the key in three columns: a swatch and the class's name over its tokens and share.
     private func composition(_ parts: [TokenPart], _ p: Provider) {
-        let shown = parts.filter { $0.tokens > 0 }, bar = CGRect(x, y, w, 6), avail = w - CGFloat(shown.count - 1) * 2
-        var widths: [CGFloat] = shown.map { $0.share > 0 ? max(4, $0.share * avail) : 0 }
-        let excess = widths.reduce(0, +) - avail
-        if excess > 0, let widest = widths.indices.max(by: { widths[$0] < widths[$1] }) { widths[widest] = max(0, widths[widest] - excess) }
+        let shown = parts.filter { $0.tokens > 0 }, bar = CGRect(x, y, w, 6)
         if shown.isEmpty { ctx?.fill(rounded(bar, 3), t.tint(0.06, 0.05)) }
         ctx?.clipped(to: rounded(bar, 3)) {
             var x = bar.minX
-            for (part, width) in zip(shown, widths) where width > 0 {
+            for (part, width) in zip(shown, shown.widths(room: w - CGFloat(shown.count - 1) * 2)) where width > 0 {
                 ctx?.fill(CGRect(x, bar.minY, width, 6), color(part, p))
                 x += width + 2
             }

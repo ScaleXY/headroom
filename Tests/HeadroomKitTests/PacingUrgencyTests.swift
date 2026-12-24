@@ -17,20 +17,20 @@ struct PacingUrgencyTests {
 
     @Test func sessionStatus() {
         let w = LimitWindow(id: "session", kind: .session, used: 0.84, resetsAt: now.addingTimeInterval(48 * 60))
-        let s = try! #require(SessionStatus(window: w, now: now))
+        let s = try! #require(SessionForecast(window: w, now: now))
         #expect(s.level == .amber)
-        #expect(s.showsBanner)
-        #expect(abs(s.remaining - 0.16) < 1e-9)
-        #expect(abs((s.countdown ?? 0) - 48 * 60) < 0.001)
+        #expect(s.level >= .amber)
+        #expect(abs(s.left - 0.16) < 1e-9)
+        #expect(abs(s.timeLeft - 48 * 60) < 0.001)
         #expect(s.title == "5-hour session getting tight")
-        #expect(SessionStatus(window: PT.weekly(used: 0.1, resetsAt: now), now: now) == nil)
+        #expect(SessionForecast(window: PT.weekly(used: 0.1, resetsAt: now), now: now) == nil)
         // A session whose reset has passed reads as fresh.
         let stale = LimitWindow(id: "session", kind: .session, used: 1, resetsAt: now.addingTimeInterval(-60))
-        #expect(SessionStatus(window: stale, now: now)?.level == .normal)
+        #expect(SessionForecast(window: stale, now: now)?.level == .normal)
     }
 
-    func session(_ used: Double) -> SessionStatus {
-        SessionStatus(level: SessionLevel(used: used), used: used, resetsAt: now.addingTimeInterval(3600), countdown: 3600)
+    func session(_ used: Double) -> SessionForecast {
+        SessionForecast(level: SessionLevel(used: used), used: used, resetsAt: now.addingTimeInterval(3600), now: now)
     }
 
     @Test func headlineOrder() {
@@ -40,7 +40,7 @@ struct PacingUrgencyTests {
         let weekly = UrgencyInput(provider: .claude, pacing: .veryTight, session: session(0.95), weeklyExhausted: true, weeklyResetsAt: now)
         #expect(UrgencyResolver.headline(weekly) == .blocked(reason: .weekly, until: now))
 
-        let cap = UrgencyInput(provider: .claude, pacing: .onPace, session: session(0.2), blockedCaps: [.init(label: "Fable", resetsAt: nil)])
+        let cap = UrgencyInput(provider: .claude, pacing: .onPace, session: session(0.2), blockedCaps: [LimitWindow(id: "fable", kind: .modelWeekly, label: "Fable", used: 1, resetsAt: nil)])
         #expect(UrgencyResolver.headline(cap) == .blocked(reason: .modelCap("Fable"), until: nil))
 
         let outage = UrgencyInput(provider: .codex, pacing: .onPace, majorOutage: "Codex major outage")

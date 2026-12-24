@@ -158,7 +158,7 @@ enum RenderCommand {
 struct PopoverPage {
     let t: Theme
 
-    static var demoFeed: WidgetFeed { WidgetFeedBuilder(now: now).build(mockups, presenter: Presenter(now: now), buckets: UsageBuckets()) }
+    static var demoFeed: WidgetFeed { Presenter(now: now).feed(mockups, buckets: UsageBuckets()) }
 
     /// A whole popover: window, header, `content` and footer.
     @MainActor struct Popover {
@@ -374,9 +374,8 @@ struct PopoverPage {
     /// Past weeks for the demo, with the 5-hour sessions count from the demo sessions.
     private func demoPastWeeks(_ providers: [Provider], collecting: Bool = false) -> [PastWeeksModel] {
         Demo.pastWeeks(collecting: collecting).filter { providers.contains($0.provider) }.map { m in
-            guard !m.collecting, let hit = HistoryPresenter.sessionsHit(Demo.sessionHistory(m.provider, now: now), now: now) else { return m }
+            guard !m.collecting, let hit = Presenter(now: now).sessionsHit(Demo.sessionHistory(m.provider, now: now)) else { return m }
             var m = m
-            m.sessionsHit = hit
             m.chips = [m.chips[0], hit.chip]
             return m
         }

@@ -58,11 +58,7 @@ enum ShareBuilder {
         let barSeconds = selected.first.map { $0.end.timeIntervalSince($0.start) } ?? 3600
         // A day is 23 hours when the clocks go forward.
         let daily = barSeconds >= 23 * 3600
-        let f = DateFormatter()
-        f.locale = Display.locale
-        f.calendar = Display.calendar
-        f.timeZone = Display.calendar.timeZone
-        f.setLocalizedDateFormatFromTemplate(selected.count > 30 || daily ? "MMMd" : "j")
+        let f = Formatters.template(selected.count > 30 || daily ? "MMMd" : "j", calendar: Display.calendar, locale: Display.locale)
         let merged = stride(from: selected.startIndex, to: selected.endIndex, by: group).map { selected[$0..<min($0 + group, selected.endIndex)] }
         // What one drawn bar holds: merged days say so ("2d"), or the peak would read as a day's.
         let hours = barSeconds * Double(group) / 3600

@@ -168,6 +168,11 @@ public struct LimitReading: Codable, Sendable, Hashable {
     }
 
     public var totalResetCredits: Int {
-        resetCreditsAvailable ?? resetCredits.reduce(0) { $0 + $1.count }
+        resetCreditsAvailable ?? credits { _ in true }
     }
+
+    /// Reset credits whose expiry passes the test.
+    func credits(where lapses: (Date?) -> Bool) -> Int { resetCredits.reduce(0) { $0 + (lapses($1.expiresAt) ? $1.count : 0) } }
+    /// The soonest a reset credit lapses after `now`.
+    func nextCreditExpiry(_ now: Date) -> Date? { resetCredits.compactMap(\.expiresAt).filter { $0 > now }.min() }
 }

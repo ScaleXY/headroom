@@ -71,11 +71,6 @@ public func Each<T, Row: View>(_ items: some Sequence<T>, @ViewBuilder row: @esc
     return ForEach(items.indices, id: \.self) { row($0, items[$0]) }
 }
 
-extension Double {
-    /// "62%".
-    public var percent: String { "\(Int((max(0, self) * 100).rounded()))%" }
-}
-
 // MARK: - Lines
 
 extension CGPoint {

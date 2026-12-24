@@ -87,21 +87,16 @@ struct Stage: Painter {
     }
 
     func session() {
-        var options = settings.presentation
-        options.sessionDetail = .detailed
-        let presenter = Presenter(now: Demo.now, policy: settings.policy, options: options)
+        let presenter = Presenter(now: Demo.now, policy: settings.policy, options: settings.presentation)
         let input = Demo.claudeMockup(now: Demo.now)
-        guard let reading = input.reading, let status = SessionStatus(window: reading.session, now: Demo.now, policy: settings.policy) else { return }
-        let samples = input.samples[LimitWindow.sessionID()] ?? []
-        let forecast = SessionForecast(window: reading.session, samples: samples, now: Demo.now)
-        let module = presenter.sessionModule(status, forecast: forecast, weekLeft: reading.headline?.remaining, samples: samples)
+        guard let status = input.session(now: Demo.now, policy: settings.policy) else { return }
+        let module = presenter.sessionModule(status, weekLeft: input.reading?.headline?.remaining, samples: input.samples[LimitWindow.sessionID()] ?? [])
         var y = rect.minY + 46
         // A notification, as macOS would show it.
         if settings.notifies(.sessionWarning), status.level >= .amber, let resets = status.resetsAt {
-            let calendar = Display.calendar, locale = Display.locale
-            let body = "\(presenter.percent(status.remaining)) left · resets \(TimeFormat.clock(resets, calendar: calendar, locale: locale))."
-                + (forecast.runsOutAt.map { " At this rate it runs out around \(TimeFormat.shortClock($0, calendar: calendar, locale: locale))." } ?? "")
-            y += notification("Claude: 5-hour session \(presenter.percent(status.used)) used", body, y: y) + 14
+            let body = "\(status.left.percent) left · resets \(presenter.clock(resets))."
+                + (status.runsOutAt.map { " At this rate it runs out around \(presenter.shortClock($0))." } ?? "")
+            y += notification("Claude: 5-hour session \(status.used.percent) used", body, y: y) + 14
         } else {
             y += 26
         }

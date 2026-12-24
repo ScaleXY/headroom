@@ -2,7 +2,7 @@ import Foundation
 
 /// Turns runs into cards with every word resolved, for the Mac popover, the iPhone and the Watch:
 /// this Mac's own as it folded them, and the ones other Macs sync. `RunView` words each run.
-public struct RunsPresenter: Sendable {
+public struct RunsPresenter: LocalTime, Sendable {
     public var now: Date
     public var calendar: Calendar
     public var locale: Locale
@@ -32,9 +32,7 @@ public struct RunsPresenter: Sendable {
         self.now = now; self.calendar = calendar; self.locale = locale; self.pricing = pricing
     }
 
-    /// "2:10 PM", "2 PM" and "18m" since: times as every run surface writes them.
-    func clock(_ d: Date) -> String { TimeFormat.clock(d, calendar: calendar, locale: locale) }
-    func shortClock(_ d: Date) -> String { TimeFormat.shortClock(d, calendar: calendar, locale: locale) }
+    /// "18m" since: times as every run surface writes them.
     func since(_ d: Date) -> String { TimeFormat.compact(now.timeIntervalSince(d)) }
 
     /// "<1m", "48m", "1h 12m", "3h", "2d 4h".

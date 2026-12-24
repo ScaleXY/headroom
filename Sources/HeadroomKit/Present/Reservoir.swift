@@ -179,26 +179,23 @@ public enum Reservoir {
     }
 
     public static func palette(_ state: PacingState, dark: Bool) -> Palette {
-        switch (state, dark) {
-        case (.plenty, true):
-            Palette(light: Color(0x8EC3FF), deep: Color(0x3F86FB), ink: Color(0xFFFFFF), text: Color(0x6AA8FF), glow: Color(0x4A8EFF, 0.45), plainOnTrack: false)
-        case (.onPace, true):
-            // Pearl, a step darker than white, so the slab doesn't glare.
-            Palette(light: Color(0xE6E8ED), deep: Color(0xAEB2BC), ink: Color(0x141519), text: Color(0xECEDF1), glow: Color(0xECEDF1, 0.18), plainOnTrack: true)
-        case (.tight, true):
-            Palette(light: Color(0xFFD877), deep: Color(0xEE9C14), ink: Color(0x2A1A00), text: Color(0xFFC248), glow: Color(0xF4A51F, 0.42), plainOnTrack: false)
-        case (.veryTight, true):
-            Palette(light: Color(0xFF8EA1), deep: Color(0xE62E54), ink: Color(0xFFFFFF), text: Color(0xFF6982), glow: Color(0xEE3459, 0.45), plainOnTrack: false)
-        case (.plenty, false):
-            Palette(light: Color(0x5CA3FF), deep: Color(0x1F6BE8), ink: Color(0xFFFFFF), text: Color(0x1F6FEB), glow: Color(0x2270F0, 0.25), plainOnTrack: false)
-        case (.onPace, false):
-            // Graphite.
-            Palette(light: Color(0x4C4F57), deep: Color(0x25272C), ink: Color(0xFFFFFF), text: Color(0x2A2C31), glow: Color(0x000000, 0.12), plainOnTrack: true)
-        case (.tight, false):
-            Palette(light: Color(0xFFCB55), deep: Color(0xE38D00), ink: Color(0x2A1A00), text: Color(0xB87200), glow: Color(0xE99200, 0.25), plainOnTrack: false)
-        case (.veryTight, false):
-            Palette(light: Color(0xFF6F86), deep: Color(0xD81E45), ink: Color(0xFFFFFF), text: Color(0xD21F45), glow: Color(0xDD2448, 0.25), plainOnTrack: false)
+        let tone = state.tone(dark: dark), white: UInt32 = 0xFFFFFF, brown: UInt32 = 0x2A1A00
+        let (light, deep, ink, glow): (UInt32, UInt32, UInt32, Double) = switch (state, dark) {
+        case (.plenty, true): (0x8EC3FF, 0x3F86FB, white, 0.45)
+        // Pearl, a step darker than white, so the slab doesn't glare.
+        case (.onPace, true): (0xE6E8ED, 0xAEB2BC, 0x141519, 0.18)
+        case (.tight, true): (0xFFD877, 0xEE9C14, brown, 0.42)
+        case (.veryTight, true): (0xFF8EA1, 0xE62E54, white, 0.45)
+        case (.plenty, false): (0x5CA3FF, 0x1F6BE8, white, 0.25)
+        // Graphite.
+        case (.onPace, false): (0x4C4F57, 0x25272C, white, 0.12)
+        case (.tight, false): (0xFFCB55, 0xE38D00, brown, 0.25)
+        case (.veryTight, false): (0xFF6F86, 0xD81E45, white, 0.25)
         }
+        // Its light is the state's own, but for the pearl's, which is dimmer than white too.
+        let pearl = state == .onPace && dark
+        return Palette(light: Color(light), deep: Color(deep), ink: Color(ink), text: Color(tone.text), glow: Color(pearl ? tone.text : tone.glow, glow),
+                       plainOnTrack: state == .onPace)
     }
 
     /// The recessed track and its hairline.

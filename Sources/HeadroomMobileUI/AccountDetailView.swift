@@ -102,10 +102,7 @@ extension Palette {
 
     /// The last seven days' 5-hour sessions are counted when the account has a 5-hour limit.
     private func weeks(_ account: MergedAccount, now: Date) -> PastWeeksModel {
-        let input = account.paceInput(now: now), history = account.history
-        return HistoryPresenter.pastWeeks(input, records: Array(history.weeks.suffix(7)), sessionHitsThisWindow: history.sessionHitsThisWindow,
-                                          earlyResetAt: history.earlyResetAt,
-                                          sessions: input.reading?.session != nil ? history.recentSessions(now: now) : nil, now: now)
+        Presenter(now: now, calendar: .current, locale: .current).pastWeeks(account.paceInput(now: now), account.history)
     }
 
     /// ‖ hit 5-hour limit · ✦ early reset · ran out (hours early) · projected.
@@ -170,19 +167,15 @@ extension Palette {
 
     /// One week: the label above (NOW, or −31H when it ran out), the cells, the markers under them.
     private func column(_ week: WeekColumn, _ provider: Provider) -> some View {
-        // Lit cells for a share used: rounded, at least one for any real use.
-        func cells(_ used: Double) -> Int { max(Int((used.unit * 8).rounded()), used >= 0.03 ? 1 : 0) }
-        let early = week.isCurrent ? nil : week.ranOutHoursEarly, ranOut = week.used >= 1 || week.ranOutHoursEarly != nil
-        let lit = ranOut ? 8 : cells(week.used), projected = max(lit, cells(week.projected ?? week.used))
-        let litColor = ranOut ? rose : providerTone(provider, week.isCurrent ? ProviderTone.pastWeekCurrent : ProviderTone.pastWeek)
+        let lit = week.cells, litColor = week.ranOut ? rose : providerTone(provider, week.toneStrength)
         return VStack(spacing: 5) {
-            Text(week.isCurrent ? "NOW" : early.map { "−\($0)H" } ?? " ").tracking(0.5).set(9, .bold, early == nil ? muted : rose)
+            Text(week.mark ?? " ").tracking(0.5).set(9, .bold, week.isCurrent ? muted : rose)
             VStack(spacing: 2) {
                 ForEach((0..<8).reversed(), id: \.self) { c in
                     let cell = RoundedRectangle(cornerRadius: 2)
                     ZStack {
                         cell.fill(c < lit ? litColor : ink(0.06))
-                        if week.isCurrent, c < projected { cell.inset(by: 0.4).stroke(ink(c < lit ? 0.6 : 0.32), 0.8, dash: [2, 1.5]) }
+                        if c < week.projectedCells { cell.inset(by: 0.4).stroke(ink(c < lit ? 0.6 : 0.32), 0.8, dash: [2, 1.5]) }
                     }
                     .frame(height: 6)
                 }

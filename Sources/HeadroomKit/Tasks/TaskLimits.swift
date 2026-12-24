@@ -27,7 +27,7 @@ public enum TaskLimits {
             return (b.by == "weekly" ? "Weekly limit" : "5-hour window") + " used up" + back(b, now: now, calendar: calendar, locale: locale)
         }
         guard let session = s.session else { return nil }
-        let clock = { TimeFormat.shortClock($0, calendar: calendar, locale: locale) }
+        let clock = { Presenter(now: now, calendar: calendar, locale: locale).shortClock($0) }
         var line = "5-hour window \(Int((max(0, min(1, session.left)) * 100).rounded()))% left"
         if let reset = session.resetsAt, reset > now { line += ", resets \(clock(reset))" }
         if let out = session.runsOutAt, out > now, out < session.resetsAt ?? .distantFuture { line += "; at this rate it runs out around \(clock(out))" }
@@ -71,7 +71,7 @@ public enum TaskLimits {
             ?? outlooks.first { $0.provider == primary } ?? outlooks.first
         if let o = r.limitOutlook, let pause = o.pauseAt, let finish = unpausedFinish(run, now: now) {
             // The sentence older surfaces show: the finish here is the one without the pause.
-            let clock = { TimeFormat.shortClock($0, calendar: calendar, locale: locale) }
+            let clock = { Presenter(now: now, calendar: calendar, locale: locale).shortClock($0) }
             r.warning = "\(o.provider.displayName) 5-hour limit will likely run out first: around \(clock(pause)), finish around \(clock(finish))."
         }
         return r
@@ -81,7 +81,7 @@ public enum TaskLimits {
     static func block(on s: ProviderSnapshot, now: Date) -> BlockedSnapshot? { s.blocked.flatMap { $0.until ?? .distantFuture > now ? $0 : nil } }
 
     static func back(_ b: BlockedSnapshot, now: Date, calendar: Calendar, locale: Locale) -> String {
-        b.until.map { ", back \(TimeFormat.shortDayTime($0, now: now, calendar: calendar, locale: locale))" } ?? ""
+        b.until.map { ", back \(Presenter(now: now, calendar: calendar, locale: locale).shortDayTime($0))" } ?? ""
     }
 
     /// When the run would finish if nothing stopped it: its remaining tokens at its recent rate,

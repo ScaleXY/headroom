@@ -3,16 +3,13 @@ import HeadroomCore
 import HeadroomKit
 import WidgetKit
 
-extension WidgetFeedBuilder {
-    func build(model: AppModel) -> WidgetFeed {
-        build(model.paceInputs(), presenter: model.presenter(now: now), buckets: model.buckets, outages: model.majorOutages)
-    }
-
-    /// The feed with each provider's last 24 hours read from the bucket store.
-    func build(_ inputs: [PaceInput], presenter: Presenter, buckets: UsageBuckets, outages: [Provider: String] = [:]) -> WidgetFeed {
-        build(inputs, presenter: presenter, hourly: { input in
-            input.provider == .gemini ? [] : buckets.series(input.provider, edges: hourEdges).map { HourTotal(tokens: $0.tokens.total, dollars: $0.dollars) }
-        }, outages: outages)
+extension Presenter {
+    /// The widgets' feed, with each provider's last 24 hours read from the bucket store.
+    func feed(_ inputs: [PaceInput], buckets: UsageBuckets, outages: [Provider: String] = [:]) -> WidgetFeed {
+        WidgetFeed(generatedAt: now, providers: inputs.map { input in
+            let hours = input.provider == .gemini ? [] : buckets.series(input.provider, edges: hourEdges)
+            return widget(input, hours: hours.map { HourTotal(tokens: $0.tokens.total, dollars: $0.dollars) }, outage: outages[input.provider])
+        })
     }
 }
 

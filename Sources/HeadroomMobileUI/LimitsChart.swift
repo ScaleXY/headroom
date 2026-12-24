@@ -9,7 +9,7 @@ extension Palette {
     /// chart is built from the card's own `GlideModel`, so the lane's hours (since the same window
     /// start) land on the same x.
     func limitsChart(_ glide: GlideModel, _ lane: LimitsLaneModel?, plotHeight: CGFloat) -> some View {
-        let chart = WidgetFeedBuilder(now: Date()).chart(glide, limit: 400)
+        let chart = WidgetChart(glide, limit: 400)
         return ZStack(alignment: .topLeading) {
             self.glide(chart, tone(glide.state), lane: lane != nil, extras: glide)
             if let lane {
@@ -73,7 +73,7 @@ private struct LaneView: View {
                     Each(lane.days) { _, d in
                         if let used = d.used, let label = d.label, x(d.end) - x(d.start) >= 24 {
                             Text(label).set(.number(8.5, .bold), d.isToday ? p.tone(state).text : d.isHeavy ? p.amber : p.chartLabel).fixedSize()
-                                .position(x: (x(d.start) + x(d.end)) / 2, y: y(used / dayScale) - 7)
+                                .position(x: (x(d.start) + x(d.end)) / 2, y: y(used / lane.dayScale) - 7)
                         }
                     }
                 }
@@ -109,10 +109,8 @@ private struct LaneView: View {
         if c.hitLimit { limitHit(at) }
     }
 
-    private var dayScale: Double { max(lane.days.compactMap(\.used).max() ?? 0, (lane.days.map(\.even).max() ?? 0) * 1.5, 0.01) }
-
     private func drawDays(_ ctx: GraphicsContext, _ x: (Double) -> CGFloat) {
-        let scale = dayScale
+        let scale = lane.dayScale
         for d in lane.days where x(d.end) - x(d.start) >= 9 {
             let left = x(d.start) + 3, right = x(d.end) - 3, even = y(d.even / scale)
             ctx.stroke(Path((left - 1, even), (right + 1, even)), p.chartDash, 0.9, dash: [2, 2])

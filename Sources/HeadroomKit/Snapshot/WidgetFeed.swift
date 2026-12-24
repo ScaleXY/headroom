@@ -6,15 +6,11 @@ import Foundation
 public struct WidgetFeed: Codable, Sendable, Hashable {
     public static let currentSchema = 1
 
-    public var schema: Int
+    public var schema = currentSchema
     public var generatedAt: Date
     public var providers: [WidgetProvider]
 
-    public init(generatedAt: Date, providers: [WidgetProvider]) {
-        self.schema = Self.currentSchema
-        self.generatedAt = generatedAt
-        self.providers = providers
-    }
+    public init(generatedAt: Date, providers: [WidgetProvider]) { (self.generatedAt, self.providers) = (generatedAt, providers) }
 
     public func provider(_ p: Provider) -> WidgetProvider? { providers.first { $0.id == p } }
 
@@ -88,9 +84,9 @@ public struct WidgetProvider: Codable, Sendable, Hashable {
     public var week: WidgetWeek?
     public var session: WidgetSession?
     /// Tokens in each of the last 24 hours, oldest first.
-    public var hourlyTokens: [Int64]
-    public var tokens24h: Int64
-    public var cost24hUSD: Double
+    public var hourlyTokens: [Int64] = []
+    public var tokens24h: Int64 = 0
+    public var cost24hUSD: Double = 0
     public var weekCostUSD: Double?
     /// Blocked by a limit (or an outage) until then.
     public var blockedUntil: Date?
@@ -130,14 +126,6 @@ public struct WidgetProvider: Codable, Sendable, Hashable {
     /// The label for roomy layouts: the email, or the provider name.
     public var label: String { email ?? id.displayName }
 
-    public init(id: Provider, plan: String? = nil, readingAt: Date? = nil, fault: String? = nil, week: WidgetWeek? = nil,
-                session: WidgetSession? = nil, hourlyTokens: [Int64] = [], tokens24h: Int64 = 0, cost24hUSD: Double = 0,
-                weekCostUSD: Double? = nil, blockedUntil: Date? = nil) {
-        self.id = id; self.plan = plan; self.readingAt = readingAt; self.fault = fault; self.week = week; self.session = session
-        self.hourlyTokens = hourlyTokens; self.tokens24h = tokens24h; self.cost24hUSD = cost24hUSD
-        self.weekCostUSD = weekCostUSD; self.blockedUntil = blockedUntil
-    }
-
     /// How pressing this provider is: blocked, then the hotter burn, then the tighter state.
     var urgency: Double {
         if blockedUntil != nil { return 100 }
@@ -166,7 +154,6 @@ public struct WidgetModelShare: Codable, Sendable, Hashable {
     public var name: String
     public var tokens: Int64
     public var costUSD: Double
-    public init(name: String, tokens: Int64, costUSD: Double) { self.name = name; self.tokens = tokens; self.costUSD = costUSD }
 }
 
 /// One local day of activity.
@@ -174,7 +161,6 @@ public struct WidgetDay: Codable, Sendable, Hashable {
     public var start: Date
     public var tokens: Int64
     public var costUSD: Double
-    public init(start: Date, tokens: Int64, costUSD: Double) { self.start = start; self.tokens = tokens; self.costUSD = costUSD }
 }
 
 /// One finished (or running) 5-hour session.
@@ -182,7 +168,6 @@ public struct WidgetSessionSummary: Codable, Sendable, Hashable {
     public var resetsAt: Date
     public var peak: Double
     public var hitLimit: Bool
-    public init(resetsAt: Date, peak: Double, hitLimit: Bool) { self.resetsAt = resetsAt; self.peak = peak; self.hitLimit = hitLimit }
 }
 
 /// One finished week.
@@ -190,7 +175,6 @@ public struct WidgetWeekSummary: Codable, Sendable, Hashable {
     public var end: Date
     public var finalUsed: Double
     public var ranOut: Bool
-    public init(end: Date, finalUsed: Double, ranOut: Bool) { self.end = end; self.finalUsed = finalUsed; self.ranOut = ranOut }
 }
 
 /// The weekly (or monthly) allowance: the popover's hero, meter, graph and verdict.
@@ -219,17 +203,10 @@ public struct WidgetWeek: Codable, Sendable, Hashable {
     public var shortCaption: String { (scope.map { "\($0) left" } ?? "left") + (monthly == true ? " this month" : " this week") }
     /// "Fable", "Week", "Month".
     public var shortName: String { scope ?? (monthly == true ? "Month" : "Week") }
-
-    public init(caption: String, left: Double, state: PacingState, multiple: Double?, cells: Int, caret: Double?, resetsAt: Date,
-                hourglass: Bool, verdictTitle: String, verdict: String, burn: WidgetBurn, chart: WidgetChart?, scope: String? = nil, monthly: Bool? = nil) {
-        self.caption = caption; self.left = left; self.state = state; self.multiple = multiple; self.cells = cells
-        self.caret = caret; self.resetsAt = resetsAt; self.hourglass = hourglass; self.verdictTitle = verdictTitle
-        self.verdict = verdict; self.burn = burn; self.chart = chart; self.scope = scope; self.monthly = monthly
-    }
 }
 
 /// The 5-hour session: where it stands, where it's heading, and the last day of sessions.
-public struct WidgetSession: Codable, Sendable, Hashable {
+public struct WidgetSession: Codable, Sendable, Hashable, SessionOutlook {
     public var used: Double
     public var resetsAt: Date?
     public var startedAt: Date?
@@ -241,13 +218,6 @@ public struct WidgetSession: Codable, Sendable, Hashable {
     /// The 24-hour trail (dips and refills), nil without history.
     public var chart: WidgetChart?
 
-    public init(used: Double, resetsAt: Date?, startedAt: Date?, level: SessionLevel, outlook: SessionForecast.Outlook, runsOutAt: Date?,
-                leftAtReset: Double?, burn: WidgetBurn, chart: WidgetChart?) {
-        self.used = used; self.resetsAt = resetsAt; self.startedAt = startedAt; self.level = level; self.outlook = outlook
-        self.runsOutAt = runsOutAt; self.leftAtReset = leftAtReset; self.burn = burn; self.chart = chart
-    }
-
-    public var left: Double { max(0, 1 - used) }
     public var isIdle: Bool { outlook == .idle }
 }
 
@@ -259,10 +229,6 @@ public struct WidgetBurn: Codable, Sendable, Hashable {
     public var averagePerHour: Double?
     /// The rate that lands at 0% exactly at the reset: what's left ÷ hours left.
     public var lastingPerHour: Double?
-
-    public init(perHour: Double?, averagePerHour: Double?, lastingPerHour: Double?) {
-        self.perHour = perHour; self.averagePerHour = averagePerHour; self.lastingPerHour = lastingPerHour
-    }
 
     /// `perHour ÷ lastingPerHour`: 1 runs out right at the reset, 2 in half the time left.
     /// `.infinity` once nothing is left; nil without a burn reading.
@@ -281,12 +247,6 @@ public struct WidgetChart: Codable, Sendable, Hashable {
     public var runsOut: Bool
     /// Where the even-pace diagonal starts (it ends at `hours`); nil hides it.
     public var evenFrom: Double?
-
-    public init(start: Date, hours: Double, nowT: Double, points: [WidgetPoint], endT: Double, endRemaining: Double,
-                runsOut: Bool, evenFrom: Double?) {
-        self.start = start; self.hours = hours; self.nowT = nowT; self.points = points; self.endT = endT
-        self.endRemaining = endRemaining; self.runsOut = runsOut; self.evenFrom = evenFrom
-    }
 }
 
 public struct WidgetPoint: Codable, Sendable, Hashable {
