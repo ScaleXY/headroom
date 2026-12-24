@@ -89,7 +89,7 @@ import Testing
 
     // MARK: The hero's words
 
-    let presenter = Presenter(now: Demo.now, locale: Locale(identifier: "en_US"))
+    let presenter = Presenter(now: Demo.now, locale: american)
 
     @Test func heroCarriesTheTagAndTooltip() throws {
         let hero = try #require(presenter.paceCard(Demo.state(.codex, used: 0.46, elapsedH: 92, now: Demo.now)).hero)

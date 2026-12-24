@@ -4,14 +4,9 @@ import Testing
 
 /// Which limit leads the card, what the others say, and the words that go with it.
 @MainActor @Suite struct EveryLimitTests {
-    static var calendar: Calendar {
-        var c = Calendar(identifier: .gregorian)
-        c.timeZone = TimeZone(identifier: "America/Los_Angeles")!
-        c.locale = Locale(identifier: "en_US")
-        return c
-    }
+    static let calendar = gregorian("America/Los_Angeles")
     let now = Demo.now
-    var presenter: Presenter { Presenter(now: now, calendar: Self.calendar, locale: Locale(identifier: "en_US")) }
+    var presenter: Presenter { Presenter(now: now, calendar: Self.calendar, locale: american) }
 
     func input(_ name: String) throws -> PaceInput {
         try #require(Demo.everyLimitScenarios(now: now).first { $0.name.hasSuffix(name) }?.inputs.first)

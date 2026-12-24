@@ -7,8 +7,8 @@ import Testing
 
 private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
 private func at(_ minutes: Double) -> Date { t0.addingTimeInterval(minutes * 60) }
-private let utc: Calendar = { var c = Calendar(identifier: .gregorian); c.timeZone = TimeZone(identifier: "UTC")!; return c }()
-private let p = RunsPresenter(now: t0, calendar: utc, locale: Locale(identifier: "en_US"))
+private let utc = gregorian("UTC")
+private let p = RunsPresenter(now: t0, calendar: utc, locale: american)
 private let uuid = "3f9b8c1e-6a0d-4c52-9e7a-1b2c3d4e5f60"
 
 private func leaf(_ id: String, _ state: TaskState, share: Double = 0, estimate: Double? = nil, importance: TaskImportance = .normal,
@@ -157,7 +157,7 @@ private func run(_ id: String = "r", state: TaskRunState = .running, wait: TaskW
 
     @Test func theCostIsPricedFromTheModels() throws {
         let engine = PricingEngine(table: try PriceTable.bundled())
-        let priced = RunsPresenter(now: t0, calendar: utc, locale: Locale(identifier: "en_US"), pricing: engine)
+        let priced = RunsPresenter(now: t0, calendar: utc, locale: american, pricing: engine)
         let cost = try #require(priced.card(finished()).receipt?.cost)
         #expect(cost.hasPrefix("about $"))
         // Unpriced models alone give no cost.
@@ -271,7 +271,7 @@ private func run(_ id: String = "r", state: TaskRunState = .running, wait: TaskW
 
     @Test func newestFirstWithWhenHowLongAndCost() throws {
         let engine = PricingEngine(table: try PriceTable.bundled())
-        let rp = RecentRunsPresenter(now: t0, calendar: utc, locale: Locale(identifier: "en_US"), pricing: engine)
+        let rp = RecentRunsPresenter(now: t0, calendar: utc, locale: american, pricing: engine)
         let m = try #require(rp.model([record("old", endedHoursAgo: 30), record("new", endedHoursAgo: 1, state: .failed),
                                        record("gone", endedHoursAgo: 2, hidden: true)]))
         #expect(m.rows.map(\.id) == ["new", "old"])

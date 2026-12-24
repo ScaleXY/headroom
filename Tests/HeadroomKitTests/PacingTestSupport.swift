@@ -1,4 +1,5 @@
 import Foundation
+import Testing
 @testable import HeadroomKit
 
 enum PT {
@@ -31,6 +32,11 @@ enum PT {
             t += 3600
         }
         return out
+    }
+
+    /// What `format` says of each input.
+    static func each<Input, Output: Equatable>(_ cases: KeyValuePairs<Input, Output>, sourceLocation: SourceLocation = #_sourceLocation, _ format: (Input) -> Output) {
+        for (input, expected) in cases { #expect(format(input) == expected, "\(input)", sourceLocation: sourceLocation) }
     }
 
     /// Deterministic generator for property tests.

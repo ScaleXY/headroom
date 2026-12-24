@@ -6,7 +6,7 @@ import Testing
 @MainActor @Suite struct ActivitySummaryTests {
     let now = Demo.activityNow
     var pricing: PricingEngine { PricingEngine(table: try! PriceTable.bundled()) }
-    var presenter: ActivityPresenter { ActivityPresenter(now: now, locale: Locale(identifier: "en_US"), pricing: pricing) }
+    var presenter: ActivityPresenter { ActivityPresenter(now: now, locale: american, pricing: pricing) }
 
     func cards(_ providers: [Provider] = [.claude, .codex], range: ActivityRange = .day, selection: Range<Int>? = nil) -> [ActivityCardModel] {
         let aggregates = Demo.activityAggregates(now: now, pricing: pricing)
@@ -86,10 +86,9 @@ import Testing
     }
 
     @Test func controlRowTitle() {
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = TimeZone(identifier: "UTC")!
+        let cal = gregorian("UTC")
         let at = ISO8601DateFormatter().date(from: "2026-11-22T10:20:00Z")! // a Sunday
-        let p = ActivityPresenter(now: at, calendar: cal, locale: Locale(identifier: "en_US"))
+        let p = ActivityPresenter(now: at, calendar: cal, locale: american)
         #expect(p.rangeTitle(.day) == ("Last 24 hours", "since Sat 11 AM"))
         #expect(p.rangeTitle(.week).title == "Last 7 days")
         #expect(p.rangeTitle(.week).since == "since Sun 12 PM")

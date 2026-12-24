@@ -4,123 +4,88 @@ import Testing
 
 @Suite("TimeFormat")
 struct TimeFormatTests {
-    let cal = PT.calendar
-    let loc = PT.locale
     let now = PT.date(2026, 10, 20, 10, 2) // Tuesday
+    let hour = 3600.0, day = 86400.0
 
-    func at(_ now: Date, _ calendar: Calendar = PT.calendar, loc: Locale = PT.locale) -> Presenter {
-        Presenter(now: now, calendar: calendar, locale: loc)
+    /// How a surface showing `now` (or `time`) writes dates.
+    func at(_ time: Date? = nil, _ locale: Locale = PT.locale, _ calendar: Calendar = PT.calendar) -> Presenter {
+        Presenter(now: time ?? now, calendar: calendar, locale: locale)
     }
 
+    func october(_ day: Int, _ hour: Int, _ minute: Int = 0) -> Date { PT.date(2026, 10, day, hour, minute) }
+
     @Test func compact() {
-        #expect(TimeFormat.compact(20) == "<1m")
-        #expect(TimeFormat.compact(48 * 60) == "48m")
-        #expect(TimeFormat.compact(19 * 3600 + 58 * 60) == "20h")
-        #expect(TimeFormat.compact(47 * 3600) == "47h")
-        #expect(TimeFormat.compact(47 * 3600 + 45 * 60) == "2d") // where hours would round to 48, not a day short
-        #expect(TimeFormat.compact(48 * 3600) == "2d")
-        #expect(TimeFormat.compact(4 * 86400 + 3 * 3600) == "4d")
-        #expect(TimeFormat.compact(59 * 60 + 50) == "1h")
-        #expect(TimeFormat.compact(-5) == "<1m")
+        PT.each([20: "<1m", 48 * 60: "48m", 20 * hour - 120: "20h", 47 * hour: "47h", 2 * day: "2d", 4 * day + 3 * hour: "4d",
+                 47.75 * hour: "2d", // where hours would round to 48, not a day short
+                 hour - 10: "1h", -5: "<1m"], TimeFormat.compact)
     }
 
     @Test func countdown() {
-        #expect(TimeFormat.countdown(48 * 60) == "48m")
-        #expect(TimeFormat.countdown(72 * 60) == "1:12")
-        #expect(TimeFormat.countdown(30) == "<1m")
-        #expect(TimeFormat.countdown(60 * 60) == "1:00")
+        PT.each([48 * 60: "48m", 72 * 60: "1:12", 90: "2m", 30: "<1m", hour: "1:00"], TimeFormat.countdown)
     }
 
     @Test func freshness() {
-        #expect(TimeFormat.freshness(since: now.addingTimeInterval(-10), now: now) == "now")
-        #expect(TimeFormat.freshness(since: now.addingTimeInterval(-125), now: now) == "2m")
-        #expect(TimeFormat.freshness(since: now.addingTimeInterval(-3 * 3600 - 5), now: now) == "3h")
-        #expect(TimeFormat.freshness(since: now.addingTimeInterval(-2 * 86400), now: now) == "2d")
+        PT.each([10: "now", 125: "2m", 3 * hour + 5: "3h", 2 * day: "2d"]) { TimeFormat.freshness(since: now.addingTimeInterval(-$0), now: now) }
     }
 
     @Test func spokenSpan() {
-        #expect(TimeFormat.spokenSpan(21 * 3600) == "21 hours")
-        #expect(TimeFormat.spokenSpan(3600) == "1 hour")
-        #expect(TimeFormat.spokenSpan(45 * 60) == "45 minutes")
-        #expect(TimeFormat.spokenSpan(4 * 86400) == "4 days")
+        PT.each([21 * hour: "21 hours", hour: "1 hour", 45 * 60: "45 minutes", 4 * day: "4 days"], TimeFormat.spokenSpan)
     }
 
     @Test func renewIn() {
-        #expect(TimeFormat.renewIn(76 * 3600) == "3 days")
-        #expect(TimeFormat.renewIn(166 * 3600) == "7 days")
-        #expect(TimeFormat.renewIn(36 * 3600) == "2 days")
-        #expect(TimeFormat.renewIn(30 * 3600) == "1 day")
-        #expect(TimeFormat.renewIn(24 * 3600) == "1 day")
-        #expect(TimeFormat.renewIn(20 * 3600 + 10 * 60) == "20 hours")
-        #expect(TimeFormat.renewIn(3600) == "1 hour")
-        #expect(TimeFormat.renewIn(45 * 60) == "45 min")
-        #expect(TimeFormat.renewIn(10) == "1 min")
-        #expect(TimeFormat.renewIn(-5) == "1 min")
+        PT.each([76 * hour: "3 days", 166 * hour: "7 days", 36 * hour: "2 days", 30 * hour: "1 day", 24 * hour: "1 day", 20 * hour + 600: "20 hours",
+                 hour: "1 hour", 45 * 60: "45 min", 10: "1 min", -5: "1 min"], TimeFormat.renewIn)
     }
 
+    // The tag's second line: the day and a short clock.
     @Test func renewalDate() {
-        // The tag's second line: the day and a short clock.
-        #expect(at(now).shortDayTime(PT.date(2026, 10, 23, 14, 0)) == "Fri 2 PM")
-        #expect(at(now).shortDayTime(PT.date(2026, 10, 21, 6, 0)) == "tomorrow 6 AM")
-        #expect(at(now).shortDayTime(PT.date(2026, 10, 20, 16, 0)) == "today 4 PM")
-        #expect(at(now).shortDayTime(PT.date(2026, 10, 23, 14, 30)) == "Fri 2:30 PM")
-        #expect(at(now).shortDayTime(PT.date(2026, 10, 27, 8, 0)) == "Oct 27 8 AM")
-        // A 24-hour clock keeps its minutes: "Fri 14" would read as a date.
-        var gb = cal
-        gb.locale = Locale(identifier: "en_GB")
-        #expect(at(now, gb, loc: Locale(identifier: "en_GB")).shortDayTime(PT.date(2026, 10, 23, 14, 0)) == "Fri 14:00")
+        PT.each([october(23, 14): "Fri 2 PM", october(21, 6): "tomorrow 6 AM", october(20, 16): "today 4 PM", october(23, 14, 30): "Fri 2:30 PM",
+                 october(27, 8): "Oct 27 8 AM"]) { at().shortDayTime($0) }
     }
 
     @Test func clocks() {
-        let six = PT.date(2026, 10, 21, 6, 0)
-        let halfPast = PT.date(2026, 10, 20, 12, 30)
-        #expect(at(now).clock(six) == "6:00 AM")
-        #expect(at(now).shortClock(six) == "6 AM")
-        #expect(at(now).shortClock(halfPast) == "12:30 PM")
-        // A 24-hour clock keeps its minutes on the hour; a bare "15" reads as a date.
-        var gb = cal
-        gb.locale = Locale(identifier: "en_GB")
-        #expect(at(now, gb, loc: Locale(identifier: "en_GB")).shortClock(PT.date(2026, 10, 21, 15, 0)) == "15:00")
-        #expect(at(now).weekdayShort(six) == "Wed")
-        #expect(at(now).weekdayLong(six) == "Wednesday")
-        #expect(at(now).monthDay(six) == "Oct 21")
+        let six = october(21, 6)
+        #expect(at().clock(six) == "6:00 AM")
+        PT.each([six: "6 AM", october(20, 12, 30): "12:30 PM"]) { at().shortClock($0) }
+        #expect(at().weekdayShort(six) == "Wed")
+        #expect(at().weekdayLong(six) == "Wednesday")
+        #expect(at().monthDay(six) == "Oct 21")
     }
 
-    // On a 24-hour clock the hour alone is a bare number ("renews tomorrow at 06"): the minutes stay.
-    @Test func shortClockKeepsMinutesOnA24HourClock() {
-        let six = PT.date(2026, 10, 21, 6, 0)
-        for (id, expected) in [("en_GB", "6:00"), ("en_US@hours=h23", "06:00"), ("sv_SE", "6:00")] {
-            let loc = Locale(identifier: id)
-            #expect(at(now, loc: loc).shortClock(six) == expected, "\(id)")
-            #expect(at(now, loc: loc).relative(six) == "tomorrow at " + expected, "\(id)")
+    // On a 24-hour clock the hour alone is a bare number ("renews tomorrow at 06", "Fri 14"): the minutes stay.
+    @Test func a24HourClockKeepsItsMinutes() {
+        PT.each(["en_GB": "6:00", "en_US@hours=h23": "06:00", "sv_SE": "6:00"]) { at(nil, Locale(identifier: $0)).shortClock(october(21, 6)) }
+        PT.each(["en_GB": "tomorrow at 6:00", "en_US@hours=h23": "tomorrow at 06:00", "sv_SE": "tomorrow at 6:00"]) {
+            at(nil, Locale(identifier: $0)).relative(october(21, 6))
         }
+        let locale = Locale(identifier: "en_GB")
+        var british = PT.calendar
+        british.locale = locale
+        #expect(at(nil, locale, british).shortClock(october(21, 15)) == "15:00")
+        #expect(at(nil, locale, british).shortDayTime(october(23, 14)) == "Fri 14:00")
     }
 
+    // A forecast that divided by nearly nothing: no trap in the `Int` conversion.
     @Test func aDurationThatIsNotANumberStillReads() {
-        // A forecast that divided by nearly nothing: no trap in the `Int` conversion.
-        #expect(TimeFormat.compact(.infinity) == "36500d")
-        #expect(TimeFormat.compact(.nan) == "<1m")
-        #expect(TimeFormat.compact(-.infinity) == "<1m")
+        PT.each([.infinity: "36500d", .nan: "<1m", -.infinity: "<1m"], TimeFormat.compact)
         #expect(TimeFormat.countdown(.infinity).hasSuffix(":00"))
         #expect(TimeFormat.spokenSpan(.infinity) == "36500 days")
     }
 
     @Test func renewalCaption() {
-        #expect(at(now).renewalCaption(PT.date(2026, 10, 21, 6, 0)) == "renews Wed 6:00 AM")
-        #expect(at(now).renewalCaption(PT.date(2026, 10, 24, 13, 0)) == "renews Sat 1:00 PM")
-        #expect(at(now).renewalCaption(PT.date(2026, 11, 3, 13, 0)) == "renews Nov 3")
+        PT.each([october(21, 6): "renews Wed 6:00 AM", october(24, 13): "renews Sat 1:00 PM", PT.date(2026, 11, 3, 13): "renews Nov 3"]) {
+            at().renewalCaption($0)
+        }
     }
 
     @Test func relative() {
-        #expect(at(now).relative(PT.date(2026, 10, 20, 12, 30)) == "today at 12:30 PM")
-        #expect(at(now).relative(PT.date(2026, 10, 21, 6, 0)) == "tomorrow at 6 AM")
-        #expect(at(now).relative(PT.date(2026, 10, 23, 16, 0)) == "Friday 4 PM")
-        #expect(at(now).relative(PT.date(2026, 10, 30, 16, 0)) == "Oct 30 at 4 PM")
+        PT.each([october(20, 12, 30): "today at 12:30 PM", october(21, 6): "tomorrow at 6 AM", october(23, 16): "Friday 4 PM", october(30, 16): "Oct 30 at 4 PM"]) {
+            at().relative($0)
+        }
     }
 
     @Test func dayOffsetAcrossMidnight() {
-        let lateNight = PT.date(2026, 10, 20, 23, 50)
-        #expect(at(lateNight).dayOffset(PT.date(2026, 10, 21, 0, 10)) == 1)
-        #expect(at(lateNight).dayOffset(lateNight) == 0)
+        let lateNight = october(20, 23, 50)
+        PT.each([october(21, 0, 10): 1, lateNight: 0]) { at(lateNight).dayOffset($0) }
     }
 }
