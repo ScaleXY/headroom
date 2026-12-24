@@ -102,8 +102,8 @@ public struct RunAlertLedger: Codable, Sendable, Hashable {
     @Lenient public var reopened: Set<String> = []
     /// Needs-input alerts held while you were at the Mac, and when they go out.
     @Lenient public var held: [String: Date] = [:]
-    /// The question each waiting run was last handled for, hashed; none for a Mac that doesn't share the wording.
-    @Lenient public var questions: [String: String] = [:]
+    /// The questions each waiting run was handled for, hashed, the one it shows now last; none for a Mac that doesn't share the wording.
+    @Lenient public var questions: [String: [String]] = [:]
 
     /// A finish older than this when it first arrives is old news.
     public static let finishFreshness: TimeInterval = 3600
@@ -134,13 +134,16 @@ public struct RunAlertLedger: Codable, Sendable, Hashable {
                 if finished[r.id] != nil { reopened.insert(r.id) }
                 // A quiet Mac can't say the agent is still waiting; it alerts once the Mac is back.
                 guard r.lastSeen == nil else { continue }
-                if let asked = r.question.map({ RunSummaryBuilder.hashedID($0.text) }) {
-                    // Answered and asking something else, all between two syncs: a new episode.
-                    if let last = questions[r.id], last != asked {
+                if let q = r.question, case let asked = RunSummaryBuilder.hashedID(q.text), questions[r.id]?.last != asked {
+                    var told = questions[r.id] ?? []
+                    // Answered and asking something else, all between two syncs: a new episode. Unless it's a task's
+                    // question told of before, showing again now that the one ahead of it is answered.
+                    if !told.isEmpty, q.asker == nil || !told.contains(asked) {
                         waiting.remove(r.id)
-                        if held.removeValue(forKey: r.id) != nil { out.withdraw.append(r.id) }
+                        // The one before it never went out: it hasn't been told.
+                        if let due = held.removeValue(forKey: r.id), due > now { out.withdraw.append(r.id); told.removeLast() }
                     }
-                    questions[r.id] = asked
+                    questions[r.id] = told.filter { $0 != asked } + [asked]
                 }
                 let release = r.macActiveAt?.addingTimeInterval(Self.activeHold) ?? .distantPast
                 if waiting.insert(r.id).inserted {
