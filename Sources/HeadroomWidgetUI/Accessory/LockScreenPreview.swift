@@ -17,16 +17,19 @@ public struct LockScreenPreview: View {
                 Text(now, format: .dateTime.weekday(.wide).day().month(.wide)).set(15, .semibold, .white.opacity(0.85)).padding(.top, 44)
                 Text(now, format: .dateTime.hour(.defaultDigits(amPM: .omitted)).minute())
                     .font(.system(size: 76, weight: .semibold, design: .rounded)).foregroundStyle(.white.opacity(0.92))
-                HStack(spacing: 10) {
+                // Laid out at an iPhone's sizes and scaled to this one's width, so each keeps the margins it has on the phone.
+                HStack(spacing: 12) {
                     ForEach([ComplicationKind.session, .week, .pace], id: \.self) { kind in
                         ComplicationView(kind: kind, shape: kind == .pace ? .rectangular : .circular, provider: focus, second: second,
                                          generatedAt: feed.generatedAt, now: now)
-                            .frame(width: kind == .pace ? 150 : 60, height: kind == .pace ? 66 : 60)
+                            .frame(width: kind == .pace ? 160 : 72, height: 72)
                     }
                 }
                 .foregroundStyle(.white)
                 .environment(\.accessoryTint, .mono)
-                .padding(.top, 6)
+                .scaleEffect(0.8)
+                .frame(width: 262, height: 58)
+                .padding(.top, 8)
                 Spacer()
                 if let focus, let state = SessionActivityState.from(focus, generatedAt: feed.generatedAt) {
                     SessionActivityView(.lockScreen, provider: focus.id, label: focus.name, state: state, now: now)

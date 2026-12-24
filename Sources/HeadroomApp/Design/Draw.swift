@@ -58,10 +58,13 @@ private extension NSAttributedString {
     var font: NSFont { (length > 0 ? attribute(.font, at: 0, effectiveRange: nil) as? NSFont : nil) ?? .systemFont(ofSize: 12) }
 }
 
-/// The longest `s` cut with an ellipsis that `fits`.
-private func cut(_ s: String, fits: (String) -> Bool) -> String {
+/// The longest `s` cut with an ellipsis that `fits`: at its end, or in its `middle`, for what's told apart by both (an email).
+private func cut(_ s: String, middle: Bool = false, fits: (String) -> Bool) -> String {
     let chars = Array(s)
-    func cut(_ n: Int) -> String { String(chars[..<n]).trimmingCharacters(in: .whitespaces) + "…" }
+    func cut(_ n: Int) -> String {
+        let tail = middle ? n / 2 : 0
+        return String(chars[..<(n - tail)]).trimmingCharacters(in: .whitespaces) + "…" + String(chars[(chars.count - tail)...])
+    }
     var lo = 0, hi = chars.count
     while lo < hi {
         let mid = (lo + hi + 1) / 2
@@ -87,9 +90,9 @@ struct Text {
     }
 
     /// `s` in one line, cut with an ellipsis to fit `width`.
-    init(_ s: String, _ font: NSFont, _ color: NSColor, kern: CGFloat = 0, fit width: CGFloat) {
+    init(_ s: String, _ font: NSFont, _ color: NSColor, kern: CGFloat = 0, fit width: CGFloat, middle: Bool = false) {
         func text(_ s: String) -> Text { Text(s, font, color, kern: kern) }
-        self = text(s).width > width ? text(cut(s) { text($0).width <= width }) : text(s)
+        self = text(s).width > width ? text(cut(s, middle: middle) { text($0).width <= width }) : text(s)
     }
 
     /// Typographic width (excludes the trailing kern CSS doesn't add either).

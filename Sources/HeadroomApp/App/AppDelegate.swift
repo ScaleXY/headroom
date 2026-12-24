@@ -131,7 +131,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func settingsController() -> SettingsWindowController {
         if let settingsWindow { return settingsWindow }
         let controller = SettingsWindowController(settings: settings, model: model, updater: updater)
-        controller.openWelcome = { [weak self] in self?.showOnboarding() }
+        controller.view.openWelcome = { [weak self] in self?.showOnboarding() }
         settingsWindow = controller
         return controller
     }
