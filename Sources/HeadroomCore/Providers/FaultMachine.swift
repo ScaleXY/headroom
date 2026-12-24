@@ -3,8 +3,7 @@ import HeadroomKit
 
 /// When to try again after a fault (PLAN §5.5).
 public struct RetryPolicy: Sendable, Hashable {
-    /// Retry after this delay. Nil means "only on an event".
-    var after: TimeInterval?
+    var after: TimeInterval
     public var onPathSatisfied: Bool = false
     public var onLogActivity: Bool = false
 }
@@ -83,7 +82,6 @@ public struct FaultMachine: Sendable, Hashable {
 
     /// When the next timed retry is due.
     public var nextRetryAt: Date? {
-        guard let lastFailureAt, let after = retryPolicy?.after else { return nil }
-        return lastFailureAt.addingTimeInterval(after)
+        retryPolicy.flatMap { lastFailureAt?.addingTimeInterval($0.after) }
     }
 }

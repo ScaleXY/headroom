@@ -71,24 +71,22 @@ final class StatusItemController: NSObject {
     }
 
     func update(now: Date = Date(), force: Bool = false) {
-        let presenter = model.presenter(now: now)
-        let items = presenter.menuBarItems(model.paceInputs(), mode: model.settings.menuBarMode,
-                                           enabled: model.settings.enabledProviders, majorOutage: model.majorOutages)
         guard let button = item.button else { return }
+        let settings = model.settings, fan = fans.readout
+        let items = model.presenter(now: now).menuBarItems(model.paceInputs(), mode: settings.menuBarMode, enabled: settings.enabledProviders,
+                                                           majorOutage: model.majorOutages)
         let dark = button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let scale = button.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
-        let fan = fans.readout
-        let settings = model.settings
         let runs = settings.taskTracking && settings.showRunsInMenuBar ? RunsPresenter(now: now).menuBar(model.taskRuns) : nil
         // The same rule as the popover banner: putting it off there clears the dot too.
         let badge = UpdateBannerRenderer.shows(updater)
         let next = Shown(items: items, fan: fan, runs: runs, badge: badge, dark: dark, scale: scale)
         guard force || next != shown else { return }
         shown = next
-        let size = NSSize(width: StatusItemRenderer.width(items, fan: fan, runs: runs), height: StatusItemRenderer.height)
+        let size = NSSize(width: StatusItemRenderer.width(items, fan: fan, runs: runs), height: StatusItemRenderer.height), length = size.width + 8
         // Touch the item only when something actually changed, and keep its width stable:
         // every relayout makes AppKit re-render the status button.
-        if abs(item.length - (size.width + 8)) > 0.5 { item.length = size.width + 8 }
+        if abs(item.length - length) > 0.5 { item.length = length }
         // A finished CPU-rendered bitmap; AppKit only composites it.
         if let cg = StatusItemRenderer.renderBitmap(items, fan: fan, runs: runs, updateBadge: badge, size: size, dark: dark, scale: scale) {
             let image = NSImage(cgImage: cg, size: size)
