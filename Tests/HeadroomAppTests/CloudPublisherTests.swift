@@ -62,7 +62,7 @@ import Testing
                     last = container
                     return container
                 }
-            }, settle: settle, liveInterval: liveInterval, tidyAfter: .milliseconds(200), importPatience: 1))
+            }, settle: settle, soon: 0.2, liveInterval: liveInterval, tidyAfter: .milliseconds(200), importPatience: 1))
         }
 
         private func container() throws -> ModelContainer {
@@ -94,7 +94,7 @@ import Testing
         try await mac.start(publisher)
         // This flush leaves one behind for what's held to its interval (activity: five minutes).
         publisher.update()
-        try await Task.sleep(for: .seconds(2.5))
+        try await Task.sleep(for: .milliseconds(500))
         mac.model.settings.sessionWarnAt = 0.5
         publisher.update()
         #expect(try await eventually { try await mac.records().devices.first?.payload.sessionWarnAt == 0.5 })
@@ -107,11 +107,11 @@ import Testing
         try await mac.stop(first)
         let before = try await mac.records()
         #expect(before.live.count == 2 && before.devices.count == 1)
-        let second = mac.publisher(settle: .seconds(3))
+        let second = mac.publisher(settle: .seconds(1))
         try await mac.start(second)
         // The first reading after launch arrives while the first import is still given its moment.
         second.update()
-        try await Task.sleep(for: .seconds(4))
+        try await Task.sleep(for: .seconds(1.5))
         try await mac.stop(second)
         let after = try await mac.records()
         #expect(Set(after.live.map(\.updatedAt)) == Set(before.live.map(\.updatedAt)))
@@ -120,9 +120,9 @@ import Testing
     }
 
     @Test func everyAccountGetsItsTurnWhenAllOfThemChange() async throws {
-        let mac = try Mac(), publisher = mac.publisher(liveInterval: 2)
+        let mac = try Mac(), publisher = mac.publisher(liveInterval: 1)
         try await mac.start(publisher)
-        try await Task.sleep(for: .seconds(1))
+        try await Task.sleep(for: .milliseconds(500))
         mac.read(.claude, used: 0.11)
         mac.read(.codex, used: 0.11)
         publisher.update()
@@ -265,7 +265,7 @@ import Testing
         // A reading that lands meanwhile doesn't bring it back, and sync isn't off before the deletions are sent.
         mac.read(.claude, used: 0.9)
         publisher.update()
-        try await Task.sleep(for: .seconds(2.5))
+        try await Task.sleep(for: .milliseconds(600))
         #expect(try await mac.records().isEmpty)
         #expect(publisher.status == .removing && settings.syncRemoving)
 

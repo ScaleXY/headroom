@@ -58,6 +58,8 @@ final class CloudPublisher {
         }
         /// How long the first import gets before anything is written, so a reinstalled Mac updates its old records instead of copying them.
         var settle = Duration.seconds(20)
+        /// How soon after a change it's published, for others to join it.
+        var soon: TimeInterval = 2
         /// How often readings go out while no color changes.
         var liveInterval: TimeInterval = 60
         /// How long the store gets to settle after an import before it's looked over.
@@ -219,7 +221,7 @@ final class CloudPublisher {
 
     /// Something changed on the Mac: publish soon (coalesced).
     func update() {
-        if isSeeded { flush(within: 2) }
+        if isSeeded { flush(within: environment.soon) }
     }
 
     /// Publishes in `seconds`, or when the flush already due comes sooner: a change never waits out
@@ -382,7 +384,7 @@ final class CloudPublisher {
         pending = nil
         guard isSeeded, let store, let model else { return }
         // One at a time: two at once could leave the older of two readings in the record.
-        guard !isFlushing else { return flush(within: 2) }
+        guard !isFlushing else { return flush(within: environment.soon) }
         isFlushing = true
         defer { isFlushing = false }
         let now = Date()
