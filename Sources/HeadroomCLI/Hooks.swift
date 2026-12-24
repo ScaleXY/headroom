@@ -36,7 +36,8 @@ struct HookCommand {
         // Lifecycle noise alone doesn't start a run: only agents, or a run already declared, do.
         if !exists { guard case .attempt = op else { return .ok } }
         let meta = exists ? hook.moved() : hook.begun(harness: a?["harness"] ?? "claude-code")
-        try? ctx.write([meta, op].compactMap(\.self).map { TaskEvent(at: now, run: run, source: .hook, op: $0) })
+        let link = ThreadLink.update(run: run, home: ctx.home, environment: ctx.environment, at: now, source: .hook)
+        try? ctx.write([meta, op].compactMap(\.self).map { TaskEvent(at: now, run: run, source: .hook, op: $0) } + link)
         if let block { ctx.output(jsonText(["decision": "block", "reason": block]) ?? "") }
         return .ok
     }

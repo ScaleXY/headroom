@@ -149,7 +149,7 @@ struct RunBuilder {
             if byPerson { stoppedAt = nil; endedAt = nil; runWait = nil } else if byAgent { clearRunWait(at: e.at) }
         }
         switch e.op {
-        case .meta(let title, let project, let harness, let host, let cwd, let sessionTitle, let repo, let branch):
+        case .meta(let title, let project, let harness, let host, let cwd, let sessionTitle, let repo, let branch, let link):
             if let title = TaskText.title(title) { run.title = title; titleAt = e.at }
             run.project = TaskText.title(project) ?? run.project
             run.harness = TaskText.title(harness) ?? run.harness
@@ -158,6 +158,7 @@ struct RunBuilder {
             run.sessionTitle = TaskText.title(sessionTitle) ?? run.sessionTitle
             run.repo = TaskText.clean(repo, limit: 400) ?? run.repo
             run.branch = TaskText.clean(branch, limit: 400) ?? run.branch
+            run.link = TaskText.clean(link, limit: 2048) ?? run.link
         case .add(let spec):
             add(spec, at: e.at, declares: declares, byAgent: byAgent)
         case .start(let id):

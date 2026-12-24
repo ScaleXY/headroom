@@ -9,6 +9,7 @@ enum RunActions {
     /// Brings the app hosting the run's session to the front (its terminal, editor or the desktop
     /// app). Without one, opens the run's folder in the default terminal, else in Finder.
     static func openSession(_ run: TaskRun) {
+        if RunThreadLink.open(run) { return } // On the session's own thread, where the app has links to threads.
         let ws = NSWorkspace.shared
         func app(_ id: String) -> URL? { ws.urlForApplication(withBundleIdentifier: id) }
         func folder(_ path: String) -> URL { URL(fileURLWithPath: path, isDirectory: true) }

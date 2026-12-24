@@ -237,6 +237,6 @@ extension Array where Element == TaskEvent {
         compactMap { if case .planMirror(let items, let tool) = $0.op { (items, tool) } else { nil } }
     }
     var metas: [(project: String?, harness: String?, host: String?, cwd: String?)] {
-        compactMap { if case .meta(_, let p, let h, let host, let cwd, _, _, _) = $0.op { (p, h, host, cwd) } else { nil } }
+        compactMap { if case .meta(_, let p, let h, let host, let cwd, _, _, _, _) = $0.op { (p, h, host, cwd) } else { nil } }
     }
 }

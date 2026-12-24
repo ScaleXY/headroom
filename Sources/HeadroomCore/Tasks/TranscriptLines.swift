@@ -176,7 +176,7 @@ extension TaskObserver {
                 s.cwd = s.cwd ?? (cwd.isEmpty ? nil : cwd)
             }
             s.branch = fields["gitBranch"].label(400) ?? s.branch
-            if s.host == nil, fields["entrypoint"] == "claude-desktop" { s.host = Self.desktopHost }
+            if s.host == nil, let host = fields["entrypoint"].string.flatMap({ Self.entrypointHosts[$0] }) { s.host = host }
             state.sessions[session] = s
             touch("session:" + session)
         }

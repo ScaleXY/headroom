@@ -152,6 +152,8 @@ public struct TaskRun: Codable, Sendable, Hashable, Identifiable {
     /// The repository slug and branch. Both stay on this Mac.
     public var repo: String?
     public var branch: String?
+    /// Opens the session's own thread in its host app (`run.meta`'s `link`). Never synced.
+    public var link: String?
 
     // Added with the run lifecycle. Every one is optional on disk.
 
@@ -187,7 +189,7 @@ public struct TaskRun: Codable, Sendable, Hashable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case id, title, project, harness, state, stale, progress, tokens, warning, nodes
-        case hidden, abandoned, question, time, mirrored, host, cwd, repo, branch, left, jobs
+        case hidden, abandoned, question, time, mirrored, host, cwd, repo, branch, link, left, jobs
         case startedAt = "started_at", updatedAt = "updated_at", turnEndedAt = "turn_ended_at", turnSeconds = "turn_seconds"
         case waitReason = "wait_reason", mustHaves = "must_haves", scopeChanges = "scope_changes", sessionTitle = "session_title"
         case hasDeclaredTasks = "has_declared_tasks", finishedEarlier = "finished_earlier", limitOutlook = "limit_outlook"

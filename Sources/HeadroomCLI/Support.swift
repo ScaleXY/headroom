@@ -191,7 +191,7 @@ struct Place {
     /// The latest a run's metadata recorded.
     init(recorded events: [TaskEvent]) {
         for e in events {
-            guard case .meta(_, _, _, let host, let cwd, _, _, _) = e.op else { continue }
+            guard case .meta(_, _, _, let host, let cwd, _, _, _, _) = e.op else { continue }
             self.host = host ?? self.host
             self.cwd = cwd ?? self.cwd
         }

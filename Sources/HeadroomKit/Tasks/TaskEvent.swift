@@ -8,7 +8,7 @@ import Foundation
 ///
 /// | `op` | fields |
 /// | :- | :- |
-/// | `run.meta` | `title`, `project`, `harness`, `host`, `cwd`, `session_title`, `repo`, `branch` (each optional; `host`, `cwd`, `repo` and `branch` stay on this Mac) |
+/// | `run.meta` | `title`, `project`, `harness`, `host`, `cwd`, `session_title`, `repo`, `branch`, `link` (each optional; `host`, `cwd`, `repo`, `branch` and `link` stay on this Mac) |
 /// | `task.add` | `task`, `title`, `effort` (number), `importance`, `steps` (total); re-adding updates the fields given |
 /// | `task.start` | `task` |
 /// | `task.progress` | `task`, `step` (done), `steps` (total), `fraction` (0…1), `note` |
@@ -46,8 +46,9 @@ public struct TaskEvent: Sendable, Hashable {
         /// `host` is the app the session runs in (a bundle id such as `com.googlecode.iterm2`, or
         /// `$TERM_PROGRAM`); `cwd` its working folder. Both stay on this Mac.
         /// `sessionTitle` is supplied by the harness, separate from the agent's declared `title`.
+        /// `link` opens the session's own thread in its host app (`t3code://threads/<env>/<thread>`).
         case meta(title: String?, project: String?, harness: String?, host: String? = nil, cwd: String? = nil,
-                  sessionTitle: String? = nil, repo: String? = nil, branch: String? = nil)
+                  sessionTitle: String? = nil, repo: String? = nil, branch: String? = nil, link: String? = nil)
         case add(TaskSpec)
         case start(task: String)
         case progress(task: String, step: Int?, total: Int?, fraction: Double?, note: String?)
@@ -133,7 +134,7 @@ extension TaskEvent: Codable {
     enum Key: String, CodingKey {
         case v, ts, run, src, op, task, title, project, harness, host, cwd, effort, importance, steps, step, fraction, note, options
         case waitFor = "for", evidence, reason, attempt, kind, model, provider, tag, parent, at, tokens, outcome, blocked, items, tool, hidden, instead
-        case agentType = "agent_type", sessionTitle = "session_title", repo, branch
+        case agentType = "agent_type", sessionTitle = "session_title", repo, branch, link
     }
 
     public struct UnknownOp: Error { public var op: String }
@@ -147,7 +148,8 @@ extension TaskEvent: Codable {
         op = switch name {
         case "run.meta":
             try .meta(title: c.optional(.title), project: c.optional(.project), harness: c.optional(.harness), host: c.optional(.host),
-                      cwd: c.optional(.cwd), sessionTitle: c.optional(.sessionTitle), repo: c.optional(.repo), branch: c.optional(.branch))
+                      cwd: c.optional(.cwd), sessionTitle: c.optional(.sessionTitle), repo: c.optional(.repo), branch: c.optional(.branch),
+                      link: c.optional(.link))
         case "task.add":
             try .add(TaskSpec(id: c.required(.task), title: c.optional(.title), effort: c.optional(.effort), importance: c.optional(.importance),
                               steps: c.optional(.steps)))
@@ -191,9 +193,9 @@ extension TaskEvent.Op {
     /// What a line calls the op, and what it carries after the keys every line has. A nil is left out.
     var wire: (name: String, fields: [(TaskEvent.Key, (any Encodable)?)]) {
         switch self {
-        case .meta(let title, let project, let harness, let host, let cwd, let sessionTitle, let repo, let branch):
+        case .meta(let title, let project, let harness, let host, let cwd, let sessionTitle, let repo, let branch, let link):
             ("run.meta", [(.title, title), (.project, project), (.harness, harness), (.host, host), (.cwd, cwd), (.sessionTitle, sessionTitle),
-                          (.repo, repo), (.branch, branch)])
+                          (.repo, repo), (.branch, branch), (.link, link)])
         case .add(let spec):
             ("task.add", [(.task, spec.id), (.title, spec.title), (.effort, spec.effort), (.importance, spec.importance), (.steps, spec.steps)])
         case .start(let t): ("task.start", [(.task, t)])

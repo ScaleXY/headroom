@@ -64,6 +64,8 @@ public actor TaskObserver {
     static let saveInterval: TimeInterval = 30
     /// The Claude desktop app, by the `entrypoint` its sessions' lines carry.
     static let desktopHost = "com.anthropic.claudefordesktop"
+    /// The apps sessions run in, by the `entrypoint` their lines carry.
+    static let entrypointHosts = ["claude-desktop": desktopHost, "t3-code": "com.t3tools.t3code"]
 
     public let roots: LogRoots
     public let home: URL

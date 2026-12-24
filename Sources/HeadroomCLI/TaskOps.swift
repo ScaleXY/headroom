@@ -330,6 +330,7 @@ enum TaskOps {
     /// host app and folder; with the `last` place known, also whenever that changed.
     static func withMeta(_ events: [TaskEvent], run: String, title: String? = nil, project: String? = nil, last: Place? = nil,
                          ctx: TaskContext) -> [TaskEvent] {
+        let events = events + ThreadLink.update(run: run, home: ctx.home, environment: ctx.environment, at: ctx.now(), source: .agent)
         let first = !FileManager.default.fileExists(atPath: TaskJournal.url(run: run, stream: .journal, home: ctx.home).path)
         let here = Place(environment: ctx.environment, cwd: ctx.environment["PWD"]), moved = first || last.map(here.moved) ?? false
         guard moved || title != nil || project != nil else { return events }
