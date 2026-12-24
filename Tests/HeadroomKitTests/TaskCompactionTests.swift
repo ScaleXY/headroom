@@ -27,6 +27,10 @@ import Testing
         rest.nodes.removeAll { ["~agent-a", "~agent-c", "~agent-d"].contains($0.id) }
         rest.finishedEarlier = 3
         #expect(rest.nodes.map(\.id) == ["~agent-b", "~agent-e", "~agent-f"] && Self.compacted == rest)
+        // Later, f has gone too, on top of the three.
+        var later = rest
+        later.nodes[2].state = .done
+        TaskCompaction.compact(later, now: TL.t(Self.now + 2 * 86400)).check("run nodes.id=~agent-b,~agent-e finished_earlier=4")
         // Compacting again keeps the count, and within a day nothing goes.
         #expect(TaskCompaction.compact(rest, now: TL.t(Self.now)) == rest && TaskCompaction.compact(Self.longRun, now: TL.t(3600)) == Self.longRun)
     }
@@ -40,6 +44,11 @@ import Testing
         2d  spawn agent:g parent=agent:a
         """).fold(Self.now)
         TaskCompaction.compact(run, now: TL.t(Self.now)).check("run nodes.id=~agent-a,~agent-g finished_earlier=2")
+        // Also where a itself says it is done.
+        var closed = run
+        closed.nodes[0].state = .done
+        closed.nodes[0].endedAt = TL.t(10)
+        TaskCompaction.compact(closed, now: TL.t(Self.now)).check("run nodes.id=~agent-a,~agent-g finished_earlier=2")
     }
 
     @Test func declaredRunsAreLeftAlone() {

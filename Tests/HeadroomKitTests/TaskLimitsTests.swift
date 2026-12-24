@@ -59,6 +59,8 @@ import Testing
 
     @Test func finishingBeforeTheWindowGivesOutHasNoPause() {
         adjust(run(need: 200_000), limits(used: 0.4, runsOutIn: 1)).check("run limit_outlook.pause_at=nil limit_outlook.finish_at=0.5h warning=nil")
+        // A rate over what this Mac is known to spend is all of it, not more.
+        adjust(run(), limits(used: 0.4), spend: 200_000).check("run limit_outlook.share=1")
         // A window that lasts to its reset doesn't pause anything.
         adjust(run(), limits(used: 0.4, runsOutIn: 2)).check("run limit_outlook.finish_at=2.75h limit_outlook.pause_at=nil")
     }
@@ -85,6 +87,17 @@ import Testing
         adjust(run(.waiting, waiting: .input), limits(used: 1, blocked: 1)).check("run wait_reason=input limit_outlook.pause_at=0")
     }
 
+    @Test func ofTwoProvidersTheFirstToRunOutIsShown() {
+        let snapshots = [limits(used: 0.4, runsOutIn: 1), limits(.codex, used: 0.4, runsOutIn: 0.5)]
+        TaskLimits.adjust(run(agent: "codex"), providers: snapshots, now: now, calendar: calendar, locale: locale)
+            .check("run limit_outlook.provider=codex limit_outlook.pause_at=0.5h")
+    }
+
+    @Test func harnessesNameTheirProvider() {
+        let names = ["claude", "claude-code", "Anthropic", "codex", "openai", "cursor", nil]
+        #expect(names.map(TaskLimits.provider) == [.claude, .claude, .claude, .codex, .codex, nil, nil])
+    }
+
     @Test func nothingKnownMeansNoOutlook() { adjust(run(rate: nil, need: nil), limits(used: 0.4)).check("run limit_outlook=nil") }
 
     /// With a forecast of its own and no token rate. Finishing first, or no forecast: no warning; a finished run spends nothing.
@@ -102,6 +115,8 @@ import Testing
         #expect(line(.claude, limits(used: 0.62, resetsIn: 7)) == "5-hour window 38% left, resets 3 PM")
         #expect(line(.claude, limits(used: 0.8, resetsIn: 2, runsOutIn: 0.5)) == "5-hour window 20% left, resets 10 AM; at this rate it runs out around 8:30 AM")
         #expect(line(.claude, limits(used: 1, blocked: 1)) == "5-hour window used up, back today 9 AM")
+        #expect(line(.claude, limits(used: 0.5, blocked: 1, by: "weekly")) == "Weekly limit used up, back today 9 AM")
+        #expect(line(.claude, limits(used: 0.5, resetsIn: -1)) == "5-hour window 50% left")
         #expect(line(.codex, limits(used: 0.5)) == nil && line(.claude, limits()) == nil)
     }
 }

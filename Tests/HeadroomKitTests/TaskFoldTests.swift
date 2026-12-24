@@ -73,6 +73,7 @@ import Testing
         "add p/a importance=optional; fail p/a; done p/b": "done",
         "add p/a p/b importance=optional; cancel p/a; skip p/b; done p/c": "done",
         "skip p/a p/b": "skipped",
+        "skip p/a; add p/b": "planned",
         "add p/a p/b": "planned",
         "add p/a; done p/b": "parked",
         "wait p/a for=limit; done p/b": "waiting wait_reason=limit",

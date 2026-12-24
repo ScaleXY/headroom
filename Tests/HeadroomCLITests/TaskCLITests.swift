@@ -184,6 +184,7 @@ import Testing
             1$ tool update_task action=done id=fix:auth         # read as run `fix`, which doesn't exist
             says "no run 'fix'" fix/auth
             $ task add api/rate --title "Rate limits"; task start api/rate; task add docs --effort xs       # no title: it's known
+            starts "[hr:r1:docs] updated · "
             r1? docs effort=1 title=Docs
         a failure worked around names what takes over
             64$ task fail api/schema --reason x --instead api/schema        # not itself
@@ -191,6 +192,8 @@ import Testing
             says "↷ docs failed, replaced by docs-manual" "headroom task add docs-manual"
             $ task add docs-manual --title "Write the docs by hand"
             r1? docs replaced_by=docs-manual !counted
+            $ tasks
+            says "↷ Docs" "replaced by docs-manual"
         a parent with open children closes only with --force
             $ task start api/schema
             64$ task done api
@@ -215,6 +218,12 @@ import Testing
             64$ task progress api/tests --step 5/4; task progress api/tests --step 5; task progress api/schema --step 2     # over, over the plan's 4, no total
             $ task progress api/schema --step 2/3; task progress api/schema --step 3
             r1? api/schema steps=3,3
+        open tasks are named running first
+            $ task start docs
+            ends "open: docs (running <1m), api/schema (planned), api/tests (planned)"
+        an agent that ended without a report leaves its task unconfirmed
+            $ harness attempt.upsert attempt=agent:k tag=docs; harness attempt.end attempt=agent:k outcome=ok; tasks
+            says "✓ Docs" unconfirmed
         every write answers in at most three lines
             $ task start api/schema
             = started api/schema · run 0% · open: api/schema (running <1m), api/tests (planned), docs (planned)
@@ -288,7 +297,7 @@ import Testing
         try app(-60)
         h.play("$ tasks\nsays \"From the app\" \"⚠ transcript unreadable\"\nomits \"isn't running\"")
         try app(60) // a run written to since is folded here, keeping the app's warning
-        h.play("$ tasks\nsays \"Refactor auth\" \"⚠ transcript unreadable\"")
+        h.play("$ tasks\nsays \"Refactor auth\" \"⚠ transcript unreadable\"\n$ tasks --run r1\nsays \"Refactor auth\"")
         try app(-60, pid: 999_999) // a dead writer's file is ignored
         h.play("$ tasks\nsays \"Refactor auth\"")
         h.play("$ tasks --json")

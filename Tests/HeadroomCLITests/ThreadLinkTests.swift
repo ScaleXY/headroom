@@ -30,6 +30,7 @@ import Testing
         (["T3CODE_THREAD_ID": "t1", "T3CODE_HOME": "/elsewhere"], nil),
         (["T3CODE_THREAD_ID": "../t1?x=1", "T3CODE_HOME": "/t3"], nil),
         (["T3CODE_THREAD_ID": "t1", "T3CODE_HOME": "/bent"], nil),
+        (["T3CODE_THREAD_ID": String(repeating: "t", count: 129), "T3CODE_HOME": "/t3"], nil),
     ]) func linksNeedAThreadAndAnEnvironment(environment: [String: String], link: String?) {
         let files = ["/t3/userdata/environment-id": "env-1\n", "/Users/me/.t3/userdata/environment-id": "env-home", "/bent/userdata/environment-id": "env/../x"]
         #expect(ThreadLink.current(environment: environment) { files[$0] } == link)

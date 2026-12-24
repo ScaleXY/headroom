@@ -179,7 +179,7 @@ import Testing
     /// `inf` would trap in the kqueue timeout and `nan` spin for ever.
     @Test func timeoutsAreFiniteAndFitATimespec() {
         for bad in ["inf", "nan", "infs", "nanh", "1e400", "1e400d", "-inf"] { #expect(WaitCommand.parseDuration(bad) == nil, "\(bad)") }
-        for (text, seconds) in ["90s": 90.0, "2d": 172_800, "15": 15] { #expect(WaitCommand.parseDuration(text) == seconds, "\(text)") }
+        for (text, seconds) in ["90s": 90.0, "45m": 2700, "2d": 172_800, "15": 15] { #expect(WaitCommand.parseDuration(text) == seconds, "\(text)") }
         #expect(WaitCommand.parseDuration("1e30h").map { $0 <= Double(Int32.max) } == true)
     }
 }

@@ -146,6 +146,11 @@ import Testing
 
     @Test func textIsCleaned() {
         #expect(["  \n\t ", "ok", nil].map(TaskText.note) == [nil, "ok", nil])
-        #expect(TaskText.title("ok") == "ok" && TaskText.title(nil) == nil)
+        #expect(TaskText.title("ok") == "ok" && TaskText.title(nil) == nil && TaskText.title("a\u{2066}b\u{2069}") == "ab")
+        #expect(TaskText.options((1...11).map(String.init)) == (1...10).map(String.init))
+    }
+
+    @Test func pathsFitTwoHundredCharacters() {
+        #expect([200, 201].map { TaskPath.isValid(String(repeating: "a", count: $0)) } == [true, false])
     }
 }

@@ -20,8 +20,9 @@ import Testing
     }
 
     @Test func labelsMatchLogModels() {
-        let pairs = [("Fable", "claude-fable-5-2"), ("Sonnet 5.5", "claude-sonnet-5-5"), ("Fable", "claude-opus-5-5"), ("", "claude-opus-5-5")]
-        #expect(pairs.map { LimitUse.matches(label: $0, model: $1) } == [true, true, false, false])
+        let pairs = [("Fable", "claude-fable-5-2"), ("Sonnet 5.5", "claude-sonnet-5-5"), ("Fable", "claude-opus-5-5"), ("", "claude-opus-5-5"),
+                     ("Sonnet 5.5", "claude-sonnet-4-5")]
+        #expect(pairs.map { LimitUse.matches(label: $0, model: $1) } == [true, true, false, false, false])
     }
 
     @Test func aFlickerIsRememberedForHalfAnHour() { #expect(inUse([(0, true, []), (20, false, []), (31, false, [])]) == [true, true, false]) }

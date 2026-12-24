@@ -86,6 +86,8 @@ import Testing
             says "run r1 \\\"Refactor auth\\\"" "  tests" "Keep reporting"
             $ hook SessionStart source=clear session_id=s2 cwd=/Users/me/shop
             says "headroom task adopt r1"
+            $ hook SessionStart source=clear session_id=s2 cwd=/Users/me/elsewhere
+            silent
             $ hook SessionStart source=compact session_id=s2 cwd=/Users/me/shop
             silent
             s2: 0 events                                                        # it never starts a run
@@ -98,6 +100,8 @@ import Testing
             r1: 5 events; has run.meta host=vscode cwd=/Users/me/shop/web
             $ HEADROOM_RUN=p TERM_PROGRAM=ghostty PWD=/Users/me/app task plan <<< [{"id": "a"}]
             p: first run.meta project=app host=ghostty cwd=/Users/me/app
+            $ HEADROOM_RUN=p TERM_PROGRAM=ghostty PWD=/Users/me/api task plan <<< [{"id": "b"}]
+            p? run cwd=/Users/me/api
         """#))
     func hooks(_ scenario: Scenario) { Home().play(scenario) }
 

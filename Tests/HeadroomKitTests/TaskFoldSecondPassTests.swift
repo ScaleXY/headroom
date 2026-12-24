@@ -342,6 +342,85 @@ import Testing
         2       abandon
         10?     run abandoned partial
     """#)) func replaced(_ s: Scenario) { s.play() }
+
+    @Test(arguments: [
+        "doing X instead": true, "a workaround": true, "will work around it": true, "worked around it": true, "using the fallback": true,
+        "fall back to v1": true, "Falling back": true, "an alternative": true, "switching to npm": true, "switched to npm": true,
+        "patched rather than rebuilt": true, "replaced by b": true, "replacing it": true, "a pivot": true, "timed out": false,
+    ]) func aReasonThatNamesAnotherWay(_ reason: String, pivots: Bool) { #expect(TaskFold.pivots(reason) == pivots) }
+
+    @Test(arguments: Scenario.all(#"""
+    the session's own work is parked once it is gone
+        0       add a; start a
+        10      end
+        20?     a parked in_flight=0
+
+    a stopped turn's length is that turn's
+        0       add a; start a; session to=600
+        601     stop
+        1000    session to=1300
+        1301    stop
+        1400?   run turn_ended_at=1301 turn_seconds=300
+
+    a break past five minutes isn't work
+        0       add a; start a; session
+        5m      session
+        10m+1   session
+        10m+1?  run time.working=300 time.idle=301
+
+    the recent rate leaves out what was spent before
+        0       add a; start a; session to=3h rate=100
+        3h?     run recent_tokens_per_hour=360000
+
+    a replaced task started again is its own again
+        0       add a b
+        1       fail a "no" instead=b
+        2?      a replaced_by=b
+        3       start a
+        4?      a running replaced_by=nil counted
+
+    a must-have's named replacement is one, though it was there before
+        0       add a importance=critical; add b
+        1       fail a "no" instead=b
+        2?      b importance=critical
+
+    steps never read past their total
+        0       add a b
+        1       progress a step=5 steps=4; progress b step=4 steps=5
+        2?      a steps=5,5; b steps=4,5
+        3       add b steps=3
+        4?      b steps=3,3
+
+    a wait doesn't reopen finished work
+        0       add a b
+        1       done a
+        2       wait a for=input "?"
+        3?      a done wait_reason=nil
+
+    a run given up on is taken up again
+        0       add a b
+        1       abandon
+        2       resume
+        3?      run !abandoned
+
+    with two steps of a mirrored plan in progress a helper is under neither
+        0       session
+        1       mirror 1=in_progress 2=in_progress
+        2       spawn agent:h parent=session:1
+        3?      ~agent-h parent=nil
+
+    the session's tokens aren't a delegated task's
+        0       add a b; session
+        1       spawn k tag=b
+        2       start a b
+        3       activity session:1 tokens=1000
+        4?      a tokens=1000; b tokens=0
+    """#)) func reports(_ s: Scenario) { s.play() }
+
+    @Test func runsListNewestFirst() {
+        let events = TL("0 add a run=old\n5 add a run=new\n5 add a run=other").events
+        #expect(TaskFold.fold(events, now: TL.t(9)).map(\.id) == ["new", "other", "old"])
+    }
 }
 
 @Suite struct TaskFoldPropertyTests {
