@@ -51,7 +51,9 @@ extension TaskCompaction {
         var drop: Set<Int> = []
         var stretches: [String: [(at: Date, line: Int?)]] = [:]
         var deadlines: [Date] = []
-        // The fold itself, to know which attempts are open.
+        // The fold itself, to know which attempts are open. An end closes the session's own too, which the fold leaves
+        // open, until that starts again.
+        var closed: [String: Date] = [:]
         var run = RunBuilder(id: "", at: first.event.at, abandonAfter: TaskFold.defaultAbandonAfter)
         func settle() {
             for seq in stretches.values where seq.count > 2 {
@@ -63,12 +65,17 @@ extension TaskCompaction {
             stretches = [:]
         }
         for (e, line) in items {
-            if case .activity(let key, nil, _) = e.op, run.isOpen(key), !deadlines.contains(where: { e.at >= $0 }) {
+            if case .activity(let key, nil, _) = e.op, run.isOpen(key), closed[key] == nil, !deadlines.contains(where: { e.at >= $0 }) {
                 stretches[key, default: []].append((e.at, line))
             } else {
                 settle()
                 deadlines.removeAll { e.at >= $0 }
-                if case .wait = e.op, e.source == .agent || e.source == .user { deadlines.append(e.at.addingTimeInterval(TaskFold.waitGrace)) }
+                switch e.op {
+                case .wait where e.source == .agent || e.source == .user: deadlines.append(e.at.addingTimeInterval(TaskFold.waitGrace))
+                case .attempt(let spec): if let end = closed[spec.key], e.at > end { closed[spec.key] = nil }
+                case .end, .abandon: closed.merge(run.attempts.keys.filter(run.isOpen).map { ($0, e.at) }) { first, _ in first }
+                default: break
+                }
             }
             run.apply(e)
         }

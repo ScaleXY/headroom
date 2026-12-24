@@ -126,4 +126,18 @@ import Testing
         let drop = TaskCompaction.droppableActivity(journal: [], observed: long.events)
         #expect(!drop.isEmpty && long.fold(6 * 3600) == TL(events: long.events.indices.filter { !drop.contains($0) }.map { long.events[$0] }).fold(6 * 3600))
     }
+
+    /// What a session does after its end stays line by line, until it is seen starting again.
+    @Test func activityAfterAnEndStays() {
+        func dropped(reopened: Bool) -> [Double] {
+            var tl = TL()
+            tl.session(0, 3600, every: 30)
+            tl.at(3601, .end)
+            if reopened { tl.at(3602, .attempt(.init(key: "session:1", kind: .session))) }
+            for s in stride(from: 3630.0, through: 8 * 3600, by: 30) { tl.at(s, .activity(attempt: "session:1", at: nil, tokens: nil)) }
+            return TaskCompaction.droppableActivity(journal: [], observed: tl.events).map { tl.events[$0].at.timeIntervalSince(TL.t(0)) }
+        }
+        #expect(dropped(reopened: false).allSatisfy { $0 < 3600 } && !dropped(reopened: false).isEmpty)
+        #expect(dropped(reopened: true).contains { $0 > 3700 })
+    }
 }
