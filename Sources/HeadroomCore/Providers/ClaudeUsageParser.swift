@@ -12,15 +12,10 @@ enum ClaudeUsageParser {
         ("seven_day_opus", .modelWeekly, "Opus"), ("seven_day_sonnet", .modelWeekly, "Sonnet"),
     ]
 
-    static func parse(
-        _ data: Data,
-        fetchedAt: Date,
-        plan: PlanInfo? = nil,
-        accountKey: String? = nil
-    ) throws(ProviderFailure) -> LimitReading {
+    static func parse(_ data: Data, fetchedAt: Date, plan: PlanInfo? = nil, accountKey: String? = nil) throws(Fault) -> LimitReading {
         let root = jsonObject(data) ?? [:]
         let limits = root["limits"] as? [[String: Any]]
-        guard limits != nil || root["five_hour"] != nil || root["seven_day"] != nil else { throw ProviderFailure(.schemaDrift) }
+        guard limits != nil || root["five_hour"] != nil || root["seven_day"] != nil else { throw .schemaDrift }
 
         var windows: [LimitWindow] = []
         /// The first window with an id stands, so the legacy keys only fill gaps.

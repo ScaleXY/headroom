@@ -54,15 +54,13 @@ case "reads":
     print(String(format: "start %.1f MB", footprintMB()))
     let resolver = CLIResolver()
     let claude = ClaudeUsageClient(refreshedBy: nil)
-    let codex = CodexAppServerClient { await resolver.path(for: .codex) }
-    let status = StatusClient.live
     for i in 0..<option("--count", 3) {
         func step(_ what: String) { print(String(format: "[%d] %@ %.1f MB", i, what, footprintMB())) }
-        _ = try? await ClaudeCredentialReader.live.read()
+        _ = try? await ClaudeCredentials.read()
         step("keychain")
         step("claude " + (await claude.read().fault == nil ? "ok" : "fault"))
-        step("codex " + (await codex.read().fault == nil ? "ok" : "fault"))
-        _ = await status.fetch(.claude)
+        step("codex " + (await CodexAppServerClient(at: resolver.path(for: .codex)).read().fault == nil ? "ok" : "fault"))
+        _ = await StatusClient.fetch(.claude)
         step("status")
     }
 

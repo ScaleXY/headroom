@@ -39,7 +39,7 @@ enum CodexRequest {
 
 /// How the app-server is reached.
 struct CodexLaunch: Sendable, Hashable {
-    enum Mode: String, Sendable, Hashable {
+    enum Mode: Sendable {
         /// Proxy to the user's already-running app-server daemon.
         case proxy
         /// A private, isolated server that exits when the read is done.
@@ -48,8 +48,9 @@ struct CodexLaunch: Sendable, Hashable {
 
     var mode: Mode
     var executable: String
-    var arguments: [String]
     var workingDirectory: String?
+
+    var arguments: [String] { ["app-server"] + (mode == .proxy ? ["proxy"] : Self.isolationOverrides) }
 
     /// Overrides that keep a spawned server from booting MCP servers, plugins, marketplace sync,
     /// hooks, a daemon or the updater (PLAN §14.2). The `-c features.X=false` form tolerates
@@ -60,14 +61,6 @@ struct CodexLaunch: Sendable, Hashable {
         "features.hooks=false", "features.daemon_auto_start=false", "features.in_app_updates=false",
         "mcp_servers={}", "analytics.enabled=false", #"model_provider="openai""#,
     ].flatMap { ["-c", $0] }
-
-    static func spawn(codex: String, workingDirectory: String?) -> CodexLaunch {
-        CodexLaunch(mode: .spawn, executable: codex, arguments: ["app-server"] + isolationOverrides, workingDirectory: workingDirectory)
-    }
-
-    static func proxy(codex: String, workingDirectory: String?) -> CodexLaunch {
-        CodexLaunch(mode: .proxy, executable: codex, arguments: ["app-server", "proxy"], workingDirectory: workingDirectory)
-    }
 }
 
 /// A newline-delimited JSON channel to an app-server.
@@ -79,32 +72,19 @@ protocol JSONLineChannel: Sendable {
     func close() async
 }
 
-protocol CodexChannelFactory: Sendable {
-    func open(_ launch: CodexLaunch) async throws -> any JSONLineChannel
-}
-
-/// Says whether the user's app-server daemon is listening.
-protocol CodexDaemonProbe: Sendable {
-    func isDaemonListening() -> Bool
-}
-
-/// Connects to `~/.codex/app-server-control/app-server-control.sock` and hangs up immediately.
-struct UnixSocketDaemonProbe: CodexDaemonProbe {
-    let socketPath: String
-
-    init(home: String = NSHomeDirectory()) {
-        socketPath = home + "/.codex/app-server-control/app-server-control.sock"
-    }
-
-    func isDaemonListening() -> Bool {
+/// The user's own app-server daemon.
+enum CodexDaemon {
+    /// Connects to `~/.codex/app-server-control/app-server-control.sock` and hangs up immediately.
+    static func isListening() -> Bool {
+        let path = NSHomeDirectory() + "/.codex/app-server-control/app-server-control.sock"
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return false }
         defer { Darwin.close(fd) }
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)
         // The rest of `sun_path` is zeros, so a path shorter than it is terminated.
-        guard socketPath.utf8.count < MemoryLayout.size(ofValue: addr.sun_path) else { return false }
-        withUnsafeMutableBytes(of: &addr.sun_path) { $0.copyBytes(from: socketPath.utf8) }
+        guard path.utf8.count < MemoryLayout.size(ofValue: addr.sun_path) else { return false }
+        withUnsafeMutableBytes(of: &addr.sun_path) { $0.copyBytes(from: path.utf8) }
         return withUnsafeBytes(of: &addr) { raw in
             connect(fd, raw.baseAddress!.assumingMemoryBound(to: sockaddr.self), socklen_t(raw.count)) == 0
         }
@@ -112,12 +92,6 @@ struct UnixSocketDaemonProbe: CodexDaemonProbe {
 }
 
 /// Spawns the app-server with `Foundation.Process` and speaks newline-delimited JSON over stdio.
-struct ProcessChannelFactory: CodexChannelFactory {
-    func open(_ launch: CodexLaunch) async throws -> any JSONLineChannel {
-        try ProcessLineChannel(launch)
-    }
-}
-
 final class ProcessLineChannel: JSONLineChannel {
     private let process = Process()
     private let input = Pipe()
@@ -156,18 +130,13 @@ final class ProcessLineChannel: JSONLineChannel {
             try process.run()
         } catch {
             output.fileHandleForReading.readabilityHandler = nil
-            throw ProcessLaunchError(executable: launch.executable)
+            throw error
         }
     }
 
-    func send(_ line: Data) async throws {
-        try input.fileHandleForWriting.write(contentsOf: line)
-    }
+    func send(_ line: Data) throws { try input.fileHandleForWriting.write(contentsOf: line) }
 
-    func nextLine() async throws -> Data? {
-        for await line in lines.stream { return line }
-        return nil
-    }
+    func nextLine() async -> Data? { await lines.stream.first { _ in true } }
 
     func close() async {
         lines.continuation.finish()
