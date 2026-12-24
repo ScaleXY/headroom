@@ -51,8 +51,8 @@ class SettingsCanvas: CanvasControlView {
     }
 
     /// Switches `kinds` together; the first says whether they're on.
-    func toggle(_ title: String, _ detail: String, _ kinds: NotificationKind...) {
-        toggle(title, detail, on: settings.notifies(kinds[0])) { [weak self, settings] in
+    func toggle(_ title: String, _ detail: String, _ kinds: NotificationKind..., enabled: Bool = true) {
+        toggle(title, detail, on: settings.notifies(kinds[0]), enabled: enabled) { [weak self, settings] in
             let on = !settings.notifies(kinds[0])
             for kind in kinds { settings.setNotifies(kind, on) }
             if on { self?.alertTurnedOn() }

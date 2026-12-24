@@ -7,20 +7,6 @@ import HeadroomKit
 /// taken as seen, so a restart never repeats one. Hidden runs never alert; a closed run doesn't
 /// "finish", and a session that simply ends (a left run) says nothing.
 struct TaskAlerts {
-    struct Alert: Equatable, Sendable {
-        var kind: TaskNotificationKind
-        /// One per episode: what the delivered ledger remembers.
-        var id: String
-        /// The notification's identifier: a later alert with the same one replaces it on screen.
-        var request: String
-        var run: String
-        var title: String
-        var body: String
-        var sound: Bool
-        /// The app can bring the run's session forward ("Open Session").
-        var openable: Bool
-    }
-
     /// What can hold of a run; an episode starts when one that didn't hold does.
     private enum Condition: Hashable {
         /// `turn`: the agent's turn ended with work open and the session still there.
@@ -41,27 +27,26 @@ struct TaskAlerts {
     /// still tracked, so turning one on later doesn't fire for something old. `quietAfter` is the
     /// threshold the fold used for `stale`, for the alert's wording.
     mutating func evaluate(_ runs: [TaskRun], now: Date, quietAfter: TimeInterval = TaskFold.defaultStaleAfter,
-                           enabled: (TaskNotificationKind) -> Bool) -> [Alert] {
+                           enabled: (NotificationKind) -> Bool) -> [Notifier.Alert] {
         let current = Dictionary(runs.filter { $0.isActive(now: now) }.map { ($0.id, Self.conditions($0)) }, uniquingKeysWith: { a, _ in a })
         let previous = held
         held = current
         // Forget runs gone from view once their windows have passed.
         last = last.filter { now.timeIntervalSince($0.value.at) < Self.againWindow }
         guard let previous else { return [] }
-        var out: [Alert] = []
+        var out: [Notifier.Alert] = []
         for r in runs where !r.hidden {
             guard let started = current[r.id]?.subtracting(previous[r.id] ?? []), !started.isEmpty else { continue }
             let name = RunsPresenter(now: now).label(r)
-            func alert(_ kind: TaskNotificationKind, _ event: String, request: String? = nil, _ title: String, _ body: String, sound: Bool = false) {
-                let id = "task.\(event).\(Int(r.updatedAt.timeIntervalSince1970))"
-                out.append(Alert(kind: kind, id: id, request: request ?? id, run: r.id, title: title, body: body, sound: sound,
-                                 openable: r.host != nil || r.cwd != nil))
+            func alert(_ kind: NotificationKind, _ event: String, request: String? = nil, _ title: String, _ body: String, sound: Bool = false) {
+                out.append(Notifier.Alert(kind: kind, id: "task.\(event).\(Int(r.updatedAt.timeIntervalSince1970))", title: title, body: body,
+                                          sound: sound, request: request, run: r.id, openable: r.host != nil || r.cwd != nil))
             }
             /// Whether the run did this within `window`, with the same outcome.
-            func recently(_ kind: TaskNotificationKind, _ outcome: TaskRunState? = nil, within window: TimeInterval) -> Bool {
+            func recently(_ kind: NotificationKind, _ outcome: TaskRunState? = nil, within window: TimeInterval) -> Bool {
                 last[kind.rawValue + r.id].map { now.timeIntervalSince($0.at) < window && $0.outcome == outcome } ?? false
             }
-            func note(_ kind: TaskNotificationKind, _ outcome: TaskRunState? = nil) { last[kind.rawValue + r.id] = (now, outcome) }
+            func note(_ kind: NotificationKind, _ outcome: TaskRunState? = nil) { last[kind.rawValue + r.id] = (now, outcome) }
             if started.contains(.input) {
                 // Permission prompts come in bursts: one notification per run, sounding once.
                 alert(.needsInput, "input.\(r.id)", request: "task.input.\(r.id)", RunWords.alertNeedsInput(name), Self.question(r),
@@ -110,10 +95,9 @@ struct TaskAlerts {
 
     /// What the run is asking, in its own words when known.
     static func question(_ r: TaskRun) -> String {
-        if let q = r.question?.text.trimmingCharacters(in: .whitespacesAndNewlines), !q.isEmpty { return q }
         let waiting = r.nodes.first { $0.state == .waiting && $0.waitReason == .input }
-        if let note = waiting?.waitNote?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty { return note }
-        return waiting.map { "\($0.title) is waiting for your answer." } ?? "An agent is waiting for your answer."
+        let words = [r.question?.text, waiting?.waitNote].lazy.compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+        return words.first { !$0.isEmpty } ?? waiting.map { "\($0.title) is waiting for your answer." } ?? "An agent is waiting for your answer."
     }
 
     /// Done leaves, counted ones and those with their unit ("5 tasks"); compacted leaves were done.

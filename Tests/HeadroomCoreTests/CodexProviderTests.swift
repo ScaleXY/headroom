@@ -66,16 +66,16 @@ final class FakeChannel: JSONLineChannel, @unchecked Sendable {
     }
 }
 
-final class FakeFactory: CodexChannelFactory, @unchecked Sendable {
+final class FakeFactory: @unchecked Sendable {
     private let lock = NSLock()
     private var channels: [FakeChannel]
     private(set) var launches: [CodexLaunch] = []
     init(_ channels: [FakeChannel]) { self.channels = channels }
 
-    func open(_ launch: CodexLaunch) async throws -> any JSONLineChannel {
+    @Sendable func open(_ launch: CodexLaunch) throws -> any JSONLineChannel {
         try lock.withLock {
             launches.append(launch)
-            guard !channels.isEmpty else { throw ProcessLaunchError(executable: launch.executable) }
+            guard !channels.isEmpty else { throw Fault.cliMissing }
             return channels.removeFirst()
         }
     }
@@ -83,9 +83,14 @@ final class FakeFactory: CodexChannelFactory, @unchecked Sendable {
     var recorded: [CodexLaunch] { lock.withLock { launches } }
 }
 
-struct FixedProbe: CodexDaemonProbe {
+struct FixedProbe {
     var listening: Bool
-    func isDaemonListening() -> Bool { listening }
+}
+
+extension CodexAppServerClient {
+    init(factory: FakeFactory, daemon: FixedProbe, clock: FakeClock, timeout: Duration = .seconds(10), locateCodex: () -> String?) {
+        self.init(codex: locateCodex(), open: factory.open, isDaemonListening: { daemon.listening }, now: { clock.now }, timeout: timeout)
+    }
 }
 
 func line(_ obj: [String: Any]) -> Data { try! JSONSerialization.data(withJSONObject: obj) }
@@ -144,17 +149,16 @@ func happyChannel(account: String = "codex/openai-free-account-read.json", limit
     }
 
     @Test func missingSnapshotIsSchemaDrift() {
-        #expect(throws: ProviderFailure(.schemaDrift)) { try CodexRateLimitParser.rateLimits(["foo": 1], fetchedAt: now) }
+        #expect(throws: Fault.schemaDrift) { try CodexRateLimitParser.rateLimits(["foo": 1], fetchedAt: now) }
     }
 
     @Test func accountStatuses() {
-        #expect(CodexRateLimitParser.account(result("codex/signed-out-account-read.json")).fault == .signedOut)
-        #expect(CodexRateLimitParser.account(result("codex/apikey-account-read.json")).fault == .apiKeyLogin)
-        #expect(CodexRateLimitParser.account(result("codex/enterprise-account-read.json")).fault == .enterprise)
-        #expect(CodexRateLimitParser.account(result("codex/openai-free-account-read.json")) == .chatgpt(planType: "free"))
-        #expect(CodexRateLimitParser.account(result("codex/openai-free-account-read.json")).fault == nil)
+        #expect(CodexRateLimitParser.accountFault(result("codex/signed-out-account-read.json")) == .signedOut)
+        #expect(CodexRateLimitParser.accountFault(result("codex/apikey-account-read.json")) == .apiKeyLogin)
+        #expect(CodexRateLimitParser.accountFault(result("codex/enterprise-account-read.json")) == .enterprise)
+        #expect(CodexRateLimitParser.accountFault(result("codex/openai-free-account-read.json")) == nil)
         // A custom provider that needs no OpenAI login is not "signed out".
-        #expect(CodexRateLimitParser.account(result("codex/custom-provider-account-read.json")).fault == nil)
+        #expect(CodexRateLimitParser.accountFault(result("codex/custom-provider-account-read.json")) == nil)
     }
 
     @Test func accountEmailIsReadForSyncLabels() {

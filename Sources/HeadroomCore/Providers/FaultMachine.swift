@@ -3,11 +3,9 @@ import HeadroomKit
 
 /// When to try again after a fault (PLAN §5.5).
 public struct RetryPolicy: Sendable, Hashable {
-    /// Retry after this delay. Nil means "only on an event".
-    var after: TimeInterval?
+    var after: TimeInterval
     public var onPathSatisfied: Bool = false
     public var onLogActivity: Bool = false
-    var onSettingsChange: Bool = false
 }
 
 /// Per-provider fault state: the current fault, the last good reading, and the retry schedule.
@@ -16,17 +14,13 @@ public struct FaultMachine: Sendable, Hashable {
     /// Backoff for outages and transient errors: 1 → 2 → 5 → 10 → 15 minutes.
     static let backoff: [TimeInterval] = [60, 120, 300, 600, 900]
 
-    let provider: Provider
     private var readFault: Fault?
     private var statusFault: Fault?
-    public private(set) var lastGood: LimitReading?
+    public var lastGood: LimitReading?
     public private(set) var lastFailureAt: Date?
     private(set) var failureStreak = 0
 
-    public init(provider: Provider, lastGood: LimitReading? = nil) {
-        self.provider = provider
-        self.lastGood = lastGood
-    }
+    public init(lastGood: LimitReading? = nil) { self.lastGood = lastGood }
 
     /// What the card shows: a read fault first, then a status-page outage.
     public var fault: Fault? { readFault ?? statusFault }
@@ -36,10 +30,6 @@ public struct FaultMachine: Sendable, Hashable {
         readFault = nil
         failureStreak = 0
         lastFailureAt = nil
-    }
-
-    public mutating func updateLastGoodPlan(_ plan: PlanInfo?) {
-        lastGood?.plan = plan
     }
 
     /// Records a failed read. `fallback` (e.g. the `/usage` text) replaces the last good reading
@@ -76,11 +66,9 @@ public struct FaultMachine: Sendable, Hashable {
             RetryPolicy(after: 15 * 60, onPathSatisfied: true)
         case .signedOut:
             RetryPolicy(after: 15 * 60, onLogActivity: true)
-        case .cliMissing:
-            RetryPolicy(after: 3600, onSettingsChange: true)
         case .enterprise, .apiKeyLogin:
-            RetryPolicy(after: 86400, onSettingsChange: true)
-        case .schemaDrift:
+            RetryPolicy(after: 86400)
+        case .cliMissing, .schemaDrift:
             RetryPolicy(after: 3600)
         case .outage, .failed:
             RetryPolicy(after: backoff[min(max(streak, 1), backoff.count) - 1], onPathSatisfied: true)
@@ -94,7 +82,6 @@ public struct FaultMachine: Sendable, Hashable {
 
     /// When the next timed retry is due.
     public var nextRetryAt: Date? {
-        guard let lastFailureAt, let after = retryPolicy?.after else { return nil }
-        return lastFailureAt.addingTimeInterval(after)
+        retryPolicy.flatMap { lastFailureAt?.addingTimeInterval($0.after) }
     }
 }

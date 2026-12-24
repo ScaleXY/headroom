@@ -149,8 +149,8 @@ import Testing
         defer { try? FileManager.default.removeItem(at: home) }
         try writeToken(home: home, payload: ["sub": "account-id", "email": "test@example.com"])
         let runner = FakeRunner([executable: ProcessResult(status: 0, stdout: Fixture.data("gemini/usage-full-captured.json"))])
-        let client = GeminiUsageClient(runner: runner, clock: FakeClock(now), home: home, temporaryDirectory: home) { executable }
-        let outcome = await client.read()
+        let read = { await GeminiUsageClient.read(agy: executable, run: runner.run, now: { now }, home: home, temporaryDirectory: home) }
+        let outcome = await read()
         let reading = try #require(outcome.reading)
         #expect(runner.recorded == [.init(executable: executable, arguments: ["usage", "--json"])])
         #expect(FileManager.default.fileExists(atPath: home.appendingPathComponent("headroom-gemini").path))
@@ -158,7 +158,7 @@ import Testing
         #expect(reading.accountEmail == "test@example.com")
         #expect(reading.accountKey == AccountKey.make(prefix: "gemini", parts: ["account-id"]))
         try FileManager.default.removeItem(at: home.appendingPathComponent(".gemini"))
-        let anonymous = try #require(await client.read().reading)
+        let anonymous = try #require(await read().reading)
         #expect(anonymous.accountEmail == nil && anonymous.accountKey == nil)
     }
 
@@ -167,23 +167,23 @@ import Testing
         defer { try? FileManager.default.removeItem(at: home) }
         let warned = FakeRunner([executable: ProcessResult(status: 1, stdout: Fixture.data("gemini/usage-full-captured.json"),
                                                            stderr: Data("warning: couldn't write the update cache".utf8))])
-        let reading = try #require(await GeminiUsageClient(runner: warned, home: home, temporaryDirectory: home) { executable }.read().reading)
+        let reading = try #require(await GeminiUsageClient.read(agy: executable, run: warned.run, home: home, temporaryDirectory: home).reading)
         #expect(reading.windows.count == 2)
         let usage = FakeRunner([executable: ProcessResult(status: 2, stdout: Data(), stderr: Data("flag provided but not defined: -json".utf8))])
-        #expect(await GeminiUsageClient(runner: usage, home: home, temporaryDirectory: home) { executable }.read().fault
+        #expect(await GeminiUsageClient.read(agy: executable, run: usage.run, home: home, temporaryDirectory: home).fault
             == .failed(reason: "Antigravity couldn't read your quota."))
         let key = FakeRunner([executable: ProcessResult(status: 2, stdout: Data("Usage isn't available with GEMINI_API_KEY.".utf8))])
-        #expect(await GeminiUsageClient(runner: key, home: home, temporaryDirectory: home) { executable }.read().fault == .apiKeyLogin)
+        #expect(await GeminiUsageClient.read(agy: executable, run: key.run, home: home, temporaryDirectory: home).fault == .apiKeyLogin)
     }
 
     @Test func clientMapsTimeoutAndMissingCLI() async {
         let home = temporaryHome()
         defer { try? FileManager.default.removeItem(at: home) }
         let runner = FakeRunner([executable: ProcessResult(status: 1, stdout: Data(), timedOut: true)])
-        let missing = GeminiUsageClient(runner: runner, home: home, temporaryDirectory: home) { nil }
-        #expect(await missing.read().fault == .cliMissing)
+        let missing = await GeminiUsageClient.read(agy: nil, run: runner.run, home: home, temporaryDirectory: home)
+        #expect(missing.fault == .cliMissing)
         #expect(runner.recorded.isEmpty)
-        let slow = GeminiUsageClient(runner: runner, home: home, temporaryDirectory: home) { executable }
-        #expect(await slow.read().fault == .failed(reason: "Antigravity didn't answer within 30 seconds."))
+        let slow = await GeminiUsageClient.read(agy: executable, run: runner.run, home: home, temporaryDirectory: home)
+        #expect(slow.fault == .failed(reason: "Antigravity didn't answer within 30 seconds."))
     }
 }

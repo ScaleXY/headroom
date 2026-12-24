@@ -44,7 +44,7 @@ import HeadroomKit
     }
 
     @Test func spawnedServerIsIsolated() {
-        let launch = CodexLaunch.spawn(codex: "/bin/codex", workingDirectory: "/tmp/x")
+        let launch = CodexLaunch(mode: .spawn, executable: "/bin/codex", workingDirectory: "/tmp/x")
         #expect(launch.arguments == ["app-server"] + CodexLaunch.isolationOverrides)
         #expect(CodexLaunch.isolationOverrides == [
             "-c", "features.plugins=false", "-c", "features.remote_plugin=false", "-c", "features.apps=false",
@@ -52,7 +52,7 @@ import HeadroomKit
             "-c", "features.in_app_updates=false", "-c", "mcp_servers={}", "-c", "analytics.enabled=false",
             "-c", #"model_provider="openai""#,
         ])
-        #expect(CodexLaunch.proxy(codex: "/bin/codex", workingDirectory: nil).arguments == ["app-server", "proxy"])
+        #expect(CodexLaunch(mode: .proxy, executable: "/bin/codex", workingDirectory: nil).arguments == ["app-server", "proxy"])
     }
 
     // MARK: Spawned commands
@@ -61,7 +61,7 @@ import HeadroomKit
         #expect(SecurityCommand.executable == "/usr/bin/security")
         #expect(SecurityCommand.arguments == ["find-generic-password", "-s", "Claude Code-credentials", "-w"])
         let runner = FakeRunner([SecurityCommand.executable: ProcessResult(status: 0, stdout: keychainJSON(expiresMs: 1e13))])
-        _ = try await ClaudeCredentialReader(runner: runner).read()
+        _ = try await ClaudeCredentials.read(run: runner.run)
         #expect(runner.recorded.map(\.arguments) == [SecurityCommand.arguments])
     }
 
@@ -70,7 +70,7 @@ import HeadroomKit
             "-p", "/usage", "--no-session-persistence", "--strict-mcp-config", "--settings", #"{"disableAllHooks":true}"#,
         ])
         let runner = FakeRunner(["/x/claude": ProcessResult(status: 0, stdout: Data())])
-        let r = ClaudeRefresher(runner: runner, clock: FakeClock(Date()), locateClaude: { "/x/claude" })
+        let r = ClaudeRefresher(run: runner.run, locateClaude: { "/x/claude" })
         _ = await r.refreshIfAllowed(popoverOpen: true)
         #expect(runner.recorded == [.init(executable: "/x/claude", arguments: ClaudeUsageCommand.arguments)])
     }
@@ -85,7 +85,7 @@ import HeadroomKit
     }
 
     @Test func refreshAndMcpTokensAreNotCopied() throws {
-        let c = try ClaudeCredentialReader.parse(keychainJSON(expiresMs: 1e13))
+        let c = try ClaudeCredentials.parse(keychainJSON(expiresMs: 1e13))
         let dump = String(reflecting: c) + Mirror(reflecting: c).children.map { "\($0.value)" }.joined()
         #expect(!dump.contains("refresh-secret"))
         #expect(!dump.contains("mcp-secret"))
@@ -106,8 +106,8 @@ import HeadroomKit
 
     @Test func realTransportRefusesOtherHostsBeforeSending() async {
         for (host, path) in [("example.com", "/"), ("api.openai.com", "/v1/messages")] {
-            await #expect(throws: HTTPTransportError.hostNotAllowed(host)) {
-                _ = try await URLSessionTransport().get(URL(string: "https://" + host + path)!, headers: [:], timeout: 1)
+            await #expect(throws: BlockedHost(host: host)) {
+                _ = try await HTTP.get(URL(string: "https://" + host + path)!, headers: [:], timeout: 1)
             }
         }
     }

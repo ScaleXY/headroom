@@ -172,9 +172,6 @@ final class AppSettings {
     func notifies(_ kind: NotificationKind) -> Bool { flag("notify.\(kind.rawValue)", kind.defaultOn) }
     func setNotifies(_ kind: NotificationKind, _ on: Bool) { store(on, "notify.\(kind.rawValue)") }
 
-    func taskNotifies(_ kind: TaskNotificationKind) -> Bool { flag("notify.task.\(kind.rawValue)", kind.defaultOn) }
-    func setTaskNotifies(_ kind: TaskNotificationKind, _ on: Bool) { store(on, "notify.task.\(kind.rawValue)") }
-
     // MARK: Task tracking
 
     /// Read agent transcripts and keep `tasks.json`: the observer and the feed writer. On by default.
@@ -284,36 +281,32 @@ enum AppAppearance: String, CaseIterable, Sendable {
     }
 }
 
-/// Task-run notifications; kept apart from `NotificationKind`, whose cases the Settings window lists.
-enum TaskNotificationKind: String, CaseIterable, Sendable {
-    case needsInput, stopped, criticalFailed, stale, finished
-
-    var defaultOn: Bool { self == .needsInput || self == .stopped || self == .finished }
-
-    var title: String {
-        switch self {
-        case .needsInput: "A run needs your input"
-        // Stored as "stopped" since before turns and sessions were told apart.
-        case .stopped: "An agent finished a long turn"
-        case .criticalFailed: "A critical task failed"
-        case .stale: "A run went quiet"
-        case .finished: "A run finished"
-        }
-    }
-}
-
+/// What Headroom can notify about: limits, and agent runs (`task.…`).
 enum NotificationKind: String, CaseIterable, Sendable {
     case sessionWarning, sessionLimit, sessionReset, weeklyTight, creditsExpiring
+    case needsInput = "task.needsInput"
+    /// Stored as "stopped" since before turns and sessions were told apart.
+    case stopped = "task.stopped"
+    case criticalFailed = "task.criticalFailed", stale = "task.stale", finished = "task.finished"
 
-    var defaultOn: Bool { self != .weeklyTight }
+    static let runs: [Self] = [.needsInput, .stopped, .criticalFailed, .stale, .finished]
+    static let limits = allCases.filter { !runs.contains($0) }
 
-    var title: String {
+    var defaultOn: Bool { ![.weeklyTight, .criticalFailed, .stale].contains(self) }
+
+    /// Its switch in Settings.
+    var words: (title: String, detail: String) {
         switch self {
-        case .sessionWarning: "5-hour session nearly used"
-        case .sessionLimit: "5-hour limit reached"
-        case .sessionReset: "5-hour session reset"
-        case .weeklyTight: "Week getting tight"
-        case .creditsExpiring: "Reset credits about to lapse"
+        case .sessionWarning: ("5-hour session nearly used", "When the session reaches your warning level.")
+        case .sessionLimit: ("5-hour limit reached", "When it's used up, with the time it's back.")
+        case .sessionReset: ("5-hour session reset", "The moment a used-up session resets.")
+        case .weeklyTight: ("Week getting tight", "When the week turns amber or rose.")
+        case .creditsExpiring: ("Reset credits about to lapse", "Two days before a Codex reset credit lapses.")
+        case .needsInput: ("A run needs your input", "With the question it's asking.")
+        case .stopped: ("An agent finished a long turn", "The agent ended its turn with tasks still open.")
+        case .criticalFailed: ("A critical task failed", "A task marked critical didn't make it.")
+        case .stale: ("A run went quiet", "No agent activity for a while.")
+        case .finished: ("A run finished", "Done, or done with failures.")
         }
     }
 }

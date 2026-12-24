@@ -13,7 +13,7 @@ import HeadroomKit
         StaticCredentials(credentials: [ClaudeCredentials(accessToken: "tok", expiresAt: clock.now.addingTimeInterval(3600), subscriptionType: "max", rateLimitTier: "default_claude_max_20x")])
     }
 
-    func client(_ transport: FakeTransport, _ clock: FakeClock, credentials: (any ClaudeCredentialSource)? = nil) -> ClaudeUsageClient {
+    func client(_ transport: FakeTransport, _ clock: FakeClock, credentials: StaticCredentials? = nil) -> ClaudeUsageClient {
         ClaudeUsageClient(transport: transport, credentials: credentials ?? creds(clock), refresher: nil, clock: clock, accountKey: { "acct" })
     }
 
@@ -21,7 +21,7 @@ import HeadroomKit
         let clock = FakeClock(t0)
         let transport = FakeTransport([.success(HTTPResponse(status: 200, body: usage)), .failure(.offline), .success(HTTPResponse(status: 200, body: usage))])
         let c = client(transport, clock)
-        var machine = FaultMachine(provider: .claude)
+        var machine = FaultMachine()
         var scheduler = AdaptiveScheduler()
 
         machine.recordOutcome(await c.read(), at: clock.now)
@@ -37,7 +37,7 @@ import HeadroomKit
         #expect(machine.retryPolicy?.onPathSatisfied == true)
         scheduler.recordLimitRead(.claude, at: clock.now, succeeded: false, retryAt: machine.nextRetryAt)
 
-        scheduler.pathSatisfied(retrying: [.claude])
+        scheduler.refreshNow([.claude])
         #expect(scheduler.due(at: clock.now).contains(.readLimits(.claude)))
         machine.recordOutcome(await c.read(), at: clock.now)
         #expect(machine.fault == nil)
@@ -68,7 +68,7 @@ import HeadroomKit
     @Test func keychainItemDisappearsThenReturns() async {
         let clock = FakeClock(t0)
         let transport = FakeTransport([.success(HTTPResponse(status: 200, body: usage)), .success(HTTPResponse(status: 200, body: usage))])
-        var machine = FaultMachine(provider: .claude)
+        var machine = FaultMachine()
         machine.recordOutcome(await client(transport, clock).read(), at: clock.now)
         let good = machine.lastGood
         clock.advance(600)
@@ -87,7 +87,7 @@ import HeadroomKit
         let drift = Data(#"{"something_new": {"meter": 3}}"#.utf8)
         let transport = FakeTransport([.success(HTTPResponse(status: 200, body: usage)), .success(HTTPResponse(status: 200, body: drift))])
         let c = client(transport, clock)
-        var machine = FaultMachine(provider: .claude)
+        var machine = FaultMachine()
         machine.recordOutcome(await c.read(), at: clock.now)
         let good = machine.lastGood
         clock.advance(300)
@@ -101,7 +101,7 @@ import HeadroomKit
         let clock = FakeClock(t0)
         let transport = FakeTransport([])
         let enterprise = StaticCredentials(credentials: [ClaudeCredentials(accessToken: "tok", expiresAt: clock.now.addingTimeInterval(3600), subscriptionType: "enterprise", rateLimitTier: nil)])
-        var machine = FaultMachine(provider: .claude)
+        var machine = FaultMachine()
         machine.recordOutcome(await client(transport, clock, credentials: enterprise).read(), at: clock.now)
         #expect(machine.fault == .enterprise)
         #expect(transport.recorded.isEmpty)
@@ -109,9 +109,9 @@ import HeadroomKit
     }
 
     @Test func cliMissingRetriesOnSettingsChange() {
-        var machine = FaultMachine(provider: .codex)
+        var machine = FaultMachine()
         machine.recordFailure(.cliMissing, at: t0)
-        #expect(machine.retryPolicy?.onSettingsChange == true)
+        #expect(machine.retryPolicy?.after == 3600)
         #expect(machine.fault?.message(for: .codex, lastGood: nil).contains("set its path in Settings") == true)
     }
 
@@ -119,7 +119,7 @@ import HeadroomKit
         let clock = FakeClock(t0)
         let transport = FakeTransport(Array(repeating: .success(HTTPResponse(status: 503, body: Data())), count: 6))
         let c = client(transport, clock)
-        var machine = FaultMachine(provider: .claude)
+        var machine = FaultMachine()
         var delays: [TimeInterval] = []
         for _ in 0..<5 {
             machine.recordOutcome(await c.read(), at: clock.now)
@@ -127,7 +127,7 @@ import HeadroomKit
             clock.advance(60)
         }
         #expect(delays == [60, 120, 300, 600, 900])
-        machine.applyStatus(ServiceStatus(level: .partialOutage, description: "Claude Code partial outage (status.claude.com).", checkedAt: clock.now))
+        machine.applyStatus(ServiceStatus(level: .partialOutage, description: "Claude Code partial outage (status.claude.com)."))
         #expect(machine.fault != nil)
     }
 }

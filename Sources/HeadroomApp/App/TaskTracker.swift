@@ -64,10 +64,8 @@ final class TaskTracker {
         stopped = true
         Task { await observer.flush() }
         journalObserver = nil
-        timer?.invalidate()
-        timer = nil
-        settleTimer?.invalidate()
-        settleTimer = nil
+        timer.stop()
+        settleTimer.stop()
         if !runs.isEmpty { runs = []; onChange?() }
     }
 
@@ -116,17 +114,12 @@ final class TaskTracker {
             runs = new
             onChange?()
         }
-        for a in alerts.evaluate(new, now: Date(), quietAfter: settings.runQuietAfter, enabled: settings.taskNotifies) { notifier.post(a) }
+        alerts.evaluate(new, now: Date(), quietAfter: settings.runQuietAfter, enabled: settings.notifies).forEach(notifier.post)
         // Past an hour of quiet a run is stale and nothing about it moves with the clock.
         let live = new.contains { !$0.state.isTerminal && Date().timeIntervalSince($0.updatedAt) < 3600 }
-        if !live, !polling {
-            timer?.invalidate()
-            timer = nil
-        } else if timer == nil {
-            timer = .onMain(every: 60, tolerance: 15) { [weak self] in
-                self?.observe { _ = await $0.poll(); return true }
-            }
-        }
+        timer.run(while: live || polling, .onMain(every: 60, tolerance: 15) { [weak self] in
+            self?.observe { _ = await $0.poll(); return true }
+        })
         armSettle(new)
         if again { again = false; refresh() }
     }
@@ -136,7 +129,7 @@ final class TaskTracker {
         let next = runs.filter { !$0.isSettled && !$0.hidden && ($0.yourTurn || $0.state == .running) }
             .map { $0.updatedAt.addingTimeInterval($0.yourTurn ? TaskFold.leftAfterTurn : TaskFold.defaultAbandonAfter).timeIntervalSinceNow }
             .filter { $0 > 0 }.min()
-        settleTimer?.invalidate()
+        settleTimer.stop()
         settleTimer = next.map { .onMain(every: $0 + 30, repeats: false, tolerance: 60) { [weak self] in self?.refresh() } }
     }
 }
