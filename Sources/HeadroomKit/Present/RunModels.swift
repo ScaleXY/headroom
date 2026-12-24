@@ -101,8 +101,6 @@ public struct RunRowModel: Sendable, Hashable, Identifiable {
     public var kind: Kind = .task
     public var glyph: RunGlyph
     public var tone: RunTone
-    /// Levels to indent; a page groups its rows under their parents' names instead, so 0.
-    public var depth: Int = 0
     public var title: String
     /// "critical" or "optional".
     public var marker: String?
@@ -324,7 +322,6 @@ public struct RunLanesModel: Sendable, Hashable {
         /// Fractions 0…1 of the chart's width.
         public var start: Double
         public var end: Double
-        public init(kind: BarKind, start: Double, end: Double) { self.kind = kind; self.start = start; self.end = end }
     }
 
     public struct Lane: Sendable, Hashable, Identifiable {
@@ -488,7 +485,6 @@ public struct RunDaySection: Sendable, Hashable, Identifiable {
     public var shortLine: String?
     public var runs: Int
     public var worked: Double
-    public var cost: Double?
     public var outcomes: RunOutcomes
 }
 

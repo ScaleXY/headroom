@@ -54,11 +54,11 @@ public struct RunActivityState: Codable, Hashable, Sendable {
         func share(_ plan: Double, _ count: Int) -> Double? { declared ? plan : agents > 0 ? Double(count) / Double(agents) : nil }
         return RunActivityState(
             title: card.title, stateText: card.stateText, mark: RunMark(card.glyph), hue: card.hue,
-            provider: card.provider, figure: declared ? card.headline : presenter.shortFigure(d),
+            provider: card.provider, figure: presenter.shortFigure(d),
             done: share(d.progress.done, d.counts.finished), inFlight: share(d.progress.inFlight, d.counts.running),
             detail: declared ? card.counts ?? (agents > 0 ? d.counts.line : nil) : card.headline,
             finishAt: d.finishAt ?? d.etaSeconds.map { d.updatedAt.addingTimeInterval($0) },
-            subtitle: presenter.source(d), updatedAt: d.updatedAt, live: d.isLive,
+            subtitle: d.mac, updatedAt: d.updatedAt, live: d.isLive,
             blocks: card.segments.isEmpty ? nil : card.segments.map { RunMapBlock($0) }, finishLow: d.finishLow, finishHigh: d.finishHigh,
             question: d.needsInput ? d.question?.text.split(whereSeparator: \.isNewline).first.map { String($0.prefix(120)) } : nil)
     }

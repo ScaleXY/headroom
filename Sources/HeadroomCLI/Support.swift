@@ -178,10 +178,12 @@ struct TaskContext {
     static let badRunID = "use letters, digits, '.', '_' and '-'"
 }
 
-/// Where a session runs: the app (its bundle id, `__CFBundleIdentifier`, else `TERM_PROGRAM`) and the folder.
+/// Where a session runs: the app (its bundle id, `__CFBundleIdentifier`, else `TERM_PROGRAM`) and the folder. As a run's
+/// metadata recorded it, also the link to the session's own thread.
 struct Place {
     var host: String?
     var cwd: String?
+    var link: String?
 
     init(environment: [String: String], cwd: String?) {
         host = ["__CFBundleIdentifier", "TERM_PROGRAM"].compactMap { environment[$0]?.nonEmpty }.first.map { String($0.prefix(120)) }
@@ -191,10 +193,15 @@ struct Place {
     /// The latest a run's metadata recorded.
     init(recorded events: [TaskEvent]) {
         for e in events {
-            guard case .meta(_, _, _, let host, let cwd, _, _, _, _) = e.op else { continue }
-            self.host = host ?? self.host
-            self.cwd = cwd ?? self.cwd
+            guard case .meta(_, _, _, let host, let cwd, _, _, _, let link) = e.op else { continue }
+            (self.host, self.cwd, self.link) = (host ?? self.host, cwd ?? self.cwd, link ?? self.link)
         }
+    }
+
+    /// The latest in a run's journal. Only its `run.meta` lines say: the rest needn't be decoded to find the last.
+    init(run: String, home: URL) {
+        let journal = (try? Data(contentsOf: TaskJournal.url(run: run, stream: .journal, home: home))) ?? Data(), meta = Data("run.meta".utf8)
+        self.init(recorded: journal.split(separator: 0x0A).filter { $0.range(of: meta) != nil }.flatMap { TaskJournal.decode(Data($0)) })
     }
 
     /// Whether what is known of this place differs from the last one.

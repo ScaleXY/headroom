@@ -27,7 +27,7 @@ final class RunHistory {
     func record(_ runs: [TaskRun], now: Date = Date()) {
         var records = Dictionary(kept.map { ($0.id, $0) }, uniquingKeysWith: { $1 })
         for r in runs {
-            guard RunsPresenter.isFinished(r) else { records[r.id] = nil; continue }
+            guard r.isSettled else { records[r.id] = nil; continue }
             let new = RunRecord(r)
             // Dates are whole seconds on disk, hence the tolerance: the fold moves `updatedAt` on every change.
             if let old = records[r.id], abs(old.endedAt.timeIntervalSince(r.updatedAt)) < 1, old.hidden == r.hidden,
