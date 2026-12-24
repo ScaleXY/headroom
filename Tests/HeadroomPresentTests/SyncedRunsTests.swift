@@ -4,11 +4,7 @@ import Testing
 
 private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
-private let presenter: RunsPresenter = {
-    var cal = Calendar(identifier: .gregorian)
-    cal.timeZone = TimeZone(identifier: "UTC")!
-    return RunsPresenter(now: now, calendar: cal, locale: Locale(identifier: "en_US"))
-}()
+private let presenter = RunsPresenter(now: now, calendar: gregorian("UTC"), locale: american)
 
 /// A run as the phone receives it: what `RunSummaryBuilder` keeps, names or not.
 @MainActor private func digest(_ r: TaskRun, names: Bool, mac: String = "MacBook Pro", lastSeen: Date? = nil) -> RunDigest {

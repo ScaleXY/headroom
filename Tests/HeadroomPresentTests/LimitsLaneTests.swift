@@ -4,15 +4,9 @@ import Testing
 
 /// The Limits card's one chart: the lane under the week, and its keys.
 @MainActor @Suite struct LimitsLaneTests {
-    static var calendar: Calendar {
-        var c = Calendar(identifier: .gregorian)
-        c.timeZone = TimeZone(identifier: "America/Los_Angeles")!
-        c.locale = Locale(identifier: "en_US")
-        return c
-    }
+    static let calendar = gregorian("America/Los_Angeles")
     let now = Demo.now
-    var presenter: Presenter { Presenter(now: now, calendar: Self.calendar, locale: Locale(identifier: "en_US")) }
-    func clock(_ d: Date) -> String { TimeFormat.clock(d, calendar: Self.calendar, locale: Locale(identifier: "en_US")) }
+    var presenter: Presenter { Presenter(now: now, calendar: Self.calendar, locale: american) }
 
     // MARK: Session lane
 
@@ -94,7 +88,7 @@ import Testing
             GlideModel.Point(t: nowT, used: 0.36),  // Wednesday so far: 4%
         ]
         let g = GlideModel(hours: 168, windowStart: start, nowT: nowT, points: points, projectionEnd: (168, 0.2), runsOut: false, state: .onPace)
-        let p = Presenter(now: start.addingTimeInterval(nowT * 3600), calendar: cal, locale: Locale(identifier: "en_US"))
+        let p = Presenter(now: start.addingTimeInterval(nowT * 3600), calendar: cal, locale: american)
         let lane = p.dailyLane(g)
         #expect(lane.kind == .daily)
         #expect(lane.days.count == 8) // 6 h, six whole days, 18 h
@@ -166,7 +160,7 @@ import Testing
     @Test func sessionGraphTogglesTheLane() {
         var options = PresentationOptions()
         options.parts.remove(.sessionGraph)
-        let p = Presenter(now: now, calendar: Self.calendar, locale: Locale(identifier: "en_US"), options: options)
+        let p = Presenter(now: now, calendar: Self.calendar, locale: american, options: options)
         let card = p.paceCard(Demo.limitsSession(0.42, now: now))
         #expect(card.lane == nil)
         #expect(card.keys.map(\.text) == ["This week"])

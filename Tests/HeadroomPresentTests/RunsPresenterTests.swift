@@ -5,11 +5,7 @@ import Testing
 private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
 private func at(_ minutes: Double) -> Date { t0.addingTimeInterval(minutes * 60) }
 
-private let presenter: RunsPresenter = {
-    var cal = Calendar(identifier: .gregorian)
-    cal.timeZone = TimeZone(identifier: "UTC")!
-    return RunsPresenter(now: t0, calendar: cal, locale: Locale(identifier: "en_US"))
-}()
+private let presenter = RunsPresenter(now: t0, calendar: gregorian("UTC"), locale: american)
 
 private func node(_ id: String, _ state: TaskState, parent: String? = nil, depth: Int = 0, title: String? = nil, wait: TaskWaitReason? = nil,
                   stale: Bool = false, importance: TaskImportance = .normal, declared: Bool = true, confirmed: Bool = true, leaf: Bool = true,
