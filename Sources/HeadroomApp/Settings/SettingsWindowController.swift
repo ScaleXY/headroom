@@ -416,16 +416,7 @@ final class SettingsView: SettingsCanvas, NSTextFieldDelegate {
     }
 
     private func notifications() {
-        for kind in NotificationKind.allCases {
-            let detail = switch kind {
-            case .sessionWarning: "When the session reaches your warning level."
-            case .sessionLimit: "When it's used up, with the time it's back."
-            case .sessionReset: "The moment a used-up session resets."
-            case .weeklyTight: "When the week turns amber or rose."
-            case .creditsExpiring: "Two days before a Codex reset credit lapses."
-            }
-            toggle(kind.title, detail, kind)
-        }
+        for kind in NotificationKind.limits { toggle(kind.words.title, kind.words.detail, kind) }
         let mid = y + 12 + 17
         dot(notifyStatus.contains("off for Headroom") ? t.amber : t.muted2, x: x + 4, mid: mid)
         let button = button("Notification Settings…", right: x + w, mid: mid) {
@@ -455,19 +446,8 @@ final class SettingsView: SettingsCanvas, NSTextFieldDelegate {
     private func runAlerts(enabled: Bool) {
         let quiet = settings.runQuietAfter
         rowStep = 46
-        for kind in TaskNotificationKind.allCases {
-            let detail = switch kind {
-            case .needsInput: "With the question it's asking."
-            case .stopped: "The agent ended its turn with tasks still open."
-            case .criticalFailed: "A task marked critical didn't make it."
-            case .stale: "No agent activity for \(TaskAlerts.span(quiet))."
-            case .finished: "Done, or done with failures."
-            }
-            toggle(kind.title, detail, on: settings.taskNotifies(kind), enabled: enabled) { [unowned self] in
-                let on = !settings.taskNotifies(kind)
-                settings.setTaskNotifies(kind, on)
-                if on { alertTurnedOn() }
-            }
+        for kind in NotificationKind.runs {
+            toggle(kind.words.title, kind == .stale ? "No agent activity for \(TaskAlerts.span(quiet))." : kind.words.detail, kind, enabled: enabled)
         }
         y += 8
         label("CALL A RUN QUIET AFTER")

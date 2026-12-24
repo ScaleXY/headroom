@@ -40,7 +40,7 @@ final class AppModel {
 
     private let store = PlistStore<PersistedState>.standard(named: "state.plist")
     private let ingestStore = PlistStore<IngestState>.standard(named: "ingest.plist")
-    private var saver: DebouncedSaver?
+    private let saver = Coalescer()
     private var ingestor: LogIngestor
     /// `ingestor.persistRevision` last written to disk in full; nil when the files may be stale.
     private var savedIngestRevision: Int?
@@ -108,7 +108,6 @@ final class AppModel {
     // MARK: Lifecycle
 
     func start() {
-        saver = DebouncedSaver(delay: .seconds(300)) { [weak self] in await self?.save() }
         startObservers()
         Task { [weak self] in
             var online = true
@@ -202,7 +201,7 @@ final class AppModel {
         scanProgress = nil
         await absorbPassiveCodex()
         changed()
-        await saver?.schedule()
+        saveSoon()
         let roots = LogRoots.standard()
         watcher = LogWatcher(roots: roots.claude + roots.codex, latency: 3) { [weak self] paths, rescan in
             Task { @MainActor in await self?.logsChanged(paths: paths, rescan: rescan) }
@@ -272,7 +271,7 @@ final class AppModel {
         // Signed-out faults retry on log activity.
         for p in Provider.allCases where p != .gemini && faults[p]?.retryPolicy?.onLogActivity == true { scheduler.refreshNow([p]) }
         changed()
-        await saver?.schedule()
+        saveSoon()
         tick()
     }
 
@@ -292,6 +291,10 @@ final class AppModel {
         }
         accept(reading)
         scheduler.passiveCodexReading(at: reading.fetchedAt)
+    }
+
+    private func saveSoon() {
+        saver.schedule(after: .seconds(300)) { [weak self] in await self?.save() }
     }
 
     func save() async {
@@ -403,7 +406,7 @@ final class AppModel {
             scheduler.recordLimitRead(p, at: now, succeeded: outcome.fault == nil, retryAt: faults[p]?.nextRetryAt)
             changed()
             if inFlight.isEmpty { finishRefreshWrite() }
-            await saver?.schedule()
+            saveSoon()
             armTimer()
         }
     }

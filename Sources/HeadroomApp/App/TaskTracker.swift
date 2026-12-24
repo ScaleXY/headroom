@@ -116,7 +116,7 @@ final class TaskTracker {
             runs = new
             onChange?()
         }
-        for a in alerts.evaluate(new, now: Date(), quietAfter: settings.runQuietAfter, enabled: settings.taskNotifies) { notifier.post(a) }
+        alerts.evaluate(new, now: Date(), quietAfter: settings.runQuietAfter, enabled: settings.notifies).forEach(notifier.post)
         // Past an hour of quiet a run is stale and nothing about it moves with the clock.
         let live = new.contains { !$0.state.isTerminal && Date().timeIntervalSince($0.updatedAt) < 3600 }
         if !live, !polling {
