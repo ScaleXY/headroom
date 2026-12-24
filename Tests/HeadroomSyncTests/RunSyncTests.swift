@@ -323,6 +323,36 @@ private struct DevicePayloadBeforeRuns: Decodable {
         #expect(ledger.observe(runs, now: now.addingTimeInterval(60), needsInput: true, finished: true).due.isEmpty)
     }
 
+    @Test func anotherQuestionBetweenTwoSyncsAlertsAgain() {
+        func asking(_ text: String?, active: Date? = nil) -> [RunDigest] {
+            var d = digest("a", .waiting, wait: .input)
+            d.question = text.map { .init(text: $0) }
+            d.macActiveAt = active
+            return [d]
+        }
+        var ledger = RunAlertLedger()
+        _ = ledger.observe([], now: now, needsInput: true, finished: true)
+        #expect(ledger.observe(asking("Ship it?"), now: now, needsInput: true, finished: true).due.count == 1)
+        #expect(ledger.observe(asking("Ship it?"), now: now, needsInput: true, finished: true).due.isEmpty)
+        // Answered, worked on and asking again, all before the next sync.
+        #expect(ledger.observe(asking("Tag it too?"), now: now, needsInput: true, finished: true).due.first?.run.question?.text == "Tag it too?")
+        // The wording going away (sharing turned off) or coming back isn't a new question.
+        #expect(ledger.observe(asking(nil), now: now, needsInput: true, finished: true).due.isEmpty)
+        #expect(ledger.observe(asking("Tag it too?"), now: now, needsInput: true, finished: true).due.isEmpty)
+    }
+
+    @Test func anAnsweredQuestionsAlertIsCleared() {
+        var ledger = RunAlertLedger()
+        _ = ledger.observe([], now: now, needsInput: true, finished: true)
+        let asked = ledger.observe([digest("a", .waiting, wait: .input), digest("b", .waiting, wait: .input)], now: now, needsInput: true, finished: true)
+        #expect(asked.answered.isEmpty)
+        // A Mac gone quiet can't say it was answered.
+        let quiet = ledger.observe([digest("a", .running), digest("b", .waiting, wait: .input, lastSeen: now)], now: now, needsInput: true, finished: true)
+        #expect(quiet.answered == ["a"])
+        // Gone altogether.
+        #expect(ledger.observe([], now: now, needsInput: true, finished: true).answered == ["b"])
+    }
+
     @Test func theLedgerSurvivesARelaunch() throws {
         var ledger = RunAlertLedger()
         _ = ledger.observe([digest("a", .waiting, wait: .input), digest("b", .done)], now: now, needsInput: true, finished: true)

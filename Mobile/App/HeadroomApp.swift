@@ -32,9 +32,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     }
 
     func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
-        // Give the import a moment to land, then rebuild widgets, the Live Activity and notifications.
-        try? await Task.sleep(for: .seconds(6))
-        await AppServices.shared.model.reader.reload()
+        // Let the import land, then rebuild widgets, the Live Activity and notifications. iOS allows 30 seconds.
+        await AppServices.shared.wake(within: .seconds(20))
         return .newData
     }
 }
@@ -55,10 +54,13 @@ final class AppServices {
     /// A foreground launch is `.inactive` until the scene becomes active.
     private var foreground: Bool
     private var askedForNotifications = false
+    /// The Live Activity and notification changes under way, one after another: two rebuilds in a
+    /// burst must not land in the wrong order, and a background wake waits for the last.
+    private var work: Task<Void, Never>?
 
     private init() {
         foreground = UIApplication.shared.applicationState != .background
-        model.setTracking = setTracking
+        model.setTracking = { [unowned self] id, on in enqueue { await self.setTracking(id, on) } }
         model.reader.onRebuild = { [unowned self] _ in rebuilt() }
         model.start()
     }
@@ -67,20 +69,41 @@ final class AppServices {
     private func rebuilt() {
         let reader = model.reader, prefs = model.prefs, feed = reader.feed, runs = reader.runs, demo = reader.isDemo
         feedWriter.write(feed, foreground: foreground)
-        liveActivities.sync(feed, autoStart: foreground && prefs[.trackSessions])
-        model.tracking = liveActivities.tracked
-        // A run's activity can only be started from the foreground; a sync's wake keeps it current.
-        runActivities.sync(runs, enabled: prefs[.trackRuns] && !demo, canStart: foreground)
         relay.send(feed, sample: demo)
+        enqueue { [self] in
+            await liveActivities.sync(feed, autoStart: foreground && prefs[.trackSessions])
+            model.tracking = liveActivities.tracked
+            // A run's activity can only be started from the foreground; a sync's wake keeps it current.
+            await runActivities.sync(runs, enabled: prefs[.trackRuns] && !demo, canStart: foreground)
+        }
         // Ask for notifications once there's something real to be notified about, not at first launch.
         let ask = !askedForNotifications && foreground && !demo && !reader.accounts.isEmpty
         if ask { askedForNotifications = true }
-        Task {
-            if ask { await ResetNotifier.requestPermission() }
-            // Sample data schedules nothing: its resets aren't real, and the real reminders stay pending.
-            if !demo { await ResetNotifier.schedule(feed, sessionBack: prefs[.sessionBack], weekRenews: prefs[.weekRenews]) }
-            await RunNotifier.notify(runs, prefs: prefs, isDemo: demo)
+        // Sample data schedules nothing: its resets aren't real, and the real reminders stay pending.
+        guard !demo else { return }
+        let notify: @MainActor () async -> Void = {
+            await ResetNotifier.schedule(feed, sessionBack: prefs[.sessionBack], weekRenews: prefs[.weekRenews])
+            // Before the first import there are no runs to have seen, and what it brings isn't news.
+            if reader.hasMac { await RunNotifier.notify(runs, prefs: prefs) }
         }
+        if ask {
+            // The answer can take a person a while; nothing else waits for it.
+            Task { await ResetNotifier.requestPermission(); enqueue(notify) }
+        } else {
+            enqueue(notify)
+        }
+    }
+
+    private func enqueue(_ job: @escaping @MainActor () async -> Void) {
+        let before = work
+        work = Task { await before?.value; await job() }
+    }
+
+    /// A background wake: reads what the import under way brings and sees every change through,
+    /// before iOS suspends the app again.
+    func wake(within limit: Duration) async {
+        await model.reader.reloadAfterImport(within: limit)
+        await work?.value
     }
 
     func phaseChanged(_ phase: ScenePhase) {
@@ -95,7 +118,8 @@ final class AppServices {
     /// A fallback wake for time-based changes (resets) when no sync arrives.
     func backgroundRefresh() async {
         scheduleRefresh()
-        await model.reader.reload()
+        // An import only happens here when the app had to be started for it.
+        await wake(within: .seconds(8))
     }
 
     private func scheduleRefresh() {
@@ -104,14 +128,17 @@ final class AppServices {
         try? BGTaskScheduler.shared.submit(request)
     }
 
-    func setTracking(_ id: String, _ on: Bool) {
-        if on { liveActivities.start(id, feed: model.reader.feed) } else { liveActivities.stop(id) }
+    private func setTracking(_ id: String, _ on: Bool) async {
+        if on { liveActivities.start(id, feed: model.reader.feed) } else { await liveActivities.stop(id) }
         model.tracking = liveActivities.tracked
     }
 
     /// From `TrackSessionIntent`: the given account, or the most urgent with a session running.
     static func toggleTracking(_ id: String?) async {
+        // A widget's button or Control Center can be what starts the app: it knows no session yet.
+        await shared.model.reader.reload()
         guard let target = id ?? shared.model.reader.feed.focus(for: .session)?.key else { return }
-        shared.setTracking(target, !shared.liveActivities.tracked.contains(target))
+        shared.enqueue { await shared.setTracking(target, !shared.liveActivities.tracked.contains(target)) }
+        await shared.work?.value
     }
 }

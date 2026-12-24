@@ -280,3 +280,24 @@ private final class LockFlag: @unchecked Sendable {
     var tries: Int { lock.withLock { count } }
     func tryOpen() -> Bool { lock.withLock { count += 1; return count > 1 } }
 }
+
+@MainActor @Suite struct ReminderTests {
+    @Test func remindersFireAtTheResetWhereverThePhoneIs() throws {
+        let all = ResetNotifier.reminders(busyFeed(), sessionBack: true, weekRenews: true, now: now)
+        // The week has too little left to remind anyone of.
+        #expect(all.count == 1)
+        let (id, reminder) = try #require(all.first)
+        #expect(id == "headroom.session.claude:a.\(Int(now.timeIntervalSince1970 + hour))")
+        // A length of time: a time of day would move with the time zone.
+        #expect(reminder.trigger(now).timeInterval == hour)
+        #expect(ResetNotifier.reminders(busyFeed(), sessionBack: true, weekRenews: true, now: now + 2 * hour).isEmpty)
+    }
+
+    @Test func aSessionThatResetEarlyEndsAsBackNow() throws {
+        let state = try #require(SessionActivityState.from(busyFeed().providers[0], generatedAt: now))
+        let early = state.over(at: now + 600), late = state.over(at: now + 3 * hour)
+        #expect(early.resetsAt == now + 600 && late.resetsAt == now + hour)
+        #expect(early.left == 1 && early.level == .normal && early.runsOutAt == nil)
+        #expect(early.forecast(Copy(now: now + 600)) == "Session's back · 100% available")
+    }
+}
