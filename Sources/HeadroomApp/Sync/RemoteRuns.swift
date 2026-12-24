@@ -19,11 +19,16 @@ final class RemoteRuns {
     }
 
     func stop() {
-        pending?.cancel(); pending = nil
-        store = nil
+        detach()
         guard !records.isEmpty else { return }
         records = OtherMacs()
         onChange?()
+    }
+
+    /// Lets go of the store and keeps showing what it last read: it's being opened again.
+    func detach() {
+        pending?.cancel(); pending = nil
+        store = nil
     }
 
     /// The store changed (an import, or one of this Mac's own saves), which it does in bursts: read again once it settles.
