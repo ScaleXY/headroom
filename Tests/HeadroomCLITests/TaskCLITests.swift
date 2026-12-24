@@ -309,11 +309,9 @@ import Testing
         after(0.4) { _ = TaskCommand.run(["done", "api/tests"], ctx: h.ctx()) }
         let code = await offPool {
             let start = Date()
-            var frames = 0
-            // Other suites post the same notification, so draw until the change shows (or give up).
+            // Other suites, and other processes, post the same notification: draw until the change shows (or give up).
             return TasksCommand.run(["--watch"], ctx: h.ctx(out: lines.add, clock: Date.init)) { frame in
-                frames += 1
-                return !frame.contains("✓ Tests") && frames < 40 && Date().timeIntervalSince(start) < 10
+                !frame.contains("✓ Tests") && Date().timeIntervalSince(start) < 10
             }
         }
         #expect(code == 0 && lines.all.count >= 2)
