@@ -1,13 +1,11 @@
-A redesigned Limits tab (formerly Pace): one big gauge shows what's left this week and when it renews, and every 5-hour session sits right under the week's graph.
+Syncing from your Mac is more dependable. Headroom on the Mac now notices when iCloud stops answering and connects again by itself, so your iPhone, iPad and Apple Watch don't go days without news. Update Headroom on your Mac to 0.12.0 too.
 
-Plans without a 5-hour limit see how much of the week each day used.
+Widgets move on by themselves when a 5-hour session or a week resets, and they never show sample data on a locked iPhone.
 
-A calmer Activity tab opens with what your usage is worth at API rates, split between Claude and Codex.
+Each account shows how fresh its own readings are.
 
-Clearer words: "on track", "40% spare" and "20% short" replace the old pace multiplier.
+If an agent run asks you a second question, you're told about that one too. Two tasks asking at the same time alert you once each.
 
-Agent runs now say what they're doing, using the title Claude Code or Codex gave the session, with their Mac underneath. Titles show when your Mac includes task names.
-
-Fresh colors and a refined app icon.
+A session you stop tracking stays stopped, and a run never gets a second Live Activity.
 
 Bug fixes and improvements.
