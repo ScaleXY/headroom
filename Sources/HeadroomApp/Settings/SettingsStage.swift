@@ -32,7 +32,7 @@ extension Stage {
     private func fitted(_ size: CGSize, top: CGFloat, bottom: CGFloat, _ body: () -> Void) {
         let room = CGSize(width: rect.width - 36, height: rect.height - top - bottom)
         let k = min(room.width / size.width, room.height / size.height, 1)
-        scaled(k, x: rect.midX - size.width * k / 2, y: rect.minY + top + max(0, (room.height - size.height * k) / 2), body)
+        ctx.viewBox(at: CGPoint(x: rect.midX - size.width * k / 2, y: rect.minY + top + max(0, (room.height - size.height * k) / 2)), scale: k, body)
     }
 
     private var claudeCard: PaceCardModel {
@@ -105,7 +105,7 @@ extension Stage {
         alerts([
             (settings.notifies(.needsInput), RunWords.alertNeedsInput("Database upgrade"),
              "May I drop the unused audit table? Nothing has read it since March."),
-            (settings.notifies(.stopped), RunWords.alertTurnEnded("Contacts import", after: "24m"), "3 of 5 tasks done."),
+            (settings.notifies(.stopped), RunWords.alertTurnEnded("Backfill", after: "24m"), "3 of 5 tasks done."),
             (settings.notifies(.criticalFailed), RunWords.alertCriticalFailed("Ship the 2.3 release"), "Sign and notarize"),
             (settings.notifies(.stale), RunWords.alertQuiet("Billing jobs"), "No agent activity for \(TaskAlerts.span(settings.runQuietAfter))."),
             (settings.notifies(.finished), RunWords.alertFinished("Speed up image uploads"), "4 tasks done."),
@@ -117,7 +117,7 @@ extension Stage {
     private func runPage(_ run: TaskRun, top: CGFloat, _ ctx: CGContext?) -> CGFloat {
         let card = RunsPresenter(now: Demo.now).card(run)
         let c = Canvas(ctx, t, w: width)
-        scaled(runScale, x: rect.midX - width * runScale / 2, y: top) { c.runPage(card, style: settings.runPageStyle) }
+        self.ctx.viewBox(at: CGPoint(x: rect.midX - width * runScale / 2, y: top), scale: runScale) { c.runPage(card, style: settings.runPageStyle) }
         return c.y
     }
 
@@ -127,7 +127,7 @@ extension Stage {
         let run = Demo.timelineRun(now: Demo.now), top = rect.minY + 44
         let height = min(runPage(run, top: top, nil) * runScale + 16, rect.maxY - 18 - top)
         caption("RUN PAGE · \(settings.runPageStyle.title.uppercased())", top - 12)
-        let frame = CGRect(x: rect.midX - width * runScale / 2 - 8, y: top, width: width * runScale + 16, height: height), shape = rounded(frame, 14)
+        let frame = CGRect(rect.midX - width * runScale / 2 - 8, top, width * runScale + 16, height), shape = rounded(frame, 14)
         ctx.fill(shape, t.windowFill, shadow: black(t.isDark ? 0.45 : 0.16), blur: 18, dy: 6)
         ctx.clipped(to: shape) {
             PopoverChrome.drawWindow(frame, theme: t, ctx: ctx)
@@ -141,11 +141,11 @@ extension Stage {
         let screen = CGSize(width: 300, height: 640)
         guard let image = lockScreen(size: screen) else { return }
         let k = min((rect.width - 60) / screen.width, (rect.height - 34 - 76) / screen.height)
-        let phone = CGRect(x: rect.midX - screen.width * k / 2, y: rect.minY + 34, width: screen.width * k, height: screen.height * k)
+        let phone = CGRect(rect.midX - screen.width * k / 2, rect.minY + 34, screen.width * k, screen.height * k)
         ctx.box(phone.insetBy(dx: -7 * k, dy: -7 * k), 50 * k, rgb(0x0B0B0D), stroke: white(0.14), 1, shadow: black(t.isDark ? 0.55 : 0.25),
                 blur: 30, dy: 12)
         ctx.clipped(to: rounded(phone, 44 * k)) { ctx.drawUpright(image, in: phone) }
-        ctx.fill(rounded(CGRect(x: phone.midX - 46 * k, y: phone.minY + 11 * k, width: 92 * k, height: 27 * k), 13.5 * k), rgb(0x000000))
+        ctx.fill(rounded(CGRect(phone.midX - 46 * k, phone.minY + 11 * k, 92 * k, 27 * k), 13.5 * k), rgb(0x000000))
         caption("ON YOUR IPHONE", rect.maxY - 44, line: "Complications, widgets and a Live Activity.", at: rect.maxY - 25)
     }
 
@@ -164,11 +164,11 @@ extension Stage {
 
     /// `headroom` in a Terminal window: what the command line tool prints.
     private func terminal() {
-        let win = CGRect(x: rect.minX + 16, y: rect.minY + 64, width: rect.width - 32, height: 236)
+        let win = CGRect(rect.minX + 16, rect.minY + 64, rect.width - 32, 236)
         ctx.box(win, 12, rgb(0x16171C, 0.97), stroke: white(0.10), shadow: black(t.isDark ? 0.5 : 0.22), blur: 22, dy: 8)
         ctx.trafficLights(at: CGPoint(x: win.minX + 12, y: win.minY + 11), side: 10, pitch: 16)
         text("zsh", F.sf(11, 600), white(0.45), x: win.midX, mid: win.minY + 16, .center)
-        ctx.fill(CGRect(x: win.minX, y: win.minY + 31, width: win.width, height: 0.5), white(0.08))
+        ctx.fill(CGRect(win.minX, win.minY + 31, win.width, 0.5), white(0.08))
 
         let mono = F.mono(10.5, 500), bold = F.mono(10.5, 700), ink = white(0.88), dim = white(0.45)
         let plenty = Theme.dark.pacing(.plenty), tight = Theme.dark.pacing(.tight)
@@ -177,10 +177,10 @@ extension Stage {
             var x = win.minX + 14
             for (i, part) in parts.enumerated() {
                 let text = Text(part.0, part.1, part.2)
-                text.draw(x: x, capCenter: y, in: ctx)
+                draw(text, x: x, mid: y)
                 x += text.width
                 guard i == 0, let cell else { continue }
-                for c in 0..<5 { ctx.fill(rounded(CGRect(x: x + CGFloat(c) * 9, y: y - 4.5, width: 7.5, height: 9), 2), c < lit ? cell : white(0.12)) }
+                for c in 0..<5 { ctx.fill(rounded(CGRect(x + CGFloat(c) * 9, y - 4.5, 7.5, 9), 2), c < lit ? cell : white(0.12)) }
                 x += 5 * 9 + 6
             }
             y += 18
@@ -204,7 +204,7 @@ extension CGContext {
     /// A window's close, minimize and zoom buttons.
     func trafficLights(at p: CGPoint, side: CGFloat, pitch: CGFloat, rim: NSColor = .clear) {
         for (i, color) in [0xFF5F57, 0xFEBC2E, 0x28C840].enumerated() {
-            let dot = oval(CGRect(x: p.x + CGFloat(i) * pitch, y: p.y, width: side, height: side))
+            let dot = oval(CGRect(p.x + CGFloat(i) * pitch, p.y, side, side))
             fill(dot, rgb(UInt32(color)))
             stroke(dot, rim, width: 0.5)
         }
