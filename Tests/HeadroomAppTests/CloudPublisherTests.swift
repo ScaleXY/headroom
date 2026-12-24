@@ -13,7 +13,6 @@ import Testing
 @MainActor @Suite(.serialized) struct CloudPublisherTests {
     /// A Mac with two accounts signed in and nothing else, and the store it syncs to.
     @MainActor final class Mac {
-        let suite = "com.scalexy.headroom.tests.publisher"
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("headroom-publisher-\(UUID().uuidString)")
         let model: AppModel
         /// What iCloud answers when asked whether it's there.
@@ -25,8 +24,8 @@ import Testing
         private weak var last: ModelContainer?
 
         init() throws {
-            let defaults = try #require(UserDefaults(suiteName: suite))
-            defaults.removePersistentDomain(forName: suite)
+            // Its own settings, in its folder: test runs side by side (two checkouts) must not switch each other's sync.
+            let defaults = try #require(UserDefaults(suiteName: folder.appendingPathComponent("settings").path))
             model = AppModel(settings: AppSettings(defaults: defaults))
             model.settings.syncEnabled = true
             model.history = HistoryStore()
@@ -35,10 +34,7 @@ import Testing
             read(.codex, used: 0.1)
         }
 
-        deinit {
-            UserDefaults().removePersistentDomain(forName: suite)
-            try? FileManager.default.removeItem(at: folder)
-        }
+        deinit { try? FileManager.default.removeItem(at: folder) }
 
         func read(_ p: Provider, account: String = "me", used: Double, at: Date = Date()) {
             let reading = LimitReading(provider: p, fetchedAt: at, source: .api,
@@ -374,8 +370,8 @@ import Testing
     }
 }
 
-/// Waits up to `seconds` for `condition`.
-@MainActor private func eventually(_ seconds: Double = 6, _ condition: @MainActor () async throws -> Bool) async throws -> Bool {
+/// Waits up to `seconds` for `condition`: long, because the suites that draw share the main actor.
+@MainActor private func eventually(_ seconds: Double = 30, _ condition: @MainActor () async throws -> Bool) async throws -> Bool {
     let end = Date().addingTimeInterval(seconds)
     while Date() < end {
         if try await condition() { return true }
